@@ -43,7 +43,8 @@ def _alembic_config(resource_root: Path, database_url: str) -> Config:
 
 
 def _sqlite_integrity(path: Path) -> None:
-    with sqlite3.connect(path) as connection:
+    connection = sqlite3.connect(path)
+    try:
         result = connection.execute("PRAGMA integrity_check").fetchone()
         if not result or result[0] != "ok":
             raise RuntimeError("Imported SQLite database failed its integrity check.")
@@ -52,6 +53,8 @@ def _sqlite_integrity(path: Path) -> None:
             raise RuntimeError(
                 f"Imported SQLite database contains {len(foreign_key_issues)} foreign-key violation(s)."
             )
+    finally:
+        connection.close()
 
 
 def _write_report(path: Path | None, report: dict[str, Any]) -> None:

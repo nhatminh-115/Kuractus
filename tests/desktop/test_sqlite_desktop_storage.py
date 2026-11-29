@@ -214,9 +214,12 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     configuration.mkdir(parents=True)
     _upgrade(database)
     _seed_chat(database)
-    with sqlite3.connect(checkpoints) as connection:
+    connection = sqlite3.connect(checkpoints)
+    try:
         connection.execute("CREATE TABLE checkpoint_sample (id TEXT PRIMARY KEY, value TEXT)")
         connection.execute("INSERT INTO checkpoint_sample VALUES ('one', 'before')")
+    finally:
+        connection.close()
     (workspace / "note.md").write_text("backup version", encoding="utf-8")
     (configuration / "desktop-preferences.json").write_text('{"provider":"unconfigured"}', encoding="utf-8")
 
@@ -245,8 +248,11 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
         )
         session.commit()
     engine.dispose()
-    with sqlite3.connect(checkpoints) as connection:
+    connection = sqlite3.connect(checkpoints)
+    try:
         connection.execute("UPDATE checkpoint_sample SET value='changed'")
+    finally:
+        connection.close()
     (workspace / "note.md").write_text("changed after backup", encoding="utf-8")
     (configuration / "desktop-preferences.json").write_text('{"provider":"changed"}', encoding="utf-8")
 
