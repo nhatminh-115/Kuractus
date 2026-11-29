@@ -489,7 +489,7 @@ def restore_backup(source: Path) -> dict[str, object]:
                 _integrity_check(app_database)
                 _assert_schema_supported(_schema_version(app_database))
                 _integrity_check(checkpoint)
-            except (RuntimeError, OSError, sqlite3.Error):
+            except Exception:
                 safety_backup_skipped_reason = (
                     "The current application or checkpoint database failed validation; "
                     "remaining files will be retained in a recovery snapshot."

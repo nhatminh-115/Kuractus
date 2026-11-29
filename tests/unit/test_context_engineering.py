@@ -89,6 +89,16 @@ def test_routed_model_and_tool_capabilities_pass_context_hard_filter():
     assert [row.item_id for row in eligible] == ["routed-context"]
     assert exclusions == []
 
+    missing_tool = item("missing-tool", required_capabilities=["not-registered"])
+    missing_eligible, missing_exclusions = hard_filter_items([missing_tool], ContextFilterPolicy(
+        project_id="alpha",
+        privacy_requirement="internal",
+        available_capabilities=available,
+        now=AS_OF,
+    ))
+    assert missing_eligible == []
+    assert missing_exclusions[0].reason == "capability_mismatch"
+
 
 def test_memory_candidate_preserves_opt_in_and_rejects_malformed_provenance():
     memory = SimpleNamespace(

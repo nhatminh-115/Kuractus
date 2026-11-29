@@ -577,7 +577,7 @@ def _available_context_capabilities(
     """Return capabilities guaranteed by the selected model route and active tool registry."""
     available = set(routing_context.required_capabilities)
 
-    for key in ("required_tool_capabilities", "required_tool_names"):
+    for key in ("required_tool_capabilities",):
         declared = metadata.get(key, [])
         if isinstance(declared, list):
             available.update(
