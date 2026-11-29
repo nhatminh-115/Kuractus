@@ -65,11 +65,15 @@ def _sqlite_url(path: Path) -> str:
 
 
 def _schema_version(path: Path) -> str:
+    connection: sqlite3.Connection | None = None
     try:
-        with sqlite3.connect(path) as connection:
-            row = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+        connection = sqlite3.connect(path)
+        row = connection.execute("SELECT version_num FROM alembic_version").fetchone()
     except (sqlite3.Error, OSError) as error:
         raise RuntimeError("Application database does not contain a valid Alembic schema version.") from error
+    finally:
+        if connection is not None:
+            connection.close()
     if not row or not isinstance(row[0], str):
         raise RuntimeError("Application database schema version is missing.")
     return row[0]
@@ -109,17 +113,21 @@ def _upgrade_sqlite(path: Path) -> None:
 
 
 def _integrity_check(path: Path) -> None:
+    connection: sqlite3.Connection | None = None
     try:
-        with sqlite3.connect(path) as connection:
-            result = connection.execute("PRAGMA integrity_check").fetchone()
-            if not result or result[0] != "ok":
-                raise RuntimeError("Backup SQLite database failed its integrity check.")
-            violations = connection.execute("PRAGMA foreign_key_check").fetchall()
-            if violations:
-                raise RuntimeError(f"Backup SQLite database has {len(violations)} foreign-key violation(s).")
-            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        connection = sqlite3.connect(path)
+        result = connection.execute("PRAGMA integrity_check").fetchone()
+        if not result or result[0] != "ok":
+            raise RuntimeError("Backup SQLite database failed its integrity check.")
+        violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise RuntimeError(f"Backup SQLite database has {len(violations)} foreign-key violation(s).")
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     except sqlite3.Error as error:
         raise RuntimeError("Backup SQLite database could not be opened or validated.") from error
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 def _snapshot_sqlite(source: Path, destination: Path) -> None:

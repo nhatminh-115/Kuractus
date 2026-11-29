@@ -108,7 +108,7 @@ async def test_sqlite_engine_enables_wal_foreign_keys_and_writer_timeout(tmp_pat
 @pytest.mark.asyncio
 async def test_concurrent_sqlite_writers_wait_and_commit_without_losing_rows(tmp_path):
     database = tmp_path / "concurrent.sqlite3"
-    _upgrade(database)
+    await asyncio.to_thread(_upgrade, database)
     engine = get_engine(_sqlite_async_url(database))
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     now = datetime.now(timezone.utc)

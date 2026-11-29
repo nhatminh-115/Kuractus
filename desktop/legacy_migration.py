@@ -12,15 +12,15 @@ import json
 import os
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import event, inspect, text
+from sqlalchemy import Date, DateTime, JSON, event, inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import make_url
 
 from app.db.base import Base
 import app.db.models  # noqa: F401 - register all importable tables
@@ -132,6 +132,7 @@ async def _copy_database(source_url: str, target_path: Path) -> dict[str, Any]:
                             text(f"SELECT {selected_sql} FROM {table_sql}")
                         )
                         imported = 0
+                        target_columns = {column.name: column for column in table.columns}
                         async for rows in result.partitions(CHUNK_SIZE):
                             batch = []
                             for row in rows:
@@ -157,6 +158,29 @@ async def _copy_database(source_url: str, target_path: Path) -> dict[str, Any]:
                                 for column_name, value in tuple(values.items()):
                                     if isinstance(value, uuid.UUID):
                                         values[column_name] = str(value)
+                                        continue
+                                    column_type = target_columns[column_name].type
+                                    if isinstance(column_type, JSON) and isinstance(value, str):
+                                        try:
+                                            values[column_name] = json.loads(value)
+                                        except json.JSONDecodeError as error:
+                                            raise RuntimeError(
+                                                f"Legacy JSON field {table_name}.{column_name} is invalid."
+                                            ) from error
+                                    elif isinstance(column_type, DateTime) and isinstance(value, str):
+                                        try:
+                                            values[column_name] = datetime.fromisoformat(value)
+                                        except ValueError as error:
+                                            raise RuntimeError(
+                                                f"Legacy timestamp field {table_name}.{column_name} is invalid."
+                                            ) from error
+                                    elif isinstance(column_type, Date) and isinstance(value, str):
+                                        try:
+                                            values[column_name] = date.fromisoformat(value)
+                                        except ValueError as error:
+                                            raise RuntimeError(
+                                                f"Legacy date field {table_name}.{column_name} is invalid."
+                                            ) from error
                                 batch.append(values)
                             if batch:
                                 await target.execute(table.insert(), batch)
