@@ -218,6 +218,7 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     try:
         connection.execute("CREATE TABLE checkpoint_sample (id TEXT PRIMARY KEY, value TEXT)")
         connection.execute("INSERT INTO checkpoint_sample VALUES ('one', 'before')")
+        connection.commit()
     finally:
         connection.close()
     (workspace / "note.md").write_text("backup version", encoding="utf-8")
@@ -251,6 +252,7 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     connection = sqlite3.connect(checkpoints)
     try:
         connection.execute("UPDATE checkpoint_sample SET value='changed'")
+        connection.commit()
     finally:
         connection.close()
     (workspace / "note.md").write_text("changed after backup", encoding="utf-8")
