@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.settings import settings
+from app.db.base import Base
 
 
 def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
@@ -79,13 +80,18 @@ async def init_db(database_url: str | None = None) -> None:
         async with target_engine.begin() as conn:
             await conn.execute(text("SELECT 1"))
             if target_engine.dialect.name == "sqlite":
-                version_table = await conn.execute(text(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
-                ))
-                if version_table.scalar_one_or_none() is None:
-                    raise RuntimeError(
-                        "SQLite database schema is not initialized. Run Alembic migrations before starting the API."
-                    )
+                if settings.DESKTOP_MODE:
+                    version_table = await conn.execute(text(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
+                    ))
+                    if version_table.scalar_one_or_none() is None:
+                        raise RuntimeError(
+                            "SQLite database schema is not initialized. Run Alembic migrations before starting the API."
+                        )
+                else:
+                    # Preserve the in-memory/test and lightweight local SQLite workflow.
+                    # Packaged desktop runs set DESKTOP_MODE and are always Alembic-managed.
+                    await conn.run_sync(Base.metadata.create_all)
     finally:
         if owns_engine:
             await target_engine.dispose()

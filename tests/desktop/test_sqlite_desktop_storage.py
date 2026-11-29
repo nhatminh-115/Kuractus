@@ -77,8 +77,11 @@ def _seed_initial_chat(path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_init_db_requires_alembic_and_does_not_create_schema(tmp_path):
+async def test_init_db_requires_alembic_and_does_not_create_schema(tmp_path, monkeypatch):
     from app.db.session import init_db
+    from app.core.settings import settings
+
+    monkeypatch.setattr(settings, "DESKTOP_MODE", True)
 
     database = tmp_path / "unmigrated.sqlite3"
     with pytest.raises(RuntimeError, match="Run Alembic migrations"):
@@ -90,6 +93,23 @@ async def test_init_db_requires_alembic_and_does_not_create_schema(tmp_path):
         }
     assert "alembic_version" not in tables
     assert "sessions" not in tables
+
+
+@pytest.mark.asyncio
+async def test_non_desktop_sqlite_init_keeps_the_local_test_workflow(tmp_path, monkeypatch):
+    from app.db.session import init_db
+    from app.core.settings import settings
+
+    monkeypatch.setattr(settings, "DESKTOP_MODE", False)
+    database = tmp_path / "local-test.sqlite3"
+    await init_db(_sqlite_async_url(database))
+    with sqlite3.connect(database) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    assert "sessions" in tables
+    assert "alembic_version" not in tables
 
 
 @pytest.mark.asyncio
