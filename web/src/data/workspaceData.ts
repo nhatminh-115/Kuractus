@@ -228,7 +228,7 @@ export const projectArtifacts: ProjectArtifact[] = [
   { id: 'stateful-bench-py', projectId: 'stateful', name: 'bench_fixed_state.py', kind: 'CODE', detail: 'Toy benchmark harness · 42 tests passing', updated: '1h ago', origin: 'project' },
   { id: 'stateful-bench-result', projectId: 'stateful', name: 'benchmark-context-16k', kind: 'FILE', detail: 'Generated result · memory constant · quality −8%', updated: '1h ago', origin: 'generated', status: 'warning' },
   { id: 'stateful-ttt-note', projectId: 'stateful', name: 'TTT overlap synthesis', kind: 'NOTE', detail: 'Generated from Research chat · linked to Branch A', updated: '2h ago', origin: 'generated', linkedLibraryId: 'stateful-ideas' },
-  { id: 'aura-spec', projectId: 'aura', name: 'AURA_Model_Routing_and_Reasoning_Studio_Spec.md', kind: 'MD', detail: 'Product and interaction specification', updated: 'today', origin: 'project' },
+  { id: 'aura-spec', projectId: 'aura', name: 'Kuractus_Model_Routing_and_Reasoning_Studio_Spec.md', kind: 'MD', detail: 'Product and interaction specification', updated: 'today', origin: 'project' },
   { id: 'aura-ui', projectId: 'aura', name: 'prototype-v7', kind: 'CODE', detail: 'React + XYFlow frontend prototype', updated: 'today', origin: 'project', status: 'running' },
   { id: 'transport-draft', projectId: 'transportability', name: 'manuscript-draft.md', kind: 'MD', detail: 'Current paper draft', updated: 'yesterday', origin: 'project' },
   { id: 'transport-table', projectId: 'transportability', name: 'source-domain-screening.csv', kind: 'CSV', detail: 'P1–P3 screening table', updated: 'yesterday', origin: 'project' },
@@ -263,7 +263,7 @@ export const initialNotes: WorkspaceNote[] = [
     title: 'Kuractus product principle',
     body: 'Project is a context container, not the root of the whole personal workspace. Global files and study artifacts must stay first-class.',
     updated: 'today',
-    tags: ['aura', 'ux'],
+    tags: ['Kuractus', 'ux'],
     projectIds: ['aura'],
     pinned: true,
     source: 'demo',
@@ -366,7 +366,9 @@ export interface ChatThreadRecord {
   projectId: string;
   title: string;
   summary: string;
+  summaryEdited?: boolean;
   updated: string;
+  updatedAt?: string;
   pinned?: boolean;
   messages: ChatMessage[];
   sessionId?: string;

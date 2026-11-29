@@ -13,11 +13,63 @@ from app.api.schemas import (
     SessionDetailResponse,
     SessionExecutionStateResponse,
     SessionSummaryResponse,
+    SessionTitleUpdateRequest,
 )
-from app.db.models import ApprovalModel, MessageModel, RunEventModel, RunModel, SessionModel, WorkspaceObjectModel
+from app.db.models import ApprovalModel, MessageModel, RunEventModel, RunModel, RunStatus, SessionModel
 from app.db.session import get_db
 
 router = APIRouter(prefix="/v1/sessions", tags=["Sessions"])
+
+
+@router.patch("/{session_id}", response_model=SessionSummaryResponse)
+async def rename_session(
+    session_id: str,
+    body: SessionTitleUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+) -> SessionSummaryResponse:
+    if not session_id or len(session_id) > 36:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid session ID.")
+    session = await db.get(SessionModel, session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+    session.title = body.title
+    await db.commit()
+    await db.refresh(session)
+    return SessionSummaryResponse(
+        id=session.id,
+        title=session.title,
+        project_name=session.project_name,
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+    )
+
+
+@router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_session(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    session = await db.get(SessionModel, session_id)
+    if session is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    active_run = await db.scalar(
+        select(RunModel.id)
+        .where(
+            RunModel.session_id == session_id,
+            RunModel.status.in_([
+                RunStatus.CREATED.value,
+                RunStatus.RUNNING.value,
+                RunStatus.WAITING_FOR_APPROVAL.value,
+                RunStatus.WAITING_FOR_ROUTING_CONFIRMATION.value,
+            ]),
+        )
+        .limit(1)
+    )
+    if active_run is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This chat has an active run. Stop or finish it before deleting the chat.")
+    await db.delete(session)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{session_id}/state", response_model=SessionExecutionStateResponse)
@@ -139,17 +191,12 @@ async def get_session_details(
         encode_timestamp_id_cursor(page_descending[-1].created_at, page_descending[-1].id)
         if has_older_messages and page_descending else None
     )
-    message_ids = [message.id for message in messages]
-    run_id_by_message: dict[str, str] = {}
-    if message_ids:
-        object_result = await db.execute(
-            select(WorkspaceObjectModel.source_message_id, WorkspaceObjectModel.metadata_json)
-            .where(WorkspaceObjectModel.source_message_id.in_(message_ids))
-        )
-        for message_id, metadata in object_result.all():
-            run_id = (metadata or {}).get("run_id") if isinstance(metadata, dict) else None
-            if isinstance(message_id, str) and isinstance(run_id, str):
-                run_id_by_message[message_id] = run_id
+    run_id_by_message = {
+        message.id: run_id
+        for message in messages
+        if isinstance(message.metadata_json, dict)
+        and isinstance((run_id := message.metadata_json.get("run_id")), str)
+    }
     run_ids = set(run_id_by_message.values())
     manifest_by_run: dict[str, dict] = {}
     routing_by_run: dict[str, dict] = {}
@@ -160,6 +207,7 @@ async def get_session_details(
                 RunEventModel.run_id.in_(run_ids),
                 RunEventModel.event_type.in_({
                     "context_compiled",
+                    "context_package_compiled",
                     "model_selected",
                     "reasoning_effort_selected",
                 }),
@@ -178,6 +226,10 @@ async def get_session_details(
                 effort = payload.get("selected_effort")
                 if isinstance(effort, str):
                     routing_by_run.setdefault(event.run_id, {})["reasoning_effort"] = effort
+            if event.event_type == "context_package_compiled":
+                from app.observability.payloads import sanitize_trace_payload
+                manifest_by_run[event.run_id] = sanitize_trace_payload(event.event_type, payload)
+                continue
             if event.event_type != "context_compiled":
                 continue
             raw_objects = payload.get("objects")

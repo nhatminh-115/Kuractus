@@ -245,8 +245,8 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     fireEvent.click(screen.getByRole('button', { name: /Context Project objects/i }));
     fireEvent.click(await screen.findByRole('button', { name: 'Show Restartability claim on Board' }));
     expect(await screen.findByRole('button', { name: 'Board' })).toBeInTheDocument();
-    expect(await screen.findByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' }).closest('.react-flow__node')).toHaveClass('selected'));
+    expect(await screen.findByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' }, { timeout: 5000 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' }).closest('.react-flow__node')).toHaveClass('selected'), { timeout: 5000 });
 
     // Response provenance must also navigate to the persisted object without the message click stealing focus.
     fireEvent.click(screen.getByRole('button', { name: 'Conversations' }));

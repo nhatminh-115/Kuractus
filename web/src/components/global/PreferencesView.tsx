@@ -1,4 +1,4 @@
-import { ArrowRight, KeyRound, MonitorCog, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight, KeyRound, MonitorCog, Sparkles } from 'lucide-react';
 
 interface PreferencesViewProps {
   apiTokenConfigured: boolean;
@@ -39,12 +39,6 @@ export function PreferencesView({ apiTokenConfigured, desktop, onOpenApiAccess, 
             <button type="button" onClick={onOpenApiAccess}>{apiTokenConfigured ? 'Manage server token' : 'Set up server access'} <ArrowRight size={14} /></button>
           </section>
         ) : null}
-
-        <section className="preferences-card-v16 preferences-card-v16--wide preferences-card-v16--privacy">
-          <span className="preferences-card-v16__icon"><ShieldCheck size={17} /></span>
-          <div><span className="eyebrow">GENERAL</span><h2>Privacy stays explicit</h2><p>Notes keep their own privacy classification. Local file contents are included only when you choose them for a message; workspace files and the database remain in their configured storage.</p></div>
-          <ShieldCheck size={16} aria-hidden="true" />
-        </section>
       </div>
     </section>
   );

@@ -2,7 +2,7 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import event, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -16,6 +16,17 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+
+def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+    finally:
+        cursor.close()
 
 # Override URL with application settings if not already provided
 if not config.get_main_option("sqlalchemy.url"):
@@ -49,7 +60,10 @@ async def run_async_migrations() -> None:
     connectable = create_async_engine(
         url,
         poolclass=pool.NullPool,
+        connect_args={"timeout": 5} if url.startswith("sqlite") else {},
     )
+    if connectable.dialect.name == "sqlite":
+        event.listen(connectable.sync_engine, "connect", _configure_sqlite_connection)
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

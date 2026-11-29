@@ -69,14 +69,14 @@ export function SmartEdge({
   const [edgePath, labelX, labelY] = pathResult;
   const label = getEdgeLabel(kind, data?.relationType);
   const stroke = selected
-    ? '#89dceb'
+    ? '#d0ccc3'
     : isSelectedContextProvenance || isContext
-      ? '#61c8db'
+      ? '#aaa49a'
       : isExecution
-        ? '#4f7680'
+        ? '#829d8f'
         : isSemantic
-          ? '#44525f'
-          : '#34414f';
+          ? '#625f59'
+          : '#494741';
 
   return (
     <>

@@ -1,5 +1,5 @@
-import { MessageSquarePlus, Pin, Search, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, MessageSquarePlus, Pin, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { projectArtifacts, type ChatThreadRecord, type LibraryItem, type ProjectRecord, type WorkspaceNote } from '../../data/workspaceData';
 import type { AIContextItem, ApprovalDetail, ChatMessage, ModelCatalog, ReasoningSelection, WorkspaceObject } from '../../types';
 import { api } from '../../services/api';
@@ -85,9 +85,12 @@ export interface ProjectChatWorkspaceProps {
   notes: WorkspaceNote[];
   focusedMessageId?: string | null;
   onSelectThread: (id: string) => void;
+  onRenameThread?: (id: string, title: string) => Promise<void>;
+  onDeleteThread?: (id: string) => Promise<void>;
   onNewThread: () => void;
   onUpdateMessages: (threadId: string, updater: (messages: ChatMessage[]) => ChatMessage[]) => void;
   onMessageFocus?: (message: ChatMessage) => void;
+  onInspectMessage?: (message: ChatMessage) => void;
   onBranchFromMessage?: (message: ChatMessage) => void;
   onContextObjectFocus?: (nodeId: string) => void;
   onAttachRequest?: () => void;
@@ -128,9 +131,12 @@ export function ProjectChatWorkspace({
   notes,
   focusedMessageId,
   onSelectThread,
+  onRenameThread,
+  onDeleteThread,
   onNewThread,
   onUpdateMessages,
   onMessageFocus,
+  onInspectMessage,
   onBranchFromMessage,
   onContextObjectFocus,
   onAttachRequest,
@@ -157,6 +163,10 @@ export function ProjectChatWorkspace({
   onConnectProvider,
 }: ProjectChatWorkspaceProps) {
   const [query, setQuery] = useState('');
+  const [threadMenu, setThreadMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [renamingTitle, setRenamingTitle] = useState('');
+  const [threadActionError, setThreadActionError] = useState<string | null>(null);
   const [liveWorkspaceContext, setLiveWorkspaceContext] = useState<AIContextItem[]>([]);
   const [localContextFileIds, setLocalContextFileIds] = useState<Set<string>>(new Set());
   const [contextPanelOpen, setContextPanelOpen] = useState(false);
@@ -172,6 +182,47 @@ export function ProjectChatWorkspace({
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? threads[0] ?? null;
   const selectedContextIds = useMemo(() => new Set(activeThread?.initialContextObjectIds ?? []), [activeThread?.initialContextObjectIds]);
   const selectedFileContentIds = useMemo(() => new Set(activeThread?.initialContextFileContentIds ?? []), [activeThread?.initialContextFileContentIds]);
+
+  useEffect(() => {
+    if (!threadMenu) return;
+    const close = () => setThreadMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', onKeyDown); };
+  }, [threadMenu]);
+
+  const beginRename = (threadId: string) => {
+    const thread = threads.find((item) => item.id === threadId);
+    if (!thread) return;
+    setRenamingThreadId(threadId);
+    setRenamingTitle(thread.title);
+    setThreadActionError(null);
+    setThreadMenu(null);
+  };
+
+  const saveRename = async (threadId: string) => {
+    const title = renamingTitle.trim();
+    if (!title || !onRenameThread) return;
+    setThreadActionError(null);
+    try {
+      await onRenameThread(threadId, title);
+      setRenamingThreadId(null);
+    } catch (error) {
+      setThreadActionError(error instanceof Error ? error.message : 'Could not rename this chat.');
+    }
+  };
+
+  const deleteThread = async (threadId: string) => {
+    const thread = threads.find((item) => item.id === threadId);
+    if (!thread || !onDeleteThread) return;
+    const confirmed = window.confirm(`Delete “${thread.title}”? This removes the chat, its messages and run history, chat-scoped memories, and items owned only by this chat. Project files, notes, and other chats remain.`);
+    setThreadMenu(null);
+    if (!confirmed) return;
+    setThreadActionError(null);
+    try { await onDeleteThread(threadId); }
+    catch (error) { setThreadActionError(error instanceof Error ? error.message : 'Could not delete this chat.'); }
+  };
 
   useEffect(() => {
     let active = true;
@@ -315,22 +366,31 @@ export function ProjectChatWorkspace({
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search chats" />
         </label>
         <div className="chat-thread-list">
-          {filtered.map((thread) => (
-            <button
-              key={thread.id}
-              type="button"
-              className={`chat-thread-item ${activeThread?.id === thread.id ? 'is-active' : ''}`}
-              onClick={() => onSelectThread(thread.id)}
-            >
-              <span className="chat-thread-item__top">
-                <strong>{thread.title}</strong>
-                {thread.pinned ? <Pin size={11} /> : null}
-              </span>
+          {filtered.map((thread) => {
+            const openContextMenu = (event: MouseEvent) => {
+              if (!onRenameThread && !onDeleteThread) return;
+              event.preventDefault();
+              setThreadMenu({ id: thread.id, x: Math.min(event.clientX, window.innerWidth - 210), y: Math.min(event.clientY, window.innerHeight - 118) });
+            };
+            if (renamingThreadId === thread.id) return (
+              <div key={thread.id} className="chat-thread-item chat-thread-item--editing is-active" onContextMenu={openContextMenu}>
+                <input className="chat-thread-rename" aria-label="Chat title" autoFocus maxLength={255} value={renamingTitle} onChange={(event) => setRenamingTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void saveRename(thread.id); } if (event.key === 'Escape') setRenamingThreadId(null); }} />
+                <div className="chat-thread-rename-actions"><button type="button" aria-label="Save chat title" onClick={() => void saveRename(thread.id)}><Check size={12} /></button><button type="button" aria-label="Cancel rename" onClick={() => setRenamingThreadId(null)}><X size={12} /></button></div>
+                <small>{thread.summary}</small>
+              </div>
+            );
+            return <button key={thread.id} type="button" className={`chat-thread-item ${activeThread?.id === thread.id ? 'is-active' : ''}`} onClick={() => onSelectThread(thread.id)} onContextMenu={openContextMenu}>
+              <span className="chat-thread-item__top"><strong>{thread.title}</strong>{thread.pinned ? <Pin size={11} /> : null}</span>
               <small>{thread.summary}</small>
               <span>{thread.updated}</span>
-            </button>
-          ))}
+            </button>;
+          })}
         </div>
+        {threadActionError ? <div className="chat-thread-action-error" role="alert">{threadActionError}</div> : null}
+        {threadMenu ? <div className="chat-thread-context-menu" role="menu" style={{ left: threadMenu.x, top: threadMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          {onRenameThread ? <button type="button" role="menuitem" onClick={() => beginRename(threadMenu.id)}>Rename chat</button> : null}
+          {onDeleteThread ? <button type="button" role="menuitem" onClick={() => void deleteThread(threadMenu.id)}>Delete chat</button> : null}
+        </div> : null}
         {loadingOlderSessions && !hasOlderSessions ? <div className="chat-thread-load-status" role="status">Loading saved chats…</div> : null}
         {sessionLoadError ? (
           <div className="chat-thread-load-error" role="alert">
@@ -343,10 +403,6 @@ export function ProjectChatWorkspace({
             {loadingOlderSessions ? 'Loading saved chats…' : 'Load older chats'}
           </button>
         ) : null}
-        <button className="new-chat-card" type="button" onClick={onNewThread}>
-          <Sparkles size={14} />
-          <span><strong>New chat</strong><small>Starts clean, keeps project context explicit</small></span>
-        </button>
       </aside>
 
       <div className="project-chat-workspace__main">
@@ -372,6 +428,7 @@ export function ProjectChatWorkspace({
             onRetryContext={() => setContextObjectsReloadKey((key) => key + 1)}
             focusedMessageId={focusedMessageId}
             onMessageFocus={onMessageFocus}
+            onInspectMessage={onInspectMessage}
             onBranchFromMessage={onBranchFromMessage}
             onContextObjectFocus={onContextObjectFocus}
             onAttachRequest={onAttachRequest}

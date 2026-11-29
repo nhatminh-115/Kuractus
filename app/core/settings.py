@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "Kuractus — Personal Intelligence"
-    APP_VERSION: str = "0.1.0"
+    APP_VERSION: str = "0.2.0"
     DEBUG: bool = False
     DESKTOP_MODE: bool = False
     LOG_LEVEL: str = "INFO"
@@ -70,10 +70,12 @@ class Settings(BaseSettings):
     LANGGRAPH_STRICT_MSGPACK: bool = True
 
     # Model Provider Settings
-    MODEL_PROVIDER: Literal["mock", "openai", "unconfigured"] = "mock"
+    MODEL_PROVIDER: Literal["mock", "openai", "anthropic", "gemini", "local", "unconfigured"] = "mock"
     OPENAI_API_KEY: str | None = None
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     OPENAI_MODEL_NAME: str = "gpt-4o-mini"
+    ANTHROPIC_API_KEY: str | None = None
+    ANTHROPIC_BASE_URL: str = "https://api.anthropic.com/v1"
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434/v1"
     LMSTUDIO_BASE_URL: str = "http://127.0.0.1:1234/v1"
     MODEL_TEMPERATURE: float = 0.0

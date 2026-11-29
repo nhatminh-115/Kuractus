@@ -27,7 +27,7 @@ jobs:
         run: |
           $tokens = $null
           $parseErrors = $null
-          $scriptPath = (Resolve-Path 'desktop/scripts/Get-AuraDesktopSnapshot.ps1').Path
+          $scriptPath = (Resolve-Path 'desktop/scripts/Get-KuractusDesktopSnapshot.ps1').Path
           [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors) | Out-Null
           if ($parseErrors.Count -gt 0) {
             $parseErrors | Format-List | Out-String | Write-Error
@@ -68,12 +68,18 @@ jobs:
         env:
           DESKTOP_MODE: "true"
           LANGGRAPH_STRICT_MSGPACK: "true"
-        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop/test_backup_archive.py tests/desktop/test_tauri_config.py
+        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop/test_backup_archive.py tests/desktop/test_sqlite_desktop_storage.py tests/desktop/test_tauri_config.py
+
+      - name: Benchmark isolated SQLite semantic retrieval
+        env:
+          DESKTOP_MODE: "true"
+          LANGGRAPH_STRICT_MSGPACK: "true"
+        run: python -m desktop.benchmark_sqlite_semantic_memory --counts 1000 5000 --dimension 1536 --repeats 3
 
       - name: Generate Kuractus Windows app icon
         run: python desktop/scripts/make_icon.py
 
-      - name: Build frozen AURA API sidecar
+      - name: Build frozen Kuractus API sidecar
         shell: pwsh
         run: ./desktop/scripts/build_sidecar.ps1
 
@@ -81,7 +87,7 @@ jobs:
         env:
           DESKTOP_MODE: "true"
           LANGGRAPH_STRICT_MSGPACK: "true"
-        run: ./desktop/src-tauri/binaries/aura-api.exe --desktop-self-test
+        run: ./desktop/src-tauri/binaries/kuractus-api.exe --desktop-self-test
 
       - name: Set up stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -109,7 +115,7 @@ jobs:
       - name: Upload unsigned installer for review and dogfood
         uses: actions/upload-artifact@v6
         with:
-          name: aura-desktop-windows-x64-${{ github.event.pull_request.head.sha || github.sha }}
+          name: kuractus-desktop-windows-x64-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             desktop/src-tauri/target/release/bundle/nsis/*.exe
             desktop/src-tauri/target/release/bundle/nsis/*.sha256

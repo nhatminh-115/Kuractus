@@ -1,7 +1,7 @@
 """Async SQLAlchemy database engine and session factory."""
 
 from collections.abc import AsyncGenerator
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -13,14 +13,30 @@ from app.core.settings import settings
 from app.db.base import Base
 
 
+def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
+    """Apply desktop SQLite durability and concurrency defaults per connection."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+    finally:
+        cursor.close()
+
+
 def get_engine(database_url: str | None = None) -> AsyncEngine:
     """Create async SQLAlchemy engine."""
     url = database_url or settings.DATABASE_URL
-    return create_async_engine(
+    engine = create_async_engine(
         url,
         echo=settings.DATABASE_ECHO,
         future=True,
+        connect_args={"timeout": 5} if url.startswith("sqlite") else {},
     )
+    if engine.dialect.name == "sqlite":
+        event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    return engine
 
 
 # Engine & Sessionmaker
@@ -57,19 +73,31 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def init_db(database_url: str | None = None) -> None:
-    """
-    Initialize database connection and verify/create schema.
-    - SQLite (development / local test): creates metadata tables directly via create_all.
-    - PostgreSQL (production): verifies connectivity; schema migrations are strictly managed via Alembic.
-    """
-    target_engine = get_engine(database_url) if database_url else engine
-    is_sqlite = target_engine.dialect.name == "sqlite"
-
-    async with target_engine.begin() as conn:
-        if is_sqlite:
-            # For SQLite dev/test environments, create tables from Base metadata
-            await conn.run_sync(Base.metadata.create_all)
-        else:
-            # For production (PostgreSQL), verify connectivity without ad-hoc DDL
+    """Verify connectivity and require the schema to have been installed by Alembic."""
+    owns_engine = database_url is not None
+    target_engine = get_engine(database_url) if owns_engine else engine
+    try:
+        async with target_engine.begin() as conn:
             await conn.execute(text("SELECT 1"))
+            if target_engine.dialect.name == "sqlite":
+                if settings.DESKTOP_MODE:
+                    version_table = await conn.execute(text(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
+                    ))
+                    if version_table.scalar_one_or_none() is None:
+                        raise RuntimeError(
+                            "SQLite database schema is not initialized. Run Alembic migrations before starting the API."
+                        )
+                else:
+                    # Preserve the in-memory/test and lightweight local SQLite workflow.
+                    # Packaged desktop runs set DESKTOP_MODE and are always Alembic-managed.
+                    await conn.run_sync(Base.metadata.create_all)
+    finally:
+        if owns_engine:
+            await target_engine.dispose()
+
+
+async def close_db() -> None:
+    """Dispose the shared async engine during orderly application shutdown."""
+    await engine.dispose()
 

@@ -5,10 +5,9 @@ import { disable as disableAutostart, enable as enableAutostart } from '@tauri-a
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { confirm } from '@tauri-apps/plugin-dialog';
-import { Activity, Archive, ChevronDown, CircleAlert, Cog, Database, FolderSync, Power, RefreshCw, X } from 'lucide-react';
+import { Activity, Archive, CircleAlert, Cog, Database, FolderSync, Power, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { toDesktopDroppedFile, type DesktopDroppedFilePayload } from '../../lib/desktopDrop';
 import { api, setApiToken } from '../../services/api';
 import type { ModelCatalog } from '../../types';
@@ -16,13 +15,15 @@ import { friendlyModelName } from '../../lib/modelName';
 import { CustomSelect } from '../ui/CustomSelect';
 
 type RuntimePhase = 'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error';
+type ProviderType = 'unconfigured' | 'mock' | 'openai' | 'anthropic' | 'gemini' | 'local';
 
 interface RuntimeSnapshot {
   phase: RuntimePhase;
   message: string;
   apiUrl: string;
   dockerAvailable: boolean;
-  provider: 'unconfigured' | 'mock' | 'openai';
+  legacyDataDetected: boolean;
+  provider: ProviderType;
   baseUrl: string;
   model: string;
   closeToTray: boolean;
@@ -38,6 +39,7 @@ interface RuntimeSnapshot {
 interface ApiConnection {
   id: string;
   name: string;
+  providerType?: Exclude<ProviderType, 'unconfigured' | 'mock'>;
   baseUrl: string;
   model: string;
   hasApiKey: boolean;
@@ -60,20 +62,27 @@ interface DesktopRuntimeControlProps {
   settingsRequest?: number;
   providerSettingsRequest?: number;
   onModelsChanged?: (catalog: ModelCatalog) => void;
+  onRuntimePhaseChange?: (phase: RuntimePhase | null) => void;
   onDroppedFiles?: (files: File[]) => void | Promise<void>;
   onDropError?: (message: string) => void;
 }
 
 const isDesktop = isTauri();
 const AUTO_RELOAD_KEY = 'aura:desktop-awaiting-api-ready';
+const providerPresets: Record<Exclude<ProviderType, 'unconfigured' | 'mock'>, { label: string; name: string; baseUrl: string; model: string }> = {
+  anthropic: { label: 'Claude', name: 'Claude', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
+  gemini: { label: 'Gemini', name: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  openai: { label: 'ChatGPT', name: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  local: { label: 'Local model', name: 'Local model', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-default' },
+};
 
-export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
+export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
   const [open, setOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'provider' | 'desktop'>('desktop');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [provider, setProvider] = useState<'unconfigured' | 'mock' | 'openai'>('unconfigured');
+  const [provider, setProvider] = useState<ProviderType>('unconfigured');
   const [connectionId, setConnectionId] = useState('__new__');
   const [providerName, setProviderName] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -113,10 +122,11 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       setProvider(next.provider);
       const active = next.providerConnections?.find((item) => item.id === next.activeProviderConnectionId);
       setConnectionId(active?.id ?? '__new__');
-      setProviderName(active?.name ?? '');
-      setBaseUrl(active?.baseUrl || next.baseUrl || 'https://api.openai.com/v1');
+      if (active) setProvider(active.providerType ?? next.provider);
+      setProviderName(active?.name ?? (next.provider in providerPresets ? providerPresets[next.provider as keyof typeof providerPresets].name : ''));
+      setBaseUrl(active?.baseUrl || next.baseUrl || (next.provider in providerPresets ? providerPresets[next.provider as keyof typeof providerPresets].baseUrl : providerPresets.openai.baseUrl));
       setModel(active?.model ?? next.model);
-      if (active?.model) setSelectedProviderModel(`openai:${active.model}`);
+      if (active?.model) setSelectedProviderModel(`${active.providerType ?? 'openai'}:${active.model}`);
       setCloseToTray(next.closeToTray);
       setAutostart(next.autostart);
       setNotifications(next.notifications);
@@ -230,13 +240,33 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     setError(null);
     window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
     try {
-      const token = await tauriInvoke<string>('desktop_api_token');
+      const token = await invoke<string>('desktop_api_token');
       setApiToken(token);
-      setSnapshot(await tauriInvoke<RuntimeSnapshot>(restart ? 'desktop_restart' : 'desktop_start'));
+      setSnapshot(await invoke<RuntimeSnapshot>(restart ? 'desktop_restart' : 'desktop_start'));
     } catch (cause) {
       window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the actionable startup error. */ }
+    } finally { setBusy(false); }
+  };
+
+  const importLegacyPostgres = async () => {
+    const accepted = await confirm(
+      'Kuractus will read the existing PostgreSQL database and create a new SQLite database only if no SQLite database exists. The original PostgreSQL volume, workspace, checkpoints, credentials and settings are preserved. Docker is needed for this one-time import.',
+      { title: 'Import existing Kuractus data', kind: 'warning' },
+    );
+    if (!accepted) return;
+    setBusy(true);
+    setError(null);
+    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
+    try {
+      const next = await invoke<RuntimeSnapshot>('desktop_import_legacy_postgres');
+      setSnapshot(next);
+      setApiToken(await invoke<string>('desktop_api_token'));
+    } catch (cause) {
+      window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
+      setError(cause instanceof Error ? cause.message : String(cause));
+      try { await refresh(); } catch { /* Keep the migration error visible. */ }
     } finally { setBusy(false); }
   };
 
@@ -263,7 +293,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
 
   const restoreBackup = async () => {
     const accepted = await confirm(
-      'Restoring replaces the Kuractus database, workspace files and checkpoints with the selected backup. Kuractus creates a safety backup first. Continue?',
+      'Restoring replaces the Kuractus database, workspace files and checkpoints with the selected backup. Kuractus creates a safety backup when the current databases are readable; if they are damaged or missing, remaining local files are preserved in a recovery folder. Continue?',
       { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
     );
     if (!accepted) return;
@@ -313,36 +343,50 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     setProviderKey('');
     const connection = snapshot?.providerConnections?.find((item) => item.id === id);
     if (!connection) {
-      setProviderName('OpenAI');
-      setBaseUrl('https://api.openai.com/v1');
-      setModel('gpt-4o-mini');
+      const preset = providerPresets[provider in providerPresets ? provider as keyof typeof providerPresets : 'openai'];
+      setProviderName(preset.name);
+      setBaseUrl(preset.baseUrl);
+      setModel(preset.model);
       setSelectedProviderModel('');
       return;
     }
+    const connectionType = connection.providerType ?? 'openai';
+    setProvider(connectionType);
     setProviderName(connection.name);
     setBaseUrl(connection.baseUrl);
     setModel(connection.model);
-    setSelectedProviderModel(`openai:${connection.model}`);
+    setSelectedProviderModel(`${connectionType}:${connection.model}`);
   };
 
-  const saveProviderConnection = async (activate: boolean, bootstrapModel = false): Promise<boolean> => {
-    const selectedModelId = selectedProviderModel.startsWith('openai:') ? selectedProviderModel.slice('openai:'.length) : '';
-    const targetName = providerName.trim() || 'OpenAI';
-    const targetBaseUrl = baseUrl.trim() || 'https://api.openai.com/v1';
-    const targetModel = selectedModelId || model.trim() || (bootstrapModel ? 'gpt-4o-mini' : '');
+  const saveProviderConnection = async (
+    activate: boolean,
+    bootstrapModel = false,
+    overrides: { connectionId?: string; model?: string } = {},
+  ): Promise<string | null> => {
+    if (provider === 'unconfigured' || provider === 'mock') {
+      setError('Choose Claude, Gemini, ChatGPT, or Local before saving a named provider.');
+      return null;
+    }
+    const providerPreset = providerPresets[provider];
+    const modelPrefix = `${provider}:`;
+    const selectedModelId = selectedProviderModel.startsWith(modelPrefix) ? selectedProviderModel.slice(modelPrefix.length) : '';
+    const targetName = providerName.trim() || providerPreset.name;
+    const targetBaseUrl = baseUrl.trim() || providerPreset.baseUrl;
+    const targetModel = overrides.model || selectedModelId || model.trim() || (bootstrapModel ? providerPreset.model : '');
     if (!targetModel) {
       setError('Connect first, then choose one of the models returned by your provider.');
-      return false;
+      return null;
     }
-    const id = connectionId === '__new__'
+    const id = overrides.connectionId ?? (connectionId === '__new__'
       ? globalThis.crypto?.randomUUID?.().replace(/-/g, '') ?? `api-${Date.now()}`
-      : connectionId;
+      : connectionId);
     setBusy(true);
     setError(null);
     try {
       const next = await invoke<RuntimeSnapshot>('desktop_save_provider_connection', {
         connectionId: id,
         name: targetName,
+        providerType: provider,
         baseUrl: targetBaseUrl,
         model: targetModel,
         providerApiKey: providerKey || null,
@@ -354,15 +398,15 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       setBaseUrl(targetBaseUrl);
       setModel(targetModel);
       if (activate) {
-        setProvider('openai');
+        setProvider(provider);
         setApiToken(await invoke<string>('desktop_api_token'));
       }
       setProviderKey('');
-      return true;
+      return id;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the connection error visible. */ }
-      return false;
+      return null;
     } finally { setBusy(false); }
   };
 
@@ -410,22 +454,26 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       return;
     }
 
-    const saved = await saveProviderConnection(true, true);
-    if (!saved) { setProviderConnectionStatus(null); return; }
+    const savedConnectionId = await saveProviderConnection(true, true);
+    if (!savedConnectionId) { setProviderConnectionStatus(null); return; }
     setBusy(true);
     try {
       const nextCatalog = await api.refreshModels();
       setModelCatalog(nextCatalog);
       onModelsChanged?.(nextCatalog);
-      const connected = nextCatalog.providers.find((item) => item.id === 'openai' && item.available);
+      const connected = nextCatalog.providers.find((item) => item.id === provider && item.available);
       if (!connected?.models.length) {
         setProviderConnectionStatus(null);
         setError('Could not connect to this provider. Check the API key and endpoint; your workspace data is unchanged.');
         return;
       }
-      const nextChoice = `openai:${connected.models[0].id}`;
+      const nextChoice = `${provider}:${connected.models[0].id}`;
       setSelectedProviderModel(nextChoice);
       setModel(connected.models[0].id);
+      if (!await saveProviderConnection(true, false, { connectionId: savedConnectionId, model: connected.models[0].id })) {
+        setProviderConnectionStatus(null);
+        return;
+      }
       setProviderConnectionStatus(`${connected.models.length} models discovered. Choose one to use in conversations.`);
     } catch (cause) {
       setProviderConnectionStatus(null);
@@ -450,14 +498,10 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const phaseLabel = phase === 'ready' ? 'Ready' : phase === 'starting' ? 'Starting' : phase === 'stopping' ? 'Stopping' : phase === 'degraded' ? 'Degraded' : phase === 'error' ? 'Needs attention' : 'Stopped';
   const StatusIcon = phase === 'error' || phase === 'degraded' ? CircleAlert : phase === 'ready' ? Activity : Database;
 
+  useEffect(() => { onRuntimePhaseChange?.(isDesktop ? phase : null); }, [onRuntimePhaseChange, phase]);
+
   return (
     <>
-      <button className={`desktop-runtime-pill desktop-runtime-pill--${phase}`} type="button" onClick={() => setOpen(true)} aria-label={`Kuractus Desktop runtime: ${phaseLabel}. Open runtime settings`}>
-        <span className="desktop-runtime-pill__led" />
-        <StatusIcon size={14} />
-        <span>Kuractus · {phaseLabel}</span>
-        <ChevronDown size={13} />
-      </button>
       {open && typeof document !== 'undefined' ? createPortal(
         <div className="desktop-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
           <section className="desktop-panel" role="dialog" aria-modal="true" aria-labelledby="desktop-runtime-title">
@@ -475,46 +519,47 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
             </div>
             <div className="desktop-runtime-actions">
-              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping'} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
+              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
               <button className="secondary-button" type="button" disabled={busy || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
             </div>
             <div className="desktop-backup-actions">
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void createBackup()}><Archive size={14} /> Create local backup</button>
-              <button className="secondary-button" type="button" disabled={busy || !snapshot?.dockerAvailable} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
-              <small>Includes PostgreSQL, workspace files and checkpoints. Windows Credential Manager secrets are excluded.</small>
+              <button className="secondary-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
+              <small>Includes the SQLite database, checkpoints, workspace files and settings. Windows Credential Manager secrets are excluded.</small>
             </div>
-            {phase === 'error' && !snapshot?.dockerAvailable ? <p className="desktop-prerequisite">Kuractus Desktop needs Docker Desktop with the Linux engine running. Open Docker Desktop, wait for “Engine running”, then choose Start runtime. Kuractus will not install Docker.</p> : null}
+            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>Existing PostgreSQL data is waiting to be imported. Import reads the legacy database into a new SQLite file and leaves the old Docker volume in place.</p><button className="secondary-button" type="button" disabled={busy || !snapshot.dockerAvailable} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button>{!snapshot.dockerAvailable ? <small>Start Docker Desktop for this one-time import. Normal Kuractus use does not require Docker.</small> : null}</div> : null}
+            {phase === 'ready' && !snapshot?.dockerAvailable ? <p className="desktop-prerequisite">Docker is optional. Kuractus works normally without it; only isolated code execution is unavailable.</p> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
             </> : null}
             <form className="desktop-settings-form" onSubmit={(event) => { if (settingsSection === 'provider') event.preventDefault(); else void saveSettings(event); }}>
-              {settingsSection === 'provider' ? <div className="desktop-settings-section desktop-provider-setup"><div><strong>Connect an AI provider</strong><small>Choose a provider, test the key, then select from the models it reports. You can keep using the workspace while a provider is not connected.</small></div>
-                <label className="desktop-field"><span>Provider</span><select value={provider} onChange={(event) => { setProvider(event.target.value as 'unconfigured' | 'mock' | 'openai'); setProviderConnectionStatus(null); }}><option value="unconfigured">Discover local models</option><option value="openai">OpenAI</option><option value="mock">Demo mode · simulated replies</option></select></label>
-                {provider === 'openai' ? <>
-                  <label className="desktop-field"><span>API key {snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? '· saved key available' : ''}</span><input type="password" value={providerKey} onChange={(event) => setProviderKey(event.target.value)} placeholder={snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? 'Leave blank to keep the saved key' : 'Paste your OpenAI API key'} autoComplete="new-password" /></label>
-                  <button className="primary-soft-button" type="button" disabled={busy} onClick={() => void connectAndDiscover()}>{busy ? 'Connecting…' : 'Connect and discover models'}</button>
-                  {modelCatalog.providers.find((item) => item.id === 'openai' && item.available)?.models.length ? <>
-                    <CustomSelect
-                      ariaLabel="Provider model"
-                      label="Available models"
-                      value={selectedProviderModel || `openai:${modelCatalog.providers.find((item) => item.id === 'openai')?.models[0]?.id ?? ''}`}
-                      options={modelCatalog.providers.find((item) => item.id === 'openai')!.models.map((item) => ({ value: `openai:${item.id}`, label: friendlyModelName(item.label || item.id) }))}
-                      onChange={(value) => { setSelectedProviderModel(value); setModel(value.slice('openai:'.length)); }}
-                    />
+              {settingsSection === 'provider' ? <div className="desktop-settings-section desktop-provider-setup">
+                <div><strong>AI providers</strong><small>Save several named connections. Keys stay in Windows Credential Manager; select the one you want to use.</small></div>
+                <label className="desktop-field"><span>Saved provider</span><select value={connectionId} onChange={(event) => selectConnection(event.target.value)}><option value="__new__">Add a provider…</option>{(snapshot?.providerConnections ?? []).map((connection) => { const connectionType = connection.providerType ?? 'openai'; return <option key={connection.id} value={connection.id}>{connection.name} · {providerPresets[connectionType]?.label ?? connectionType}{connection.id === snapshot?.activeProviderConnectionId ? ' · active' : ''}{connection.hasApiKey ? ' · key saved' : ''}</option>; })}</select></label>
+                <label className="desktop-field"><span>Provider type</span><select value={provider} onChange={(event) => {
+                  const nextProvider = event.target.value as ProviderType;
+                  setProvider(nextProvider);
+                  setConnectionId('__new__');
+                  setProviderConnectionStatus(null);
+                  if (nextProvider in providerPresets) {
+                    const preset = providerPresets[nextProvider as keyof typeof providerPresets];
+                    setProviderName(preset.name);
+                    setBaseUrl(preset.baseUrl);
+                    setModel(preset.model);
+                    setSelectedProviderModel('');
+                  }
+                }}><option value="anthropic">Claude</option><option value="gemini">Gemini</option><option value="openai">ChatGPT</option><option value="local">Local</option><option value="unconfigured">Discover Ollama / LM Studio</option><option value="mock">Demo mode · simulated</option></select></label>
+                {provider !== 'unconfigured' && provider !== 'mock' ? <>
+                  <label className="desktop-field"><span>Name</span><input value={providerName} onChange={(event) => setProviderName(event.target.value)} placeholder={providerPresets[provider].name} autoComplete="off" /></label>
+                  <label className="desktop-field"><span>{provider === 'local' ? 'Local API endpoint' : 'API endpoint'}</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={providerPresets[provider].baseUrl} autoComplete="url" /></label>
+                  {provider !== 'local' ? <label className="desktop-field"><span>API key {snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? '· saved key available' : ''}</span><input type="password" value={providerKey} onChange={(event) => setProviderKey(event.target.value)} placeholder={snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? 'Leave blank to keep the saved key' : `Paste your ${providerPresets[provider].label} API key`} autoComplete="new-password" /></label> : <p className="desktop-prerequisite">Local providers do not need a cloud API key. Start Ollama or LM Studio first.</p>}
+                  <div className="desktop-api-connections__actions"><button className="secondary-button" type="button" disabled={busy || !providerName.trim()} onClick={() => void saveProviderConnection(false)}>Save provider</button><button className="primary-soft-button" type="button" disabled={busy || (provider !== 'local' && !providerKey && !snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey)} onClick={() => void connectAndDiscover()}>{busy ? 'Connecting…' : 'Connect and discover models'}</button></div>
+                  {snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? <button className="desktop-text-button" type="button" disabled={busy} onClick={() => void forgetSelectedApiKey()}>Remove saved API key</button> : null}
+                  {modelCatalog.providers.find((item) => item.id === provider && item.available)?.models.length ? <div className="desktop-provider-model-actions">
+                    <CustomSelect ariaLabel="Provider model" label="Available models" value={selectedProviderModel || `${provider}:${modelCatalog.providers.find((item) => item.id === provider)?.models[0]?.id ?? ''}`} options={modelCatalog.providers.find((item) => item.id === provider)!.models.map((item) => ({ value: `${provider}:${item.id}`, label: friendlyModelName(item.label || item.id) }))} onChange={(value) => { setSelectedProviderModel(value); setModel(value.slice(`${provider}:`.length)); }} />
                     <button className="secondary-button" type="button" disabled={busy || !selectedProviderModel} onClick={() => void saveProviderConnection(true)}>Use selected model</button>
-                  </> : null}
+                  </div> : null}
                 </> : <button className="primary-soft-button" type="button" disabled={busy} onClick={() => void connectAndDiscover()}>{busy ? 'Checking…' : provider === 'mock' ? 'Use demo mode' : 'Discover local models'}</button>}
                 {providerConnectionStatus ? <p className="desktop-provider-status" role="status">{providerConnectionStatus}</p> : null}
-                {provider === 'unconfigured' ? <p className="desktop-prerequisite">Ollama and LM Studio models appear here when their local services are running. No cloud provider is needed to keep using the workspace.</p> : null}
-                {provider === 'mock' ? <p className="desktop-prerequisite">Demo mode returns simulated responses; it is not a real model provider.</p> : null}
-                <details className="desktop-advanced-provider"><summary>Advanced connection options</summary>
-                  <div className="desktop-api-connections">
-                    <label className="desktop-field"><span>Saved API connections</span><select value={connectionId} onChange={(event) => selectConnection(event.target.value)}><option value="__new__">Add another connection…</option>{(snapshot?.providerConnections ?? []).map((connection) => <option key={connection.id} value={connection.id}>{connection.name}{connection.id === snapshot?.activeProviderConnectionId ? ' · active' : ''}{connection.hasApiKey ? ' · key saved' : ''}</option>)}</select></label>
-                    <label className="desktop-field"><span>Connection name</span><input value={providerName} onChange={(event) => setProviderName(event.target.value)} placeholder="OpenAI" autoComplete="off" /></label>
-                    <label className="desktop-field"><span>Custom API endpoint</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.openai.com/v1" autoComplete="url" /></label>
-                    {snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? <button className="desktop-text-button" type="button" disabled={busy} onClick={() => void forgetSelectedApiKey()}>Remove saved API key</button> : null}
-                    <div className="desktop-api-connections__actions"><button className="secondary-button" type="button" disabled={busy} onClick={() => void saveProviderConnection(false)}>Save connection</button></div>
-                  </div>
-                </details>
               </div>
               : <>
               {notifications ? <button className="desktop-text-button" type="button" onClick={() => notify('Kuractus Desktop test', 'Desktop notifications are working.')}>Send test notification</button> : null}

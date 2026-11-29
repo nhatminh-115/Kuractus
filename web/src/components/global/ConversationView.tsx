@@ -1,4 +1,18 @@
-import { ArrowRight, MessageSquarePlus, MessageSquareText, PanelRightOpen } from 'lucide-react';
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  MessageSquarePlus,
+  MessageSquareText,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Pencil,
+  Save,
+  X,
+} from 'lucide-react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { HomeConversation } from './GlobalHome';
 import type { ProjectRecord } from '../../data/workspaceData';
@@ -13,8 +27,8 @@ interface ConversationViewProps {
   mode: WorkspaceMode;
   onSelectProject: (projectId: string | null) => void;
   onChangeMode: (mode: WorkspaceMode) => void;
-  onNewConversation: (projectId: string | null) => void;
   onOpenConversation: (projectId: string, threadId: string) => void;
+  onUpdateConversationNote: (threadId: string, note: string) => void;
   showInspectorToggle: boolean;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
@@ -37,53 +51,109 @@ export function ConversationView({
   mode,
   onSelectProject,
   onChangeMode,
-  onNewConversation,
   onOpenConversation,
+  onUpdateConversationNote,
   showInspectorToggle,
   inspectorOpen,
   onToggleInspector,
   onCreateProject,
   children,
 }: ConversationViewProps) {
+  const [controlsExpanded, setControlsExpanded] = useState(false);
+  const [listCollapsed, setListCollapsed] = useState(() => {
+    try { return window.localStorage.getItem('kuractus-conversation-list-collapsed-v1') === 'true'; } catch { return false; }
+  });
+  const [notesVisible, setNotesVisible] = useState(true);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
   const project = projectId ? projects.find((item) => item.id === projectId) ?? null : null;
   const availableConversations = project
     ? conversations.filter((item) => item.project.id === project.id)
     : conversations;
 
+  const toggleListCollapsed = () => {
+    setListCollapsed((current) => {
+      const next = !current;
+      try { window.localStorage.setItem('kuractus-conversation-list-collapsed-v1', String(next)); } catch { /* keep the current view for this session */ }
+      return next;
+    });
+  };
+
+  const beginNoteEdit = (threadId: string, note: string) => {
+    setEditingNoteId(threadId);
+    setNoteDraft(note);
+  };
+
+  const cancelNoteEdit = () => {
+    setEditingNoteId(null);
+    setNoteDraft('');
+  };
+
+  const saveNoteEdit = () => {
+    if (!editingNoteId) return;
+    onUpdateConversationNote(editingNoteId, noteDraft.trim());
+    cancelNoteEdit();
+  };
+
   return (
-    <section className={`conversation-v16 ${project ? '' : 'conversation-v16--all'}`} aria-labelledby="conversation-v16-title">
+    <section className={`conversation-v16 ${project ? 'conversation-v16--project' : 'conversation-v16--all'}`} aria-labelledby="conversation-v16-title">
       <header className="conversation-v16__header">
-        <div className="conversation-v16__heading">
-          <span className="eyebrow">WORKSPACE</span>
-          <h1 id="conversation-v16-title">Conversation</h1>
+        <div className="conversation-v16__controls" id="conversation-inline-controls" hidden={!controlsExpanded}>
+          <label className="conversation-v16__scope">
+            <span>Project scope</span>
+            <select aria-label="Conversation project scope" value={project?.id ?? ''} onChange={(event) => onSelectProject(event.target.value || null)} disabled={!projects.length}>
+              {projects.length ? <><option value="">All projects</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</> : <option value="">No projects yet</option>}
+            </select>
+          </label>
+          <div className="conversation-v16__views" role="tablist" aria-label="Conversation views">
+            {modes.map((item) => (
+              <button key={item.id} type="button" role="tab" aria-selected={mode === item.id} className={mode === item.id ? 'is-active' : ''} disabled={!activeProjectId} onClick={() => onChangeMode(item.id)}>{item.label}</button>
+            ))}
+          </div>
+          {showInspectorToggle ? <button className={`conversation-v16__context ${inspectorOpen ? 'is-active' : ''}`} type="button" title="Toggle inspector" aria-pressed={inspectorOpen} onClick={onToggleInspector}><PanelRightOpen size={14} /> Context</button> : null}
         </div>
-        <label className="conversation-v16__scope">
-          <span>Project scope</span>
-          <select aria-label="Conversation project scope" value={project?.id ?? ''} onChange={(event) => onSelectProject(event.target.value || null)} disabled={!projects.length}>
-            {projects.length ? <><option value="">All projects</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</> : <option value="">No projects yet</option>}
-          </select>
-        </label>
-        <div className="conversation-v16__views" role="tablist" aria-label="Conversation views">
-          {modes.map((item) => (
-            <button key={item.id} type="button" role="tab" aria-selected={mode === item.id} className={mode === item.id ? 'is-active' : ''} disabled={!activeProjectId} onClick={() => onChangeMode(item.id)}>{item.label}</button>
-          ))}
-        </div>
-        {showInspectorToggle ? <button className={`conversation-v16__context ${inspectorOpen ? 'is-active' : ''}`} type="button" title="Toggle inspector" aria-pressed={inspectorOpen} onClick={onToggleInspector}><PanelRightOpen size={14} /> Context</button> : null}
-        <button className="conversation-v16__new" type="button" disabled={!projects.length} onClick={() => onNewConversation(project?.id ?? activeProjectId)}><MessageSquarePlus size={15} /> New conversation</button>
+        <button className={`conversation-v16__controls-toggle ${controlsExpanded ? 'is-open' : ''}`} type="button" aria-label={controlsExpanded ? 'Collapse conversation options' : 'Expand conversation options'} title="Conversation options" aria-expanded={controlsExpanded} aria-controls="conversation-inline-controls" onClick={() => setControlsExpanded((value) => !value)}>
+          {controlsExpanded ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+        </button>
       </header>
       {project ? children : (
         projects.length ? (
-          <div className="conversation-v16__all-projects">
-            <div className="conversation-v16__all-heading"><span className="eyebrow">YOUR SPACE</span><h2>Conversations</h2></div>
-            <button className="conversation-v16__all-new" type="button" disabled={!projects.length} onClick={() => onNewConversation(activeProjectId)}><MessageSquarePlus size={14} /> New conversation</button>
+          <div className={`conversation-v16__all-projects ${listCollapsed ? 'is-collapsed' : ''}`}>
+            <div className="conversation-v16__all-heading">
+              {!listCollapsed ? <div className="conversation-v16__all-heading-copy"><span className="eyebrow">YOUR SPACE</span><h2>Conversations</h2></div> : null}
+              <div className="conversation-v16__all-heading-actions">
+                <button className="conversation-v16__list-collapse" type="button" onClick={toggleListCollapsed} aria-label={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'} aria-expanded={!listCollapsed} title={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'}>
+                  {listCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+                </button>
+                {!listCollapsed ? <button className="conversation-v16__notes-toggle" type="button" onClick={() => setNotesVisible((value) => !value)} aria-label={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'} aria-pressed={notesVisible} title={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'}>
+                  {notesVisible ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button> : null}
+              </div>
+            </div>
             {availableConversations.length ? (
               <div className="conversation-v16__all-list">
                 {availableConversations.map(({ thread, project: threadProject }) => (
-                  <button type="button" className={`conversation-v16__thread ${activeProjectId === threadProject.id && activeThreadId === thread.id ? 'is-active' : ''}`} key={`${threadProject.id}:${thread.id}`} onClick={() => onOpenConversation(threadProject.id, thread.id)}>
-                    <span className="conversation-v16__thread-icon"><MessageSquareText size={16} /></span>
-                    <span className="conversation-v16__thread-copy"><strong>{thread.title}</strong><small>{threadProject.name}{thread.summary ? ` · ${thread.summary}` : ''}</small></span>
-                    <span className="conversation-v16__thread-time">{thread.updated}</span><ArrowRight size={14} />
-                  </button>
+                  editingNoteId === thread.id ? (
+                    <form className="conversation-v16__thread-note-editor" key={`${threadProject.id}:${thread.id}`} onSubmit={(event) => { event.preventDefault(); saveNoteEdit(); }}>
+                      <label>
+                        <span>{thread.title}</span>
+                        <input aria-label={`Conversation note for ${thread.title}`} value={noteDraft} maxLength={240} autoFocus onChange={(event) => setNoteDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); cancelNoteEdit(); } }} placeholder="Add a note under this chat" />
+                      </label>
+                      <span className="conversation-v16__thread-note-actions">
+                        <button type="submit" title="Save conversation note" aria-label="Save conversation note"><Save size={13} /></button>
+                        <button type="button" onClick={cancelNoteEdit} title="Cancel editing note" aria-label="Cancel editing note"><X size={13} /></button>
+                      </span>
+                    </form>
+                  ) : (
+                    <div className={`conversation-v16__thread ${activeProjectId === threadProject.id && activeThreadId === thread.id ? 'is-active' : ''}`} key={`${threadProject.id}:${thread.id}`}>
+                      <button type="button" className="conversation-v16__thread-open" aria-current={activeProjectId === threadProject.id && activeThreadId === thread.id ? 'page' : undefined} aria-label={`Open ${thread.title} in ${threadProject.name}`} title={`${thread.title} · ${threadProject.name}`} onClick={() => onOpenConversation(threadProject.id, thread.id)}>
+                        <span className="conversation-v16__thread-icon"><MessageSquareText size={16} /></span>
+                        <span className="conversation-v16__thread-copy"><strong>{thread.title}</strong>{notesVisible ? <small><span>{threadProject.name}</span>{thread.summary ? <span className="conversation-v16__thread-note">{thread.summary}</span> : null}</small> : null}</span>
+                        <span className="conversation-v16__thread-time">{thread.updated}</span><ArrowRight size={14} />
+                      </button>
+                      {!listCollapsed ? <button className="conversation-v16__thread-edit" type="button" onClick={() => beginNoteEdit(thread.id, thread.summary)} aria-label={`Edit note for ${thread.title}`} title="Edit note"><Pencil size={13} /></button> : null}
+                    </div>
+                  )
                 ))}
               </div>
             ) : (

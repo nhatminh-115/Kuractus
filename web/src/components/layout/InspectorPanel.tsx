@@ -16,6 +16,7 @@ import type {
   RunDetail,
   RunRoutingDecision,
   CompiledContextManifest,
+  ContextIncludedItem,
   CapabilityProviderMetadata,
 } from '../../types';
 import { api } from '../../services/api';
@@ -25,6 +26,7 @@ export interface InspectorPanelProps {
   projectName?: string | null;
   runDetail?: RunDetail | null;
   focusRunId?: string | null;
+  focusContextRunId?: string | null;
   routingData?: RunRoutingDecision[] | null;
   researchData?: ResearchInspectorData | null;
   memories?: MemoryItem[];
@@ -68,6 +70,7 @@ const executionEventLabels: Record<string, string> = {
   fallback_considered: 'Checking another available model',
   fallback_blocked: 'Model needs your approval',
   model_called: 'Model response requested',
+  model_response_received: 'Model response received',
 };
 const modelDecisionEvents = new Set(Object.keys(executionEventLabels));
 
@@ -131,6 +134,7 @@ export function InspectorPanel({
   projectName,
   runDetail,
   focusRunId,
+  focusContextRunId,
   routingData,
   researchData,
   memories = [],
@@ -172,6 +176,10 @@ export function InspectorPanel({
   useEffect(() => {
     if (focusRunId && runDetail?.id === focusRunId) setTab('execution');
   }, [focusRunId, runDetail?.id]);
+
+  useEffect(() => {
+    if (focusContextRunId && runDetail?.id === focusContextRunId) setTab('context');
+  }, [focusContextRunId, runDetail?.id]);
 
   const updateMemoryStatus = async (memory: MemoryItem, isActive: boolean) => {
     if (!onSetMemoryActive) return;
@@ -266,7 +274,18 @@ export function InspectorPanel({
     setExpandedEvidence((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const detailContextEvent = runDetail?.events?.filter((event) => event.event_type === 'context_compiled').at(-1);
+  const detailContextEvent = runDetail?.events?.filter((event) => event.event_type === 'context_package_compiled').at(-1)
+    ?? runDetail?.events?.filter((event) => event.event_type === 'context_compiled').at(-1);
+  const modelResponseEvents = runDetail?.events?.filter((event) => event.event_type === 'model_response_received') ?? [];
+  const providerPromptTokens = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.prompt_tokens === 'number' ? event.payload.prompt_tokens : 0), 0);
+  const providerCompletionTokens = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.completion_tokens === 'number' ? event.payload.completion_tokens : 0), 0);
+  const providerTotalTokens = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.total_tokens === 'number' ? event.payload.total_tokens : 0), 0);
+  const modelDurationMs = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.duration_ms === 'number' ? event.payload.duration_ms : 0), 0);
+  const estimatedPromptTokens = runDetail?.events?.filter((event) => event.event_type === 'model_called').reduce((sum, event) => sum + (typeof event.payload.estimated_input_tokens === 'number' ? event.payload.estimated_input_tokens : 0), 0) ?? 0;
+  const runStartedAt = runDetail ? Date.parse(runDetail.created_at) : Number.NaN;
+  const runEndedAt = runDetail ? Date.parse(runDetail.status === 'running' ? new Date().toISOString() : runDetail.updated_at) : Number.NaN;
+  const runDurationMs = Number.isFinite(runStartedAt) && Number.isFinite(runEndedAt) ? Math.max(0, runEndedAt - runStartedAt) : null;
+  const formatDuration = (duration: number | null) => duration == null ? 'Not reported' : duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`;
   const detailContextManifest = detailContextEvent?.payload as CompiledContextManifest | undefined;
   const detailContextLoadedEvent = runDetail?.events?.filter((event) => event.event_type === 'context_loaded').at(-1);
   const detailContextLoaded = detailContextLoadedEvent?.payload;
@@ -319,9 +338,11 @@ export function InspectorPanel({
     contextManifestEntries.push({ runId: runDetail.id, role: 'Run', manifest: detailContextManifest });
   }
   const contextObjectCount = contextManifestEntries.reduce((count, entry) => count + (
-    Array.isArray(entry.manifest.objects)
-      ? entry.manifest.objects.filter((item) => typeof item.object_id === 'string' && typeof item.object_type === 'string').length
-      : 0
+    Array.isArray(entry.manifest.included_objects)
+      ? entry.manifest.included_objects.length
+      : Array.isArray(entry.manifest.objects)
+        ? entry.manifest.objects.filter((item) => typeof item.object_id === 'string' && typeof item.object_type === 'string').length
+        : 0
   ), 0);
 
   return (
@@ -402,7 +423,7 @@ export function InspectorPanel({
                       );
                     })
                   ) : (
-                    <div style={{ color: '#687f8d', fontSize: 11 }}>No events recorded for this run.</div>
+                    <div style={{ color: '#85827c', fontSize: 11 }}>No events recorded for this run.</div>
                   )}
                 </div>
               </>
@@ -461,7 +482,7 @@ export function InspectorPanel({
                           {q.results_count !== undefined ? `${q.results_count} results` : ''}
                         </span>
                       </div>
-                      <small style={{ color: '#66808e', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         type: {q.search_type || 'default'} · iter: {q.iteration ?? 1}
                       </small>
                     </div>
@@ -475,10 +496,10 @@ export function InspectorPanel({
                   {researchData.sources?.map((s, idx) => (
                     <div key={s.source_id || idx} className="inspector-event-item">
                       <div className="inspector-event-header">
-                        <strong style={{ fontSize: 11, color: '#c9d8e0' }}>{s.title}</strong>
+                        <strong style={{ fontSize: 11, color: '#d0ccc3' }}>{s.title}</strong>
                         <span className="inspector-event-time">{s.year || ''}</span>
                       </div>
-                      <small style={{ color: '#68818f', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         {s.canonical_id} {s.authors ? `· ${s.authors.join(', ')}` : ''}
                       </small>
                     </div>
@@ -494,7 +515,7 @@ export function InspectorPanel({
                     return (
                       <div key={ev.evidence_id || idx} className="inspector-event-item">
                         <div className="inspector-event-header">
-                          <span style={{ fontSize: 11, color: '#a2c4d4' }}>
+                          <span style={{ fontSize: 11, color: '#b1aea7' }}>
                             {ev.source_title || 'Evidence snippet'}
                           </span>
                           {ev.confidence !== undefined ? (
@@ -503,7 +524,7 @@ export function InspectorPanel({
                             </span>
                           ) : null}
                         </div>
-                        <p style={{ margin: '4px 0', fontSize: 11, color: '#cfdde4' }}>
+                        <p style={{ margin: '4px 0', fontSize: 11, color: '#d0ccc3' }}>
                           {isExp
                             ? ev.extracted_text
                             : ev.extracted_text.length > 90
@@ -531,14 +552,14 @@ export function InspectorPanel({
                   {researchData.claims?.map((cl, idx) => (
                     <div key={cl.claim_id || idx} className="inspector-event-item">
                       <div className="inspector-event-header">
-                        <span style={{ fontSize: 11, fontWeight: 600, color: '#e0ecf2' }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: '#f2f0eb' }}>
                           {cl.claim_type}
                         </span>
                         <span className="inspector-event-time">
                           {cl.evidence_ids?.length ?? 0} citations
                         </span>
                       </div>
-                      <p style={{ margin: '3px 0 0', fontSize: 11, color: '#a1b5c2' }}>
+                      <p style={{ margin: '3px 0 0', fontSize: 11, color: '#b1aea7' }}>
                         {cl.claim_text}
                       </p>
                     </div>
@@ -546,7 +567,7 @@ export function InspectorPanel({
                 </div>
               </>
             ) : (
-              <div style={{ color: '#6a8290', fontSize: 11.5, padding: 12 }}>
+              <div style={{ color: '#85827c', fontSize: 11.5, padding: 12 }}>
                 No active Research Specialist execution data for this session.
               </div>
             )}
@@ -573,12 +594,12 @@ export function InspectorPanel({
                 visibleMemories.map((m) => (
                   <div key={m.id} className="inspector-event-item" data-testid="memory-item">
                     <div className="inspector-event-header">
-                      <strong style={{ fontSize: 11.5, color: '#b9d4e2' }}>{m.key}</strong>
+                      <strong style={{ fontSize: 11.5, color: '#d0ccc3' }}>{m.key}</strong>
                       <span className={`risk-badge ${m.is_active ? 'risk-low' : ''}`} style={{ fontSize: 9 }}>
                         {m.memory_type}{m.is_active ? '' : ' · archived'}
                       </span>
                     </div>
-                    <p style={{ margin: '4px 0 0', fontSize: 11, color: '#cfdce2' }}>{m.content}</p>
+                    <p style={{ margin: '4px 0 0', fontSize: 11, color: '#d0ccc3' }}>{m.content}</p>
                     {editingMemoryId === m.id ? (
                       <div style={{ marginTop: 8 }}>
                         <label htmlFor={`memory-edit-${m.id}`} style={{ display: 'block', fontSize: 10, marginBottom: 4 }}>Correct this project memory</label>
@@ -604,10 +625,10 @@ export function InspectorPanel({
                       </div>
                     ) : null}
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
-                      <small style={{ color: '#566e7c', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         Confidence: {(m.confidence * 100).toFixed(0)}%
                       </small>
-                      <small style={{ color: '#566e7c', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         {m.created_at ? new Date(m.created_at).toLocaleDateString() : ''}
                       </small>
                     </div>
@@ -647,7 +668,7 @@ export function InspectorPanel({
                   </div>
                 ))
               ) : (
-                <div style={{ color: '#68808e', fontSize: 11.5, padding: 12 }}>
+                <div style={{ color: '#85827c', fontSize: 11.5, padding: 12 }}>
                   {memoryScope === 'project'
                     ? memoryPageLoading ? 'Loading project memories…' : 'No memories stored for this project yet.'
                     : profileMemoryError ? 'Could not load personal memories.'
@@ -676,10 +697,18 @@ export function InspectorPanel({
 
         {tab === 'context' ? (
           <>
+            <div className="inspector-run-metrics" aria-label="Run metrics">
+              <div><span>Elapsed run time</span><strong>{formatDuration(runDurationMs)}</strong><small>Includes queue and approval wait time</small></div>
+              <div><span>Model call time</span><strong>{formatDuration(modelResponseEvents.length ? modelDurationMs : null)}</strong><small>Sum of recorded provider calls</small></div>
+              <div><span>Provider tokens</span><strong>{providerTotalTokens ? `${providerTotalTokens.toLocaleString()} total` : 'Not reported'}</strong><small>{providerTotalTokens ? `${providerPromptTokens.toLocaleString()} input · ${providerCompletionTokens.toLocaleString()} output` : 'This provider did not report usage'}</small></div>
+              <div><span>Estimated input</span><strong>{estimatedPromptTokens ? `${estimatedPromptTokens.toLocaleString()} tokens` : 'Not reported'}</strong><small>Pre-call context estimate</small></div>
+            </div>
             <div className="inspector-kpi inspector-kpi--context">
-              <span>Context used</span>
-              <strong>{contextManifestEntries.length ? `${contextManifestEntries.length} compiled manifest${contextManifestEntries.length === 1 ? '' : 's'}` : 'Not recorded'}</strong>
-              <small>{contextObjectCount} compiled object{contextObjectCount === 1 ? '' : 's'} across the run tree</small>
+              <span>Context budget</span>
+              <strong>{contextManifestEntries.length ? `${contextObjectCount} included item${contextObjectCount === 1 ? '' : 's'}` : 'Not recorded'}</strong>
+              <small>{contextObjectCount} included item{contextObjectCount === 1 ? '' : 's'} across the run tree</small>
+              <small>{contextManifestEntries.length} compiled manifests</small>
+              <small>{contextObjectCount} compiled objects across the run tree</small>
             </div>
             <section className="inspector-group" data-testid="run-memory-provenance">
               <h4>Saved memories used</h4>
@@ -716,6 +745,17 @@ export function InspectorPanel({
               const objects = Array.isArray(manifest.objects)
                 ? manifest.objects.filter((item) => typeof item.object_id === 'string' && typeof item.object_type === 'string')
                 : [];
+              const includedItems: ContextIncludedItem[] = Array.isArray(manifest.included_objects)
+                ? manifest.included_objects
+                : objects.map((item) => ({
+                  item_id: item.object_id,
+                  source_type: item.object_type,
+                  object_id: item.object_id,
+                  source_object_ids: item.source_object_ids,
+                  selected_by_user: item.selected_by_user,
+                  priority_class: item.selected_by_user ? 'explicit_selection' : 'project_memory',
+                }));
+              const budget = manifest.budget;
               const requirements = [
                 ...(Array.isArray(manifest.required_capabilities) ? manifest.required_capabilities : []),
                 ...Object.entries(manifest.capability_requirements ?? {})
@@ -724,36 +764,58 @@ export function InspectorPanel({
               ];
               return <section className="inspector-group" key={runId}>
                 <h4>{role} · {runId.slice(0, 12)}</h4>
-                <div className="inspector-row"><span>Estimated tokens</span><strong>{typeof manifest.estimated_tokens === 'number' ? manifest.estimated_tokens.toLocaleString() : 'Unknown'}</strong></div>
+                <div className="inspector-row"><span>Context used</span><strong>{typeof budget?.estimated_context_tokens === 'number' ? `${budget.estimated_context_tokens.toLocaleString()} / ${(budget.available_context_tokens ?? 0).toLocaleString()} tokens` : typeof manifest.estimated_tokens === 'number' ? `${manifest.estimated_tokens.toLocaleString()} tokens` : 'Unknown'}</strong></div>
+                {budget ? <div className="inspector-row"><span>Model window</span><strong>{budget.model_context_window != null ? `${budget.model_context_window.toLocaleString()} tokens` : `Unknown · using ${budget.effective_context_window?.toLocaleString() ?? 'conservative'} token cap`}</strong></div> : null}
+                {typeof manifest.candidate_count === 'number' ? <div className="inspector-row"><span>Selection</span><strong>{manifest.included_item_count ?? includedItems.length} included · {manifest.excluded_item_count ?? manifest.exclusions?.length ?? 0} excluded · {manifest.candidate_count} candidates</strong></div> : null}
                 <div className="inspector-row"><span>Privacy</span><strong>{manifest.privacy_requirement ?? 'Unclassified'}</strong></div>
                 {manifest.privacy_sources?.length ? <div className="inspector-row"><span>Privacy sources</span><strong>{manifest.privacy_sources.map((source) => `${source.object_id} · ${source.privacy_policy}`).join(' | ')}</strong></div> : null}
                 {typeof manifest.character_count === 'number' ? <div className="inspector-row"><span>Compiled size</span><strong>{manifest.character_count.toLocaleString()} characters</strong></div> : null}
                 {requirements.length ? <div className="inspector-row"><span>Requirements</span><strong>{[...new Set(requirements)].join(' · ')}</strong></div> : null}
+                {budget ? <details className="inspector-context-details">
+                  <summary>Budget reservations · {budget.tokenizer ?? 'token estimator'}</summary>
+                  <div className="inspector-row"><span>System / tools</span><strong>{(budget.system_tokens ?? 0).toLocaleString()} / {(budget.tool_tokens ?? 0).toLocaleString()}</strong></div>
+                  <div className="inspector-row"><span>User / conversation</span><strong>{(budget.user_tokens ?? 0).toLocaleString()} / {(budget.conversation_tokens ?? 0).toLocaleString()}</strong></div>
+                  <div className="inspector-row"><span>Output / safety</span><strong>{(budget.reserved_output_tokens ?? 0).toLocaleString()} / {(budget.safety_margin_tokens ?? 0).toLocaleString()}</strong></div>
+                  <div className="inspector-row"><span>Remaining context</span><strong>{(budget.remaining_context_tokens ?? 0).toLocaleString()} tokens</strong></div>
+                </details> : null}
                 <div className="context-blocks">
                   <div className="context-blocks__head">
-                    <span>Persisted context manifest</span>
-                    <small>{onContextSelect ? 'click to focus' : 'object IDs'}</small>
+                    <span>Included context</span>
+                    <small>source · priority · size</small>
                   </div>
-                  {objects.map((item) => <button
+                  {includedItems.map((item) => <button
                     className="context-block"
                     type="button"
-                    key={item.object_id}
-                    disabled={!onContextSelect}
-                    onClick={() => onContextSelect?.(item.object_id)}
+                    key={item.item_id}
+                    disabled={!item.object_id || !onContextSelect}
+                    onClick={() => item.object_id && onContextSelect?.(item.object_id)}
                   >
                     <span className="context-block__icon"><NotebookPen size={14} /></span>
                     <span className="context-block__copy">
                       <span className="context-block__meta">
-                        <small>{item.object_type.replace(/_/g, ' ')}</small>
-                        <em>{item.selected_by_user ? 'selected' : 'linked'}</em>
+                        <small>{item.source_type.replace(/_/g, ' ')}</small>
+                        <em>{item.priority_class?.replace(/_/g, ' ') ?? 'included'}</em>
                       </span>
-                      <strong>{item.object_id}</strong>
+                      <strong>{item.object_id ?? item.source_id ?? item.item_id}</strong>
+                      <small>{(item.estimated_tokens ?? 0).toLocaleString()} tokens · score {manifest.scores?.[item.item_id]?.weighted_total?.toFixed(2) ?? '—'}</small>
                       {item.source_object_ids?.length ? <small>Provenance links: {item.source_object_ids.join(', ')}</small> : null}
-                      {item.selected_sections ? <small>Bridge sections: {Object.entries(item.selected_sections).filter(([, selected]) => selected === true).map(([section]) => section).join(', ') || 'none selected'}</small> : null}
+                      {item.selected_sections || objects.find((object) => object.object_id === item.object_id)?.selected_sections ? <small>Bridge sections: {Object.entries(item.selected_sections ?? objects.find((object) => object.object_id === item.object_id)?.selected_sections ?? {}).filter(([, selected]) => selected === true).map(([section]) => section).join(', ') || 'none selected'}</small> : null}
                     </span>
                   </button>)}
-                  {!objects.length ? <div className="inspector-empty">No workspace objects were compiled for this run.</div> : null}
+                  {!includedItems.length ? <div className="inspector-empty">No context items were included for this model call.</div> : null}
                 </div>
+                {manifest.exclusions?.length ? <div className="context-blocks">
+                  <div className="context-blocks__head"><span>Excluded candidates</span><small>{manifest.exclusions.length}</small></div>
+                  {manifest.exclusions.map((item) => <div className="context-block" key={`${item.item_id}-${item.reason}`}>
+                    <span className="context-block__copy"><strong>{item.item_id}</strong><small>{item.reason.replace(/_/g, ' ')}</small></span>
+                  </div>)}
+                </div> : null}
+                {manifest.transformations?.length ? <div className="context-blocks">
+                  <div className="context-blocks__head"><span>Transformations</span><small>{manifest.transformations.length}</small></div>
+                  {manifest.transformations.map((item) => <div className="context-block" key={`${item.item_id}-${item.transformation}`}>
+                    <span className="context-block__copy"><strong>{item.transformation.replace(/_/g, ' ')}</strong><small>{item.item_id} · {item.original_tokens} → {item.final_tokens} tokens</small></span>
+                  </div>)}
+                </div> : null}
               </section>;
             }) : <div className="inspector-empty">No compiled context manifest is recorded for this run.</div>}
           </>

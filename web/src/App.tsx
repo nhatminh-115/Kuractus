@@ -7,6 +7,7 @@ import type { FilePreviewRecord } from './components/global/FilePreviewView';
 import { PreferencesView } from './components/global/PreferencesView';
 import { Sidebar, type SidebarDestination } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
+import { AppLockOverlay } from './components/layout/AppLockOverlay';
 import type { AuraTab } from './components/layout/WorkspaceChrome';
 import { ToastStack } from './components/ui/ToastStack';
 import { DesktopRuntimeControl } from './components/global/DesktopRuntimeControl';
@@ -39,6 +40,7 @@ import { extractHtmlText, MAX_HTML_INPUT_BYTES } from './lib/htmlText';
 import { extractLocalTextFile, MAX_LOCAL_TEXT_FILE_BYTES } from './lib/localTextFile';
 import { extractRtfText, MAX_LOCAL_RTF_BYTES } from './lib/rtfText';
 import { executionErrorText } from './lib/executionError';
+import { hasAppPin } from './lib/appLock';
 import { workspaceRecordsForRuntime } from './lib/workspaceBootstrap';
 import {
   compiledContextTokenCount,
@@ -210,6 +212,7 @@ function hydrateSessionMessage(message: SessionMessage): ChatMessage {
   const manifest = message.context_manifest;
   return {
     ...message,
+    runId: message.run_id,
     branch: message.branch ?? 'Root',
     provenance: contextProvenanceFromManifest(manifest),
     contextTokens: compiledContextTokenCountFromManifest(manifest),
@@ -359,16 +362,19 @@ export default function App() {
   const [desktopSettingsRequest, setDesktopSettingsRequest] = useState(0);
   const [providerSettingsRequest, setProviderSettingsRequest] = useState(0);
   const [pendingConversationAction, setPendingConversationAction] = useState<
-    | { kind: 'start'; projectId: string; prompt: string; taskType?: 'research' | 'coding' | 'writing'; contextFileContentIds?: string[] }
+    | { kind: 'start'; projectId: string; prompt: string; taskType?: 'research' | 'coding' | 'writing'; contextFileContentIds?: string[]; modelOverride?: string | null; reasoningOverride?: ReasoningSelection | null }
     | { kind: 'open'; projectId: string; threadId: string }
     | { kind: 'new'; projectId: string }
     | null
   >(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [runtimePhase, setRuntimePhase] = useState<'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error' | null>(null);
   const [apiAccessOpen, setApiAccessOpen] = useState(false);
+  const [appLockOpen, setAppLockOpen] = useState(() => hasAppPin());
   const [auraOpen, setAuraOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(params.get('inspector') === '1');
   const [inspectorFocusRunId, setInspectorFocusRunId] = useState<string | null>(null);
+  const [inspectorFocusContextRunId, setInspectorFocusContextRunId] = useState<string | null>(null);
   const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(params.get('focus'));
   const [selectedNode, setSelectedNode] = useState<AuraFlowNode | undefined>(() => isDesktopApp ? undefined : initialNodes.find((node) => node.id === params.get('focus')));
@@ -534,7 +540,8 @@ export default function App() {
             projectId: result.value.project.id,
             title: item.title && item.title !== 'New Session' ? item.title : 'Restored conversation',
             summary: 'Saved live conversation',
-            updated: new Date(item.updated_at).toLocaleDateString(),
+            updated: noteUpdatedLabel(item.updated_at),
+            updatedAt: item.updated_at,
             messages: [],
             sessionId: item.id,
             source: 'live',
@@ -672,7 +679,8 @@ export default function App() {
             projectId: project.id,
             title: item.title && item.title !== 'New Session' ? item.title : 'Restored chat',
             summary: 'Saved live conversation',
-            updated: new Date(item.updated_at).toLocaleDateString(),
+            updated: noteUpdatedLabel(item.updated_at),
+            updatedAt: item.updated_at,
             messages: [],
             sessionId: item.id,
             source: 'live',
@@ -926,6 +934,19 @@ export default function App() {
     toastTimers.current.set(id, timer);
   }, []);
 
+  const inspectChatMessage = useCallback(async (threadId: string, message: ChatMessage) => {
+    const runId = message.runId ?? threadLiveStates[threadId]?.runId;
+    setFocusedMessageId(message.id ?? null);
+    if (!runId) {
+      pushToast('Execution details unavailable', 'This message has no saved run record to inspect.');
+      return;
+    }
+    setInspectorFocusContextRunId(runId);
+    setInspectorFocusRunId(null);
+    setInspectorOpen(true);
+    await refreshInspectorData(threadId, runId);
+  }, [pushToast, refreshInspectorData, threadLiveStates]);
+
   const dismissToast = useCallback((id: number) => {
     const toast = toasts.find((item) => item.id === id);
     const timer = toastTimers.current.get(id);
@@ -1073,6 +1094,8 @@ export default function App() {
     setFocusNodeId(activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-') ? message.nodeId : projectRootNodeId());
   }, [activeProjectId, projectRootNodeId]);
 
+  const lockApp = useCallback(() => setAppLockOpen(true), []);
+
   const handleBoardNodeFocus = useCallback((messageId: string | null, node: AuraFlowNode) => {
     setSelectedNode(node);
     setFocusNodeId(node.id);
@@ -1107,13 +1130,16 @@ export default function App() {
     const selectedProjectId = currentProjectHasThread
       ? activeProjectId
       : firstThread?.projectId ?? (activeProjectCatalog.some((project) => project.id === activeProjectId) ? activeProjectId : activeProjectCatalog[0]?.id ?? null);
-    const selectedThread = selectedProjectId ? chatThreads.find((thread) => thread.projectId === selectedProjectId) : null;
+    const selectedThread = selectedProjectId
+      ? chatThreads.find((thread) => thread.projectId === selectedProjectId && thread.id === activeThreadByProject[selectedProjectId])
+        ?? chatThreads.find((thread) => thread.projectId === selectedProjectId)
+      : null;
     setInspectorOpen(false);
     if (selectedProjectId && selectedThread) {
       setActiveThreadByProject((current) => ({ ...current, [selectedProjectId]: selectedThread.id }));
     }
     openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: selectedProjectId, mode: 'chat' });
-  }, [activeProjectCatalog, activeProjectId, chatThreads, openOrActivateTab]);
+  }, [activeProjectCatalog, activeProjectId, activeThreadByProject, chatThreads, openOrActivateTab]);
 
   const handleSidebarNavigate = useCallback((destination: SidebarDestination) => {
     setInspectorOpen(false);
@@ -1142,8 +1168,8 @@ export default function App() {
     openOrActivateTab({ id: `conversation-${project.id}`, title: 'Conversation', subtitle: project.name, kind: 'project', surface: 'conversation', projectId: project.id, mode: 'chat' });
   }, [activeProjectCatalog, openOrActivateTab]);
 
-  const startConversationFromHome = useCallback((projectId: string, prompt: string, taskType?: 'research' | 'coding' | 'writing', contextFileContentIds: string[] = []) => {
-    setPendingConversationAction({ kind: 'start', projectId, prompt, taskType, contextFileContentIds });
+  const startConversationFromHome = useCallback((projectId: string, prompt: string, taskType?: 'research' | 'coding' | 'writing', contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
+    setPendingConversationAction({ kind: 'start', projectId, prompt, taskType, contextFileContentIds, modelOverride, reasoningOverride });
     openConversationForProject(projectId);
   }, [openConversationForProject]);
 
@@ -1413,6 +1439,8 @@ export default function App() {
           return {
             ...t,
             messages: merged,
+            updated: noteUpdatedLabel(detail.updated_at),
+            updatedAt: detail.updated_at,
             messagesNextCursor: detail.messages_next_cursor ?? null,
             ...(contextIds !== undefined ? { initialContextObjectIds: contextIds } : {}),
           };
@@ -1420,6 +1448,39 @@ export default function App() {
       }).catch(() => { /* hydration failure is silently ignored */ });
     }
   }, [activeProjectId, chatThreads]);
+
+  const renameConversationThread = useCallback(async (threadId: string, title: string) => {
+    const thread = chatThreads.find((item) => item.id === threadId);
+    if (!thread) throw new Error('This chat is no longer available.');
+    if (thread.source === 'live' && thread.sessionId) {
+      const project = projectCatalog.find((item) => item.id === thread.projectId);
+      await api.renameSession(thread.sessionId, title, project?.name);
+    }
+    setChatThreads((current) => current.map((item) => item.id === threadId ? { ...item, title } : item));
+  }, [chatThreads, projectCatalog]);
+
+  const updateConversationNote = useCallback((threadId: string, note: string) => {
+    setChatThreads((current) => current.map((thread) => thread.id === threadId ? { ...thread, summary: note, summaryEdited: true } : thread));
+  }, []);
+
+  const deleteConversationThread = useCallback(async (threadId: string) => {
+    const thread = chatThreads.find((item) => item.id === threadId);
+    if (!thread) return;
+    if (thread.source === 'live' && thread.sessionId) await api.deleteSession(thread.sessionId);
+    const remaining = chatThreads.filter((item) => item.id !== threadId && item.projectId === thread.projectId);
+    setChatThreads((current) => current.filter((item) => item.id !== threadId));
+    setThreadLiveStates((current) => { const next = { ...current }; delete next[threadId]; return next; });
+    setConversationModelSettings((current) => { const next = { ...current }; delete next[threadId]; return next; });
+    setActiveThreadByProject((current) => {
+      if (current[thread.projectId] !== threadId) return current;
+      const next = { ...current };
+      if (remaining[0]) next[thread.projectId] = remaining[0].id;
+      else delete next[thread.projectId];
+      return next;
+    });
+    if (activeThreadId === threadId) setFocusedMessageId(null);
+    pushToast('Chat deleted', 'This chat’s messages, run history, memories, and chat-owned items were removed. Project files, notes, and other chats remain.');
+  }, [activeThreadId, chatThreads, pushToast]);
 
   // An idempotent chat retry can legitimately return an existing run that is
   // still executing. Keep that live thread attached to the durable run until
@@ -1511,7 +1572,8 @@ export default function App() {
           projectId: sourceProject.id,
           title: session.title && session.title !== 'New Session' ? session.title : 'Restored chat',
           summary: 'Saved live conversation',
-          updated: new Date(session.updated_at).toLocaleDateString(),
+          updated: noteUpdatedLabel(session.updated_at),
+          updatedAt: session.updated_at,
           messages: session.messages.map(hydrateSessionMessage),
           sessionId: session.id,
           source: 'live',
@@ -1521,9 +1583,14 @@ export default function App() {
             : {}),
         };
         sourceThread = restoredThread;
-        setChatThreads((current) => current.some((thread) => thread.sessionId === session.id)
-          ? current.map((thread) => thread.sessionId === session.id ? { ...thread, ...restoredThread } : thread)
-          : [...current, restoredThread]);
+        setChatThreads((current) => {
+          const existing = current.find((thread) => thread.sessionId === session.id);
+          return existing
+            ? current.map((thread) => thread.sessionId === session.id
+              ? { ...thread, ...restoredThread, ...(thread.summaryEdited ? { summary: thread.summary, summaryEdited: true } : {}) }
+              : thread)
+            : [...current, restoredThread];
+        });
       } else if (sourceThread.messages.length === 0 || sourceThread.initialContextObjectIds === undefined) {
         // The session rail stores summaries only. Opening a recovered session
         // from Memory must hydrate it directly; no thread-rail click occurs to
@@ -1536,6 +1603,8 @@ export default function App() {
         sourceThread = {
           ...currentThread,
           messages: currentThread.messages.length > 0 ? currentThread.messages : hydratedMessages,
+          updated: noteUpdatedLabel(session.updated_at),
+          updatedAt: session.updated_at,
           messagesNextCursor: currentThread.messagesNextCursor ?? session.messages_next_cursor ?? null,
           ...(contextObjectIds !== undefined ? { initialContextObjectIds: contextObjectIds } : {}),
         };
@@ -1545,6 +1614,8 @@ export default function App() {
           return {
             ...thread,
             ...(thread.messages.length === 0 ? { messages: hydratedMessages } : {}),
+            updated: noteUpdatedLabel(session.updated_at),
+            updatedAt: session.updated_at,
             messagesNextCursor: thread.messagesNextCursor ?? session.messages_next_cursor ?? null,
             ...(latestContextObjectIds !== undefined ? { initialContextObjectIds: latestContextObjectIds } : {}),
           };
@@ -1589,6 +1660,7 @@ export default function App() {
         routingData: routing?.decisions ?? [],
       });
       setInspectorFocusRunId(runId);
+      setInspectorFocusContextRunId(null);
       setInspectorOpen(true);
     } catch (error) {
       pushToast('Could not open source run', executionErrorText(error));
@@ -1610,6 +1682,8 @@ export default function App() {
         return {
           ...item,
           messages: [...uniqueOlderMessages, ...item.messages],
+          updated: noteUpdatedLabel(detail.updated_at),
+          updatedAt: detail.updated_at,
           messagesNextCursor: detail.messages_next_cursor ?? null,
           loadingOlderMessages: false,
         };
@@ -1631,6 +1705,7 @@ export default function App() {
       title: `New chat ${count}`,
       summary: 'Clean conversation · project context available explicitly',
       updated: 'just now',
+      updatedAt: new Date().toISOString(),
       messages: [],
       sessionId,
       source: 'live',
@@ -1674,8 +1749,9 @@ export default function App() {
         ...thread,
         messages: nextMessages,
         updated: 'just now',
+        updatedAt: new Date().toISOString(),
         title: wasEmpty && firstUser ? firstUser.content.slice(0, 42) + (firstUser.content.length > 42 ? '…' : '') : thread.title,
-        summary: wasEmpty && firstUser ? 'New conversation in this project' : thread.summary,
+        summary: wasEmpty && firstUser && !thread.summaryEdited ? 'New conversation in this project' : thread.summary,
       };
     }));
   }, []);
@@ -1751,8 +1827,10 @@ export default function App() {
 
         if (resp.user_message_id) {
           updateThreadMessages(originatingThreadId, (prev) => prev.map((message) =>
-            message.id === userMsg.id ? { ...message, id: resp.user_message_id } : message,
+            message.id === userMsg.id ? { ...message, id: resp.user_message_id, runId: resp.run_id } : message,
           ));
+        } else {
+          updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, runId: resp.run_id } : message));
         }
 
         patchThreadLive(originatingThreadId, { runId: resp.run_id, runStatus: resp.status, clientTurnId: null });
@@ -1788,6 +1866,7 @@ export default function App() {
             const assistantMsg: ChatMessage = {
               id: resp.assistant_message_id || `live-assistant-${nonce}`,
               role: 'assistant',
+              runId: resp.run_id,
               branch: 'Root',
               nodeId: `live-assistant-node-${nonce}`,
               content: resp.response,
@@ -1894,6 +1973,7 @@ export default function App() {
         title,
         summary: 'Live backend session',
         updated: 'just now',
+        updatedAt: new Date().toISOString(),
         messages: [],
         sessionId,
         source: 'live',
@@ -1936,6 +2016,8 @@ export default function App() {
           patchThreadLive(originatingThreadId, { runStatus: 'running', clientTurnId });
           const resp = await api.sendChat(sessionId, promptText, activeProject.name, initialModel, initialReasoning, selectedObjectIds, taskType, contextAttachments, clientTurnId);
           notifyWorkspaceGraphChanged(activeProject.name);
+          if (resp.user_message_id) updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, id: resp.user_message_id, runId: resp.run_id } : message));
+          else updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, runId: resp.run_id } : message));
           patchThreadLive(originatingThreadId, { runId: resp.run_id, runStatus: resp.status, clientTurnId: null });
           if (resp.status === 'waiting_for_routing_confirmation' && resp.routing_confirmation_id) {
             const confirmation = await api.fetchRoutingConfirmation(resp.routing_confirmation_id);
@@ -1962,7 +2044,7 @@ export default function App() {
                   patchThreadLive(originatingThreadId, { runDetail: rDetail });
                 } catch {}
               }
-              const assistantMsg: ChatMessage = { id: resp.assistant_message_id || `live-assistant-${nonce}`, role: 'assistant', branch: 'Root', nodeId: `live-assistant-node-${nonce}`, content: resp.response, timestamp: 'just now', created_at: new Date().toISOString(), status: 'Completed', executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined, execution: steps.length > 0 ? steps : undefined, provenance, contextTokens, contextObjectIds: selectedObjectIds, ...routingSummary };
+              const assistantMsg: ChatMessage = { id: resp.assistant_message_id || `live-assistant-${nonce}`, role: 'assistant', runId: resp.run_id, branch: 'Root', nodeId: `live-assistant-node-${nonce}`, content: resp.response, timestamp: 'just now', created_at: new Date().toISOString(), status: 'Completed', executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined, execution: steps.length > 0 ? steps : undefined, provenance, contextTokens, contextObjectIds: selectedObjectIds, ...routingSummary };
               updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);
             }
           }
@@ -1981,7 +2063,7 @@ export default function App() {
     const action = pendingConversationAction;
     if (!action || surface !== 'conversation' || activeProjectId !== action.projectId) return;
     setPendingConversationAction(null);
-    if (action.kind === 'start') void handleStartLiveChat(action.prompt, [], action.taskType, action.contextFileContentIds);
+    if (action.kind === 'start') void handleStartLiveChat(action.prompt, [], action.taskType, action.contextFileContentIds, action.modelOverride, action.reasoningOverride);
     else if (action.kind === 'open') selectThread(action.threadId);
     else newThread();
   }, [activeProjectId, handleStartLiveChat, newThread, pendingConversationAction, selectThread, surface]);
@@ -3233,6 +3315,7 @@ export default function App() {
       <Sidebar
         projects={activeProjectCatalog}
         collapsed={sidebarCollapsed}
+        runtimePhase={runtimePhase}
         active={activeNav}
         activeProjectId={activeProjectId}
         onCollapsedChange={setSidebarCollapsed}
@@ -3244,6 +3327,7 @@ export default function App() {
       <Topbar
         projectName={activeTabId === 'conversations' ? null : activeProject?.name ?? null}
         globalTitle={title}
+        desktop={isDesktopApp}
         projectWorkspace={Boolean(activeProject && projectWorkspaceActive && mode === 'chat' && !(surface === 'conversation' && activeTabId === 'conversations'))}
         createLabel={surface === 'conversation' || (activeProject && surface === 'workspace') ? 'New conversation' : 'New project'}
         onCreate={() => {
@@ -3254,7 +3338,7 @@ export default function App() {
         inspectorOpen={inspectorOpen}
         onToggleInspector={() => setInspectorOpen((value) => !value)}
         onOpenSearch={() => setAuraOpen(true)}
-        onOpenPreferences={() => handleSidebarNavigate('preferences')}
+        onLockApp={lockApp}
       />
       <ApiAccessDialog
         open={apiAccessOpen}
@@ -3291,11 +3375,16 @@ export default function App() {
             projects={activeProjectCatalog}
             conversations={homeConversations}
             defaultProjectId={activeProjectId}
+            modelCatalog={catalog}
+            noteCount={workspaceSummary.note_count}
+            automationCount={automationSummary.total}
             onStartConversation={startConversationFromHome}
             onImportContextFiles={async (files, projectId) => (await importFiles(files, projectId)).map(({ id, name }) => ({ id, name }))}
             onOpenConversation={openHomeConversation}
+            onOpenProjectConversations={openConversationForProject}
             onOpenConversations={() => handleSidebarNavigate('conversation')}
             onOpenProjects={() => handleSidebarNavigate('projects')}
+            onConnectProvider={() => { if (isDesktopApp) setProviderSettingsRequest((current) => current + 1); else handleSidebarNavigate('preferences'); }}
           />
         ) : null}
 
@@ -3309,8 +3398,8 @@ export default function App() {
             mode={mode}
             onSelectProject={(projectId) => projectId ? openConversationForProject(projectId) : openAllConversations()}
             onChangeMode={handleModeChange}
-            onNewConversation={startNewConversationFromHub}
             onOpenConversation={selectAllProjectConversation}
+            onUpdateConversationNote={updateConversationNote}
             showInspectorToggle={activeTabId === 'conversations'}
             inspectorOpen={inspectorOpen}
             onToggleInspector={() => setInspectorOpen((value) => !value)}
@@ -3449,6 +3538,8 @@ export default function App() {
             notes={notes}
             focusedMessageId={focusedMessageId}
             onSelectThread={selectThread}
+            onRenameThread={renameConversationThread}
+            onDeleteThread={deleteConversationThread}
             onNewThread={newThread}
             onUpdateMessages={updateThreadMessages}
             onLoadOlderMessages={loadOlderMessages}
@@ -3458,6 +3549,7 @@ export default function App() {
             loadingOlderSessions={sessionPageLoading}
             sessionLoadError={sessionPageError}
             onMessageFocus={handleChatMessageFocus}
+            onInspectMessage={(message) => { if (activeThreadId) void inspectChatMessage(activeThreadId, message); }}
             onBranchFromMessage={handleBranchFromChat}
             onContextObjectFocus={handleChatContextObjectFocus}
             onAttachRequest={openProjectFiles}
@@ -3513,6 +3605,8 @@ export default function App() {
                 notes={notes}
                 focusedMessageId={focusedMessageId}
                 onSelectThread={selectThread}
+                onRenameThread={renameConversationThread}
+                onDeleteThread={deleteConversationThread}
                 onNewThread={newThread}
                 onUpdateMessages={updateThreadMessages}
                 onLoadOlderMessages={loadOlderMessages}
@@ -3522,6 +3616,7 @@ export default function App() {
                 loadingOlderSessions={sessionPageLoading}
                 sessionLoadError={sessionPageError}
                 onMessageFocus={handleChatMessageFocus}
+                onInspectMessage={(message) => { if (activeThreadId) void inspectChatMessage(activeThreadId, message); }}
                 onBranchFromMessage={handleBranchFromChat}
                 onContextObjectFocus={handleChatContextObjectFocus}
                 onAttachRequest={openProjectFiles}
@@ -3578,6 +3673,7 @@ export default function App() {
             projectName={activeProject?.name}
             runDetail={activeThreadLive.runDetail}
             focusRunId={inspectorFocusRunId}
+            focusContextRunId={inspectorFocusContextRunId}
             routingData={activeThreadLive.routingData}
             researchData={activeThreadLive.researchData}
             memories={memories}
@@ -3615,9 +3711,15 @@ export default function App() {
         settingsRequest={desktopSettingsRequest}
         providerSettingsRequest={providerSettingsRequest}
         onModelsChanged={setCatalog}
+        onRuntimePhaseChange={setRuntimePhase}
         onDroppedFiles={(files) => importFiles(files).then(() => undefined)}
         onDropError={(message) => pushToast('Could not import dropped files', message)}
       />
+      {appLockOpen ? <AppLockOverlay
+        initialStep={hasAppPin() ? 'locked' : 'setup'}
+        onUnlock={() => setAppLockOpen(false)}
+        onClose={() => setAppLockOpen(false)}
+      /> : null}
     </div>
   );
 }

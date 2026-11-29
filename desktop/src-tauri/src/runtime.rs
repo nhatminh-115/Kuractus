@@ -34,6 +34,7 @@ pub struct RuntimeSnapshot {
     pub message: String,
     pub api_url: String,
     pub docker_available: bool,
+    pub legacy_data_detected: bool,
     pub provider: String,
     pub base_url: String,
     pub model: String,
@@ -52,8 +53,14 @@ pub struct RuntimeSnapshot {
 pub struct ProviderConnection {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_provider_type")]
+    pub provider_type: String,
     pub base_url: String,
     pub model: String,
+}
+
+fn default_provider_type() -> String {
+    "openai".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,6 +68,7 @@ pub struct ProviderConnection {
 pub struct ProviderConnectionStatus {
     pub id: String,
     pub name: String,
+    pub provider_type: String,
     pub base_url: String,
     pub model: String,
     pub has_api_key: bool,
@@ -102,6 +110,7 @@ struct RuntimeInner {
     phase: RuntimePhase,
     message: String,
     docker_available: bool,
+    legacy_data_detected: bool,
     child: Option<Child>,
     api_token: Option<String>,
     #[cfg(windows)]
@@ -119,6 +128,7 @@ impl Default for DesktopRuntime {
             phase: RuntimePhase::Stopped,
             message: "Kuractus Desktop is stopped.".into(),
             docker_available: false,
+            legacy_data_detected: false,
             child: None,
             api_token: None,
             #[cfg(windows)]
@@ -192,24 +202,31 @@ impl DesktopRuntime {
                 .active_provider_connection_id
                 .as_deref()
                 .unwrap_or("legacy");
-            if preferences.provider == "openai"
-                && !connections
-                    .iter()
-                    .any(|connection| connection.id == active_id)
+            if matches!(
+                preferences.provider.as_str(),
+                "openai" | "anthropic" | "gemini" | "local"
+            ) && !connections
+                .iter()
+                .any(|connection| connection.id == active_id)
             {
                 connections.push(ProviderConnection {
                     id: active_id.into(),
                     name: "OpenAI-compatible API".into(),
+                    provider_type: preferences.provider.clone(),
                     base_url: preferences.base_url.clone(),
                     model: preferences.model.clone(),
                 });
             }
             return connections;
         }
-        if preferences.provider == "openai" {
+        if matches!(
+            preferences.provider.as_str(),
+            "openai" | "anthropic" | "gemini" | "local"
+        ) {
             return vec![ProviderConnection {
                 id: "legacy".into(),
                 name: "OpenAI-compatible API".into(),
+                provider_type: preferences.provider.clone(),
                 base_url: preferences.base_url.clone(),
                 model: preferences.model.clone(),
             }];
@@ -223,7 +240,7 @@ impl DesktopRuntime {
         Ok(Self::read_secret(&secret_key)?.unwrap_or_default())
     }
 
-    pub fn aura_config_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    pub fn kuractus_config_dir(app: &AppHandle) -> Result<PathBuf, String> {
         let directory = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or(
@@ -232,11 +249,10 @@ impl DesktopRuntime {
                     .map_err(|error| error.to_string())?,
             )
             .join("AURA");
-        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         Ok(directory)
     }
 
-    pub fn aura_local_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    pub fn kuractus_local_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
         let directory = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or(
@@ -245,12 +261,11 @@ impl DesktopRuntime {
                     .map_err(|error| error.to_string())?,
             )
             .join("AURA");
-        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         Ok(directory)
     }
 
     fn preference_path(app: &AppHandle) -> Result<PathBuf, String> {
-        Ok(Self::aura_config_dir(app)?.join("desktop-preferences.json"))
+        Ok(Self::kuractus_config_dir(app)?.join("desktop-preferences.json"))
     }
 
     pub fn load_preferences(app: &AppHandle) -> DesktopPreferences {
@@ -265,6 +280,8 @@ impl DesktopRuntime {
 
     fn save_preferences(app: &AppHandle, preferences: &DesktopPreferences) -> Result<(), String> {
         let path = Self::preference_path(app)?;
+        std::fs::create_dir_all(path.parent().expect("preference path has a parent"))
+            .map_err(|error| error.to_string())?;
         let temporary = path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(preferences).map_err(|error| error.to_string())?;
         std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
@@ -286,6 +303,7 @@ impl DesktopRuntime {
                     .is_some(),
                 id: connection.id,
                 name: connection.name,
+                provider_type: connection.provider_type,
                 base_url: connection.base_url,
                 model: connection.model,
             })
@@ -293,12 +311,19 @@ impl DesktopRuntime {
         let active_provider_connection_id = preferences
             .active_provider_connection_id
             .clone()
-            .or_else(|| (preferences.provider == "openai").then(|| "legacy".into()));
+            .or_else(|| {
+                matches!(
+                    preferences.provider.as_str(),
+                    "openai" | "anthropic" | "gemini" | "local"
+                )
+                .then(|| "legacy".into())
+            });
         RuntimeSnapshot {
             phase: inner.phase.clone(),
             message: inner.message.clone(),
             api_url: format!("http://127.0.0.1:{API_PORT}"),
             docker_available: inner.docker_available,
+            legacy_data_detected: inner.legacy_data_detected,
             provider: preferences.provider.clone(),
             base_url: preferences.base_url.clone(),
             model: preferences.model.clone(),
@@ -353,6 +378,13 @@ impl DesktopRuntime {
         inner.phase = phase;
         inner.message = message.into();
         inner.docker_available = docker_available;
+    }
+
+    fn set_legacy_data_detected(&self, detected: bool) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .legacy_data_detected = detected;
     }
 
     fn settings(&self) -> DesktopPreferences {
@@ -426,24 +458,28 @@ impl DesktopRuntime {
                 let message = format!(
                     "The Kuractus API stopped unexpectedly (exit code {code}). Restart the runtime to recover."
                 );
-                self.set_phase(RuntimePhase::Error, message.clone(), true);
+                self.set_phase(
+                    RuntimePhase::Error,
+                    message.clone(),
+                    self.snapshot().docker_available,
+                );
                 self.log(message);
             }
             Some(Ok(None)) => match request_ready() {
                 Ok(true) => self.set_phase(
                     RuntimePhase::Ready,
                     "Kuractus is ready. Your data stays on this PC.",
-                    true,
+                    self.snapshot().docker_available,
                 ),
                 Ok(false) => self.set_phase(
                     RuntimePhase::Degraded,
-                    "The Kuractus API is running, but its database or checkpoint service is not ready. Check Docker Desktop, then restart the runtime.",
-                    true,
+                    "The Kuractus API is running, but its local SQLite database or checkpoint store is not ready. Check the runtime log, then restart.",
+                    self.snapshot().docker_available,
                 ),
                 Err(_) => self.set_phase(
                     RuntimePhase::Degraded,
                     "The Kuractus API is running, but the local readiness check failed. Check the runtime log, then restart if needed.",
-                    true,
+                    self.snapshot().docker_available,
                 ),
             },
         }
@@ -478,105 +514,117 @@ impl DesktopRuntime {
                 inner.child_job = None;
             }
         }
-        self.set_phase(RuntimePhase::Starting, "Checking Docker Desktop…", false);
+        self.set_phase(
+            RuntimePhase::Starting,
+            "Preparing local SQLite storage…",
+            false,
+        );
         if let Err(message) = ensure_loopback_port_available(API_PORT, "Kuractus API") {
             self.set_phase(RuntimePhase::Error, message.clone(), false);
             self.log(message.clone());
             return Err(message);
         }
         let api_token = self.api_token()?;
-        let postgres_password = Self::ensure_secret("postgres_password")?;
-        let mut docker = Command::new("docker");
-        docker
-            .args(["info", "--format", "{{.ServerVersion}}"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let docker_result = docker.output();
-        let docker_version = match docker_result {
-            Ok(output) if output.status.success() => {
-                String::from_utf8_lossy(&output.stdout).trim().to_owned()
-            }
-            Ok(output) => {
-                let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                let message = if detail.is_empty() {
-                    "Docker Desktop is installed but its Linux container engine is not running. Start Docker Desktop, wait for Engine running, then retry.".into()
-                } else {
-                    format!("Docker Desktop is unavailable: {detail}")
-                };
-                self.set_phase(RuntimePhase::Error, message.clone(), false);
-                self.log(message.clone());
-                return Err(message);
-            }
-            Err(error) => {
-                let message = if error.kind() == std::io::ErrorKind::NotFound {
-                    "Docker Desktop is required. Install it and start the Linux container engine; Kuractus will not install Docker for you.".into()
-                } else {
-                    format!("Could not connect to Docker Desktop: {error}")
-                };
-                self.set_phase(RuntimePhase::Error, message.clone(), false);
-                self.log(message.clone());
-                return Err(message);
-            }
-        };
-        self.set_phase(
-            RuntimePhase::Starting,
-            format!("Docker Engine {docker_version} is ready. Starting Kuractus data services…"),
-            true,
-        );
+        let docker_available = docker_engine_available();
 
         let resource_dir = app
             .path()
             .resource_dir()
             .map_err(|error| error.to_string())?;
-        let compose_file = resource_dir.join("runtime").join("compose.yaml");
-        if !compose_file.is_file() {
-            let message = format!(
-                "The packaged runtime definition is missing: {}",
-                compose_file.display()
-            );
-            self.set_phase(RuntimePhase::Error, message.clone(), true);
-            return Err(message);
-        }
-        let compose = Command::new("docker")
-            .args(["compose", "--project-name", COMPOSE_PROJECT, "--file"])
-            .arg(&compose_file)
-            .args(["up", "-d", "--wait"])
-            .env("AURA_DESKTOP_POSTGRES_PASSWORD", &postgres_password)
-            .output()
-            .map_err(|error| format!("Could not start Kuractus's PostgreSQL service: {error}"))?;
-        if !compose.status.success() {
-            let detail = redact(
-                &String::from_utf8_lossy(&compose.stderr),
-                &postgres_password,
-            );
-            let message = docker_compose_start_error(&detail);
-            self.set_phase(RuntimePhase::Error, message.clone(), true);
-            self.log(format!("PostgreSQL startup failed: {message}"));
-            return Err(message);
-        }
-        self.log("PostgreSQL/pgvector is healthy on loopback port 15432.");
-
-        let local_data = Self::aura_local_data_dir(app)?;
+        let local_data = Self::kuractus_local_data_dir(app)?;
         let workspace = local_data.join("workspace");
         let checkpoints = local_data.join("checkpoints");
-        let configuration = Self::aura_config_dir(app)?;
+        let configuration = Self::kuractus_config_dir(app)?;
+        let database_path = local_data.join("kuractus.sqlite3");
+        let storage_marker = configuration.join("desktop-storage.json");
+        let initialization_marker = configuration.join("desktop-storage.initializing");
+        let initialization_pending = if initialization_marker.exists() {
+            let marker: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&initialization_marker).map_err(|error| error.to_string())?,
+            )
+            .map_err(|_| {
+                "Kuractus initialization marker is unreadable. Local data was left untouched."
+                    .to_owned()
+            })?;
+            if marker.get("database").and_then(serde_json::Value::as_str) != Some("sqlite")
+                || marker.get("state").and_then(serde_json::Value::as_str) != Some("initializing")
+            {
+                return Err(
+                    "Kuractus initialization marker is invalid. Local data was left untouched."
+                        .into(),
+                );
+            }
+            true
+        } else {
+            false
+        };
+
+        if !database_path.exists() {
+            if storage_marker.exists() {
+                let marker: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(&storage_marker).map_err(|error| error.to_string())?,
+                )
+                .map_err(|_| {
+                    "Kuractus storage marker is unreadable. Local data was left untouched."
+                        .to_owned()
+                })?;
+                if marker.get("database").and_then(serde_json::Value::as_str) != Some("sqlite") {
+                    let message = "A previous Kuractus database is missing. Refusing to create an empty database over its storage marker.";
+                    self.set_phase(RuntimePhase::Error, message, docker_available);
+                    self.log(message);
+                    return Err(message.into());
+                }
+                let message = "The Kuractus SQLite database is missing although this installation was initialized. Restore a backup before starting.";
+                self.set_phase(RuntimePhase::Error, message, docker_available);
+                self.log(message);
+                return Err(message.into());
+            }
+            if !initialization_pending {
+                let has_workspace_data = std::fs::read_dir(&workspace)
+                    .ok()
+                    .is_some_and(|mut entries| entries.next().is_some());
+                let has_checkpoint_data = std::fs::read_dir(&checkpoints)
+                    .ok()
+                    .is_some_and(|mut entries| entries.next().is_some());
+                let has_configuration_data = std::fs::read_dir(&configuration)
+                    .ok()
+                    .is_some_and(|mut entries| entries.next().is_some());
+                let has_legacy_postgres_volume =
+                    docker_available && legacy_postgres_volume_exists();
+                if local_data.exists()
+                    || has_workspace_data
+                    || has_checkpoint_data
+                    || has_configuration_data
+                    || has_legacy_postgres_volume
+                {
+                    self.set_legacy_data_detected(true);
+                    let message = "Existing Kuractus data was found without its SQLite database. Import the legacy PostgreSQL data before starting so conversations and memories are not hidden.";
+                    self.set_phase(RuntimePhase::Degraded, message, docker_available);
+                    self.log("Legacy PostgreSQL data was detected; normal startup is paused until the explicit import completes.");
+                    return Err(message.into());
+                }
+            }
+        }
+        self.set_legacy_data_detected(false);
+
         for directory in [&workspace, &checkpoints, &configuration] {
             std::fs::create_dir_all(directory)
                 .map_err(|error| format!("Could not prepare Kuractus data directory: {error}"))?;
         }
-        let database_url = format!(
-            "postgresql+asyncpg://aura_desktop:{postgres_password}@127.0.0.1:15432/aura_desktop"
-        );
+        if !database_path.exists() {
+            write_initialization_marker(&initialization_marker)?;
+        }
+        let database_url = sqlite_database_url(&database_path);
         self.apply_preferences(Self::load_preferences(app));
         let settings = self.settings();
         let provider_key = Self::active_provider_key(&settings)?;
-        let sidecar = resource_dir.join("aura-api.exe");
+        let sidecar = resource_dir.join("kuractus-api.exe");
         if !sidecar.is_file() {
             let message = format!(
                 "The packaged Kuractus runtime is missing: {}",
                 sidecar.display()
             );
-            self.set_phase(RuntimePhase::Error, message.clone(), true);
+            self.set_phase(RuntimePhase::Error, message.clone(), docker_available);
             return Err(message);
         }
         let sidecar_env = |command: &mut Command| {
@@ -592,8 +640,6 @@ impl DesktopRuntime {
                 .env("MCP_CONFIG_PATH", configuration.join("mcp_servers.json"))
                 .env("AURA_DESKTOP_CONFIG_DIR", &configuration)
                 .env("AURA_DESKTOP_LOCAL_DATA_DIR", &local_data)
-                .env("AURA_DESKTOP_COMPOSE_FILE", &compose_file)
-                .env("AURA_DESKTOP_POSTGRES_PASSWORD", &postgres_password)
                 .env(
                     "CORS_ALLOWED_ORIGINS",
                     "http://tauri.localhost,https://tauri.localhost,tauri://localhost",
@@ -602,7 +648,23 @@ impl DesktopRuntime {
                 .env("MODEL_PROVIDER", &settings.provider)
                 .env("OPENAI_BASE_URL", &settings.base_url)
                 .env("OPENAI_MODEL_NAME", &settings.model)
-                .env("OPENAI_API_KEY", &provider_key);
+                .env(
+                    "OPENAI_API_KEY",
+                    if settings.provider == "anthropic" {
+                        ""
+                    } else {
+                        provider_key.as_str()
+                    },
+                )
+                .env(
+                    "ANTHROPIC_API_KEY",
+                    if settings.provider == "anthropic" {
+                        provider_key.as_str()
+                    } else {
+                        ""
+                    },
+                )
+                .env("ANTHROPIC_BASE_URL", &settings.base_url);
         };
         let migration = Command::new(&sidecar);
         let mut migration = migration;
@@ -612,19 +674,20 @@ impl DesktopRuntime {
             .output()
             .map_err(|error| format!("Could not run desktop database migrations: {error}"))?;
         if !migration_output.status.success() {
-            let message = redact(
-                &String::from_utf8_lossy(&migration_output.stderr),
-                &postgres_password,
-            );
+            let message = String::from_utf8_lossy(&migration_output.stderr)
+                .trim()
+                .to_owned();
             self.set_phase(
                 RuntimePhase::Error,
                 format!("Database migration failed: {message}"),
-                true,
+                docker_available,
             );
             self.log(format!("Database migration failed: {message}"));
             return Err(message);
         }
         self.log("Database migrations are current.");
+        write_sqlite_storage_marker(&storage_marker)?;
+        let _ = std::fs::remove_file(&initialization_marker);
 
         let mut process = Command::new(&sidecar);
         sidecar_env(&mut process);
@@ -647,7 +710,7 @@ impl DesktopRuntime {
             Err(message) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                self.set_phase(RuntimePhase::Error, message.clone(), true);
+                self.set_phase(RuntimePhase::Error, message.clone(), docker_available);
                 self.log(message.clone());
                 return Err(message);
             }
@@ -666,66 +729,24 @@ impl DesktopRuntime {
         self.set_phase(
             RuntimePhase::Starting,
             "Waiting for the Kuractus API to become ready…",
-            true,
+            docker_available,
         );
         match wait_until_ready(&self.0) {
             Ok(()) => {
                 self.set_phase(
                     RuntimePhase::Ready,
                     "Kuractus is ready. Your data stays on this PC.",
-                    true,
+                    docker_available,
                 );
                 self.log("Kuractus API and durable runtime are ready on loopback port 17890.");
                 Ok(self.snapshot())
             }
             Err(message) => {
-                self.set_phase(RuntimePhase::Error, message.clone(), true);
+                self.set_phase(RuntimePhase::Error, message.clone(), docker_available);
                 self.log(message.clone());
                 Err(message)
             }
         }
-    }
-
-    pub fn start_postgres_for_maintenance(app: &AppHandle) -> Result<(), String> {
-        let password = Self::ensure_secret("postgres_password")?;
-        let compose = app
-            .path()
-            .resource_dir()
-            .map_err(|error| error.to_string())?
-            .join("runtime")
-            .join("compose.yaml");
-        let output = Command::new("docker")
-            .args(["compose", "--project-name", COMPOSE_PROJECT, "--file"])
-            .arg(compose)
-            .args(["up", "-d", "--wait", "postgres"])
-            .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
-            .output()
-            .map_err(|error| format!("Could not start the Kuractus database service: {error}"))?;
-        if !output.status.success() {
-            return Err(redact(&String::from_utf8_lossy(&output.stderr), &password));
-        }
-        Ok(())
-    }
-
-    pub fn stop_postgres_after_maintenance(app: &AppHandle) -> Result<(), String> {
-        let password = Self::read_secret("postgres_password")?.unwrap_or_default();
-        let compose = app
-            .path()
-            .resource_dir()
-            .map_err(|error| error.to_string())?
-            .join("runtime")
-            .join("compose.yaml");
-        let output = Command::new("docker")
-            .args(["compose", "--project-name", COMPOSE_PROJECT, "--file"])
-            .arg(compose)
-            .args(["stop", "--timeout", "15", "postgres"])
-            .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
-            .output()
-            .map_err(|error| format!("Could not pause the Kuractus database service: {error}"))?;
-        if !output.status.success() {
-            return Err(redact(&String::from_utf8_lossy(&output.stderr), &password));
-        }
-        Ok(())
     }
 
     pub fn run_sidecar_operation(
@@ -738,26 +759,17 @@ impl DesktopRuntime {
             .path()
             .resource_dir()
             .map_err(|error| error.to_string())?;
-        let sidecar = resource_dir.join("aura-api.exe");
-        let local_data = Self::aura_local_data_dir(app)?;
+        let sidecar = resource_dir.join("kuractus-api.exe");
+        let local_data = Self::kuractus_local_data_dir(app)?;
         let workspace = local_data.join("workspace");
         let checkpoints = local_data.join("checkpoints");
-        let configuration = Self::aura_config_dir(app)?;
-        let compose_file = resource_dir.join("runtime").join("compose.yaml");
-        let postgres_password = Self::ensure_secret("postgres_password")?;
-        let api_token = self.api_token()?;
-        let database_url = format!(
-            "postgresql+asyncpg://aura_desktop:{postgres_password}@127.0.0.1:15432/aura_desktop"
-        );
-        let preferences = Self::load_preferences(app);
-        let provider_key = Self::active_provider_key(&preferences)?;
+        let configuration = Self::kuractus_config_dir(app)?;
+        let database_url = sqlite_database_url(&local_data.join("kuractus.sqlite3"));
         let mut command = Command::new(sidecar);
         command
             .arg(operation)
             .arg(path)
             .env("DESKTOP_MODE", "true")
-            .env("AURA_API_TOKEN", &api_token)
-            .env("AURA_DESKTOP_POSTGRES_PASSWORD", &postgres_password)
             .env("DATABASE_URL", database_url)
             .env(
                 "CHECKPOINT_DB_PATH",
@@ -766,17 +778,12 @@ impl DesktopRuntime {
             .env("AURA_WORKSPACE_ROOT", &workspace)
             .env("AURA_DESKTOP_LOCAL_DATA_DIR", &local_data)
             .env("AURA_DESKTOP_CONFIG_DIR", &configuration)
-            .env("AURA_DESKTOP_COMPOSE_FILE", &compose_file)
             .env("MCP_CONFIG_PATH", configuration.join("mcp_servers.json"))
             .env(
                 "CORS_ALLOWED_ORIGINS",
                 "http://tauri.localhost,https://tauri.localhost,tauri://localhost",
             )
             .env("EMBEDDING_PROVIDER", "mock")
-            .env("MODEL_PROVIDER", preferences.provider)
-            .env("OPENAI_BASE_URL", preferences.base_url)
-            .env("OPENAI_MODEL_NAME", preferences.model)
-            .env("OPENAI_API_KEY", &provider_key)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -789,12 +796,7 @@ impl DesktopRuntime {
             .output()
             .map_err(|error| format!("Could not run Kuractus's local data operation: {error}"))?;
         if !output.status.success() {
-            let mut message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            for secret in [&postgres_password, &api_token, &provider_key] {
-                if !secret.is_empty() {
-                    message = message.replace(secret, "[redacted]");
-                }
-            }
+            let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             return Err(if message.is_empty() {
                 format!(
                     "Kuractus local operation failed (exit code {}).",
@@ -807,14 +809,164 @@ impl DesktopRuntime {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
-    pub fn stop(&self, app: &AppHandle) -> Result<RuntimeSnapshot, String> {
+    pub fn import_legacy_postgres(&self, app: &AppHandle) -> Result<RuntimeSnapshot, String> {
+        if self.child_alive() {
+            return Err("Stop the Kuractus runtime before importing legacy data.".into());
+        }
+        if !self.snapshot().legacy_data_detected {
+            return Err("No legacy PostgreSQL installation is waiting to be imported.".into());
+        }
+        if !docker_engine_available() {
+            return Err("Docker Desktop is needed only for this one-time import. Start Docker Desktop and retry; normal Kuractus use does not require Docker.".into());
+        }
+        let password = Self::read_secret("postgres_password")?
+            .filter(|password| !password.is_empty())
+            .ok_or_else(|| "The existing PostgreSQL credential was not found in Windows Credential Manager. The legacy database was not changed.".to_owned())?;
+        let local_data = Self::kuractus_local_data_dir(app)?;
+        let database_path = local_data.join("kuractus.sqlite3");
+        if database_path.exists() {
+            return Err(
+                "A SQLite database already exists. Legacy import will not overwrite it.".into(),
+            );
+        }
+        let configuration = Self::kuractus_config_dir(app)?;
+        let workspace = local_data.join("workspace");
+        let checkpoints = local_data.join("checkpoints");
+        let resource_dir = app
+            .path()
+            .resource_dir()
+            .map_err(|error| error.to_string())?;
+        let compose_file = resource_dir.join("runtime").join("compose.yaml");
+        if !compose_file.is_file() {
+            return Err("The packaged legacy database migration definition is missing.".into());
+        }
+        let volume = Command::new("docker")
+            .args(["volume", "inspect", "aura_desktop_postgres_data"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| format!("Could not inspect the legacy database volume: {error}"))?;
+        if !volume.success() {
+            return Err(
+                "The legacy PostgreSQL volume was not found. No volume was created or modified."
+                    .into(),
+            );
+        }
+
+        for directory in [&workspace, &checkpoints, &configuration] {
+            std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        }
+
+        let compose_args = ["compose", "--project-name", COMPOSE_PROJECT, "--file"];
+        let running = Command::new("docker")
+            .args(compose_args)
+            .arg(&compose_file)
+            .args(["ps", "--status", "running", "-q", "postgres"])
+            .output()
+            .map_err(|error| format!("Could not inspect the legacy database container: {error}"))?;
+        if !running.status.success() {
+            return Err("Could not inspect the legacy PostgreSQL container. The original volume remains untouched.".into());
+        }
+        let started_here = String::from_utf8_lossy(&running.stdout).trim().is_empty();
+        if started_here {
+            let start = Command::new("docker")
+                .args(compose_args)
+                .arg(&compose_file)
+                .args(["up", "-d", "--no-recreate", "--wait", "postgres"])
+                .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
+                .output()
+                .map_err(|error| {
+                    format!("Could not start the existing legacy database container: {error}")
+                })?;
+            if !start.status.success() {
+                let stop = Command::new("docker")
+                    .args(compose_args)
+                    .arg(&compose_file)
+                    .args(["stop", "--timeout", "15", "postgres"])
+                    .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
+                    .output();
+                let message = redact(&String::from_utf8_lossy(&start.stderr), &password);
+                let cleanup_note = match stop {
+                    Ok(output) if output.status.success() => String::new(),
+                    _ => " Docker may have partially started the legacy PostgreSQL service; inspect it manually before retrying.".into(),
+                };
+                return Err(format!("{message}{cleanup_note}"));
+            }
+        }
+
+        let sidecar = resource_dir.join("kuractus-api.exe");
+        let report_path = local_data
+            .join("migration-reports")
+            .join("legacy-postgresql-import.json");
+        let mut import = Command::new(sidecar);
+        import
+            .arg("--desktop-import-legacy")
+            .env("DESKTOP_MODE", "true")
+            .env("DATABASE_URL", sqlite_database_url(&database_path))
+            .env(
+                "LEGACY_DATABASE_URL",
+                "postgresql+asyncpg://aura_desktop@127.0.0.1:15432/aura_desktop",
+            )
+            .env("LEGACY_DATABASE_PASSWORD", &password)
+            .env(
+                "CHECKPOINT_DB_PATH",
+                checkpoints.join("aura_checkpoints.db"),
+            )
+            .env("AURA_WORKSPACE_ROOT", &workspace)
+            .env("AURA_DESKTOP_LOCAL_DATA_DIR", &local_data)
+            .env("AURA_DESKTOP_CONFIG_DIR", &configuration)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            import.creation_flags(0x08000000);
+        }
+        let import_output = import
+            .output()
+            .map_err(|error| format!("Could not run the read-only legacy import: {error}"));
+        if started_here {
+            let stop = Command::new("docker")
+                .args(compose_args)
+                .arg(&compose_file)
+                .args(["stop", "--timeout", "15", "postgres"])
+                .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
+                .output();
+            if let Ok(output) = stop {
+                if !output.status.success() {
+                    self.log(
+                        "Legacy PostgreSQL import finished, but its container could not be paused.",
+                    );
+                }
+            }
+        }
+        let import_output = import_output?;
+        if !import_output.status.success() {
+            let message = redact(&String::from_utf8_lossy(&import_output.stderr), &password);
+            return Err(if message.is_empty() {
+                format!("Legacy PostgreSQL import failed (exit code {}). The source volume was preserved.", import_output.status.code().unwrap_or(-1))
+            } else {
+                format!("{message}\nThe source PostgreSQL volume was preserved.")
+            });
+        }
+        write_sqlite_storage_marker(&configuration.join("desktop-storage.json"))?;
+        self.set_legacy_data_detected(false);
+        self.log(format!(
+            "Legacy data import report: {}",
+            report_path.display()
+        ));
+        self.start(app)
+    }
+
+    pub fn stop(&self, _app: &AppHandle) -> Result<RuntimeSnapshot, String> {
         let phase = self.snapshot().phase;
         if matches!(phase, RuntimePhase::Stopped) {
             return Ok(self.snapshot());
         }
         self.set_phase(
             RuntimePhase::Stopping,
-            "Stopping the Kuractus runtime and pausing PostgreSQL…",
+            "Stopping the Kuractus API runtime…",
             self.snapshot().docker_available,
         );
         let token = Self::read_secret("api_token")
@@ -859,30 +1011,12 @@ impl DesktopRuntime {
                 inner.child_job = None;
             }
         }
-        if let Ok(resource_dir) = app.path().resource_dir() {
-            let compose_file = resource_dir.join("runtime").join("compose.yaml");
-            if compose_file.is_file() {
-                let password = Self::read_secret("postgres_password")?.unwrap_or_default();
-                let output = Command::new("docker")
-                    .args(["compose", "--project-name", COMPOSE_PROJECT, "--file"])
-                    .arg(compose_file)
-                    .args(["stop", "--timeout", "15"])
-                    .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
-                    .output();
-                if let Ok(output) = output {
-                    if !output.status.success() {
-                        let message = redact(&String::from_utf8_lossy(&output.stderr), &password);
-                        self.log(format!("PostgreSQL stop warning: {message}"));
-                    }
-                }
-            }
-        }
         self.set_phase(
             RuntimePhase::Stopped,
-            "Kuractus is stopped. Local data and the database volume are preserved.",
-            true,
+            "Kuractus is stopped. Local SQLite data is preserved.",
+            self.snapshot().docker_available,
         );
-        self.log("Kuractus runtime stopped; PostgreSQL volume and local files were preserved.");
+        self.log("Kuractus API stopped; SQLite data and local files were preserved.");
         Ok(self.snapshot())
     }
 }
@@ -905,16 +1039,99 @@ fn ensure_loopback_port_available(port: u16, service: &str) -> Result<(), String
         })
 }
 
-fn docker_compose_start_error(detail: &str) -> String {
-    let normalized = detail.to_ascii_lowercase();
-    if normalized.contains("15432")
-        && (normalized.contains("bind")
-            || normalized.contains("address already in use")
-            || normalized.contains("already allocated"))
-    {
-        return "Port 15432 is already in use. Close the local database using that port, then restart Kuractus Desktop.".into();
+fn sqlite_database_url(path: &Path) -> String {
+    format!(
+        "sqlite+aiosqlite:///{}",
+        path.to_string_lossy().replace('\\', "/")
+    )
+}
+
+fn docker_engine_available() -> bool {
+    Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn legacy_postgres_volume_exists() -> bool {
+    Command::new("docker")
+        .args(["volume", "inspect", "aura_desktop_postgres_data"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn write_initialization_marker(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
     }
-    detail.to_owned()
+    let temporary = path.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
+    let payload = serde_json::json!({ "database": "sqlite", "state": "initializing" });
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec(&payload).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    match std::fs::rename(&temporary, path) {
+        Ok(()) => Ok(()),
+        Err(_error) if path.exists() => {
+            let _ = std::fs::remove_file(temporary);
+            Ok(())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(temporary);
+            Err(error.to_string())
+        }
+    }
+}
+
+fn write_sqlite_storage_marker(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        let marker: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).map_err(|error| error.to_string())?)
+                .map_err(|_| "Kuractus storage marker is unreadable.".to_owned())?;
+        return if marker.get("database").and_then(serde_json::Value::as_str) == Some("sqlite") {
+            Ok(())
+        } else {
+            Err("Kuractus storage marker does not describe SQLite storage.".into())
+        };
+    }
+    let temporary = path.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
+    let value = serde_json::json!({
+        "database": "sqlite",
+        "application_version": "0.2.0",
+        "created_at_unix_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    });
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    match std::fs::rename(&temporary, path) {
+        Ok(()) => Ok(()),
+        Err(error) if path.exists() => {
+            let _ = std::fs::remove_file(&temporary);
+            let marker: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(path).map_err(|read_error| read_error.to_string())?,
+            )
+            .map_err(|_| format!("Could not verify existing Kuractus storage marker: {error}"))?;
+            if marker.get("database").and_then(serde_json::Value::as_str) == Some("sqlite") {
+                Ok(())
+            } else {
+                Err("An incompatible Kuractus storage marker already exists.".into())
+            }
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            Err(error.to_string())
+        }
+    }
 }
 
 fn is_supported_global_shortcut(shortcut: &str) -> bool {
@@ -1086,6 +1303,17 @@ pub async fn desktop_start(
 }
 
 #[tauri::command]
+pub async fn desktop_import_legacy_postgres(
+    runtime: State<'_, DesktopRuntime>,
+    app: AppHandle,
+) -> Result<RuntimeSnapshot, String> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.import_legacy_postgres(&app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn desktop_restart(
     runtime: State<'_, DesktopRuntime>,
     app: AppHandle,
@@ -1178,6 +1406,7 @@ pub async fn desktop_save_preferences(
             preferences.provider_connections.push(ProviderConnection {
                 id: connection_id,
                 name: "OpenAI-compatible API".into(),
+                provider_type: "openai".into(),
                 base_url,
                 model,
             });
@@ -1262,6 +1491,7 @@ pub async fn desktop_set_provider_mode(
 pub async fn desktop_save_provider_connection(
     connection_id: String,
     name: String,
+    provider_type: String,
     base_url: String,
     model: String,
     provider_api_key: Option<String>,
@@ -1271,6 +1501,7 @@ pub async fn desktop_save_provider_connection(
 ) -> Result<RuntimeSnapshot, String> {
     let id = connection_id.trim();
     let name = name.trim();
+    let provider_type = provider_type.trim();
     let base_url = base_url.trim();
     let model = model.trim();
     if id.is_empty()
@@ -1283,6 +1514,11 @@ pub async fn desktop_save_provider_connection(
     }
     if name.is_empty() || name.len() > 80 {
         return Err("Give this API connection a name of 1–80 characters.".into());
+    }
+    if !matches!(provider_type, "openai" | "anthropic" | "gemini" | "local") {
+        return Err(
+            "Choose Claude, Gemini, ChatGPT, or a local OpenAI-compatible provider.".into(),
+        );
     }
     if model.is_empty() || model.len() > 200 {
         return Err("Enter the exact model ID reported by this endpoint.".into());
@@ -1306,6 +1542,7 @@ pub async fn desktop_save_provider_connection(
     let connection = ProviderConnection {
         id: id.to_owned(),
         name: name.to_owned(),
+        provider_type: provider_type.to_owned(),
         base_url: base_url.to_owned(),
         model: model.to_owned(),
     };
@@ -1327,7 +1564,13 @@ pub async fn desktop_save_provider_connection(
             })?;
     }
     if activate {
-        preferences.provider = "openai".into();
+        if provider_type != "local"
+            && DesktopRuntime::read_secret(&DesktopRuntime::provider_secret_key(Some(id)))?
+                .is_none()
+        {
+            return Err("Add an API key for this provider before activating it.".into());
+        }
+        preferences.provider = provider_type.to_owned();
         preferences.base_url = base_url.to_owned();
         preferences.model = model.to_owned();
         preferences.active_provider_connection_id = Some(id.to_owned());
@@ -1385,7 +1628,7 @@ async fn choose_backup_path(app: &AppHandle, save: bool) -> Result<Option<PathBu
         .add_filter("Kuractus Desktop backup", &["aurabackup"]);
     if save {
         dialog
-            .set_file_name("aura-backup.aurabackup")
+            .set_file_name("Kuractus-backup.aurabackup")
             .save_file(move |path| {
                 let _ = sender.send(path);
             });
@@ -1418,18 +1661,12 @@ pub async fn desktop_create_backup(
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         runtime.stop(&app)?;
-        let backup_result = DesktopRuntime::start_postgres_for_maintenance(&app)
-            .and_then(|()| runtime.run_sidecar_operation(&app, "--desktop-backup", &path));
-        let pause_result = DesktopRuntime::stop_postgres_after_maintenance(&app);
+        let backup_result = runtime.run_sidecar_operation(&app, "--desktop-backup", &path);
         let resume_result = runtime.start(&app);
         if let Err(error) = backup_result {
             return Err(match resume_result { Ok(_) => error, Err(restart) => format!("{error} Kuractus runtime could not restart: {restart}") });
         }
-        if let Err(error) = pause_result {
-            let _ = resume_result;
-            return Err(format!("Backup completed, but PostgreSQL could not be paused cleanly: {error}"));
-        }
-        resume_result.map(|snapshot| { runtime.log("Encrypted local credentials were excluded from the backup; app data and database were preserved."); snapshot })
+        resume_result.map(|snapshot| { runtime.log("Windows Credential Manager secrets were excluded from the backup; SQLite, checkpoint and workspace data were preserved."); snapshot })
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -1444,14 +1681,29 @@ pub async fn desktop_restore_backup(
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         runtime.stop(&app)?;
-        let restore_result = DesktopRuntime::start_postgres_for_maintenance(&app)
-            .and_then(|()| runtime.run_sidecar_operation(&app, "--desktop-restore", &path));
-        if let Err(error) = DesktopRuntime::stop_postgres_after_maintenance(&app) {
-            runtime.log(format!("Restore database pause warning: {error}"));
-        }
+        let restore_result = runtime.run_sidecar_operation(&app, "--desktop-restore", &path);
         let restart_result = runtime.start(&app);
         match restore_result {
-            Ok(_) => restart_result,
+            Ok(report) => {
+                if let Ok(report) = serde_json::from_str::<serde_json::Value>(&report) {
+                    if let Some(path) = report
+                        .get("safety_backup")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        runtime.log(format!("Pre-restore safety backup: {path}"));
+                    } else if let Some(path) = report
+                        .get("recovery_snapshot")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        let reason = report
+                            .get("safety_backup_skipped_reason")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("The previous local data set was incomplete.");
+                        runtime.log(format!("Recovery snapshot retained at {path}. {reason}"));
+                    }
+                }
+                restart_result
+            }
             Err(error) => match restart_result {
                 Ok(_) => Err(error),
                 Err(restart) => Err(format!(
@@ -1467,7 +1719,7 @@ pub async fn desktop_restore_backup(
 #[cfg(test)]
 mod tests {
     use super::{
-        docker_compose_start_error, ensure_loopback_port_available, is_supported_global_shortcut,
+        ensure_loopback_port_available, is_supported_global_shortcut, sqlite_database_url,
         DesktopPreferences, DesktopRuntime,
     };
     use std::net::TcpListener;
@@ -1518,12 +1770,12 @@ mod tests {
     }
 
     #[test]
-    fn turns_postgres_bind_errors_into_user_actionable_diagnostics() {
-        let error = docker_compose_start_error(
-            "failed to bind host port 127.0.0.1:15432: address already in use",
+    fn sqlite_database_uses_an_absolute_forward_slash_url() {
+        let path = std::path::PathBuf::from(r"C:\Users\Minh\AppData\Local\AURA\kuractus.sqlite3");
+        assert_eq!(
+            sqlite_database_url(&path),
+            "sqlite+aiosqlite:///C:/Users/Minh/AppData/Local/AURA/kuractus.sqlite3"
         );
-        assert!(error.contains("Port 15432 is already in use"));
-        assert!(error.contains("Close the local database"));
     }
 
     #[test]

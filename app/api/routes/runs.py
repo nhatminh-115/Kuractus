@@ -12,6 +12,7 @@ from app.api.schemas import CancelChatTurnRequest, CancelChatTurnResponse, Resea
 from app.db.models import DelegationModel, RunModel, RunEventModel, RunStatus, utc_now
 from app.db.session import get_db
 from app.observability.tracer import TraceService
+from app.observability.payloads import sanitize_trace_payload
 from app.orchestrator.graph import get_compiled_graph
 from app.memory.context_compiler import PRIVACY_REQUIREMENT_ORDER
 
@@ -89,6 +90,9 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
 
     def pick(source: dict, keys: tuple[str, ...]) -> dict:
         return {key: source[key] for key in keys if key in source}
+
+    if event_type == "context_package_compiled":
+        return sanitize_trace_payload(event_type, payload)
 
     if event_type == "request_received":
         return pick(payload, ("session_id", "parent_run_id", "specialist", "trigger_event_id"))
@@ -208,6 +212,13 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
         if isinstance(decision, dict):
             safe["routing_decision"] = pick(decision, ("provider", "model", "reason"))
         return safe
+    if event_type == "model_response_received":
+        safe = pick(payload, ("provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"))
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"):
+            value = safe.get(key)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                safe.pop(key, None)
+        return safe
     if event_type == "response_generated":
         return pick(payload, ("response_length", "step"))
     if event_type == "tool_requested":
@@ -260,6 +271,7 @@ async def get_run_routing(
                 "model_selected",
                 "reasoning_effort_selected",
                 "context_compiled",
+                "context_package_compiled",
                 "context_loaded",
                 "fallback_considered",
                 "fallback_blocked",
@@ -276,7 +288,11 @@ async def get_run_routing(
         events = events_by_run[run.id]
         selected = next((e.payload for e in reversed(events) if e.event_type == "model_selected"), None)
         reasoning = next((e.payload for e in reversed(events) if e.event_type == "reasoning_effort_selected"), None)
-        context_manifest = next((e.payload for e in reversed(events) if e.event_type == "context_compiled"), None)
+        context_manifest = next((e.payload for e in reversed(events) if e.event_type == "context_package_compiled"), None)
+        context_manifest_type = "context_package_compiled"
+        if context_manifest is None:
+            context_manifest = next((e.payload for e in reversed(events) if e.event_type == "context_compiled"), None)
+            context_manifest_type = "context_compiled"
         context_loaded = next((e.payload for e in reversed(events) if e.event_type == "context_loaded"), None)
         safe_context_loaded = _safe_event_payload("context_loaded", context_loaded) if context_loaded is not None else {}
         decisions.append({
@@ -285,7 +301,7 @@ async def get_run_routing(
             "snapshot": run.routing_snapshot_json or {},
             "model_selection": _safe_event_payload("model_selected", selected) if selected is not None else None,
             "reasoning_selection": _safe_event_payload("reasoning_effort_selected", reasoning) if reasoning is not None else None,
-            "context_manifest": _safe_event_payload("context_compiled", context_manifest) if context_manifest is not None else None,
+            "context_manifest": _safe_event_payload(context_manifest_type, context_manifest) if context_manifest is not None else None,
             "memory_ids_by_tier": {
                 tier: safe_context_loaded.get(f"{tier}_memory_ids", [])
                 for tier in ("profile", "project", "semantic", "episode")

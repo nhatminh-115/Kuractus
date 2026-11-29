@@ -7,14 +7,14 @@ $OutputDirectory = Join-Path $RepoRoot 'desktop\src-tauri\binaries'
 $AlembicConfig = (Join-Path $RepoRoot 'alembic.ini') + ';.'
 $Migrations = (Join-Path $RepoRoot 'migrations') + ';migrations'
 $TempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
-$WorkDirectory = Join-Path $TempRoot 'aura-sidecar-pyinstaller'
+$WorkDirectory = Join-Path $TempRoot 'kuractus-sidecar-pyinstaller'
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $WorkDirectory | Out-Null
 
 $Arguments = @(
     '-m', 'PyInstaller',
     '--noconfirm', '--clean', '--onefile', '--noconsole',
-    '--name', 'aura-api',
+    '--name', 'kuractus-api',
     '--distpath', $OutputDirectory,
     '--workpath', $WorkDirectory,
     '--specpath', $WorkDirectory,
@@ -32,6 +32,8 @@ $Arguments = @(
     '--collect-all', 'pydantic',
     '--hidden-import', 'app.api.routes.desktop',
     '--hidden-import', 'desktop.data_backup',
+    '--hidden-import', 'desktop.legacy_migration',
+    '--hidden-import', 'desktop.sqlite_migrations',
     '--add-data', $AlembicConfig,
     '--add-data', $Migrations,
     'desktop\sidecar_entry.py'

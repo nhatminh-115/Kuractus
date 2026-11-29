@@ -1,10 +1,10 @@
 .project-home-redesign {
   --project-ink: #f3f1ec;
-  --project-muted: #a9adbb;
-  --project-dim: #777f92;
-  --project-line: rgba(238, 241, 255, 0.085);
-  --project-violet: #b8abf5;
-  --project-lime: #dceca0;
+  --project-muted: #b8b3ac;
+  --project-dim: #8e867b;
+  --project-line: rgba(247, 247, 246, 0.085);
+  --project-violet: #d4d0cc;
+  --project-lime: #cac7c2;
   min-height: 100%;
   display: grid;
   align-content: start;
@@ -12,8 +12,8 @@
   padding: clamp(28px, 3.5vw, 54px) clamp(24px, 4.2vw, 60px) 48px;
   color: var(--project-ink);
   background:
-    radial-gradient(ellipse at 93% 0%, rgba(184, 171, 245, 0.095), transparent 34%),
-    radial-gradient(ellipse at 3% 82%, rgba(220, 236, 160, 0.045), transparent 30%);
+    radial-gradient(ellipse at 93% 0%, rgba(212, 208, 204, 0.095), transparent 34%),
+    radial-gradient(ellipse at 3% 82%, rgba(202, 199, 194, 0.045), transparent 30%);
 }
 
 .project-home-redesign__header {
@@ -29,7 +29,7 @@
   display: flex;
   align-items: center;
   gap: 11px;
-  color: #cdd48d;
+  color: #b6b1ab;
   font: 10px/1.4 "Cascadia Code", Consolas, monospace;
   letter-spacing: .13em;
 }
@@ -44,19 +44,19 @@
 }
 
 .project-home-redesign__source.is-live {
-  border-color: rgba(220, 236, 160, .16);
-  color: #d5e69d;
+  border-color: rgba(202, 199, 194, .16);
+  color: #c6c2bd;
 }
 
 .project-home-redesign__source.is-demo {
-  border-color: rgba(184, 171, 245, .18);
-  color: #c9befa;
+  border-color: rgba(212, 208, 204, .18);
+  color: #dfdcd9;
 }
 
 .project-home-redesign__heading h1 {
   margin: 13px 0 8px;
   color: var(--project-ink);
-  background: linear-gradient(105deg, #fbf9ff 0%, #d7ceff 50%, #e2efb0 100%);
+  background: linear-gradient(105deg, #fcfcfc 0%, #e8e7e5 50%, #d3d0cc 100%);
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -97,7 +97,7 @@
 
 .project-home-redesign__button--quiet {
   background: rgba(255, 255, 255, .025);
-  color: #d0d3de;
+  color: #dad7d4;
 }
 
 .project-home-redesign__button--quiet:hover {
@@ -106,13 +106,13 @@
 }
 
 .project-home-redesign__button--primary {
-  border-color: rgba(220, 236, 160, .28);
-  background: linear-gradient(135deg, #e4f2b8, #cbdc8d);
-  color: #202511;
-  box-shadow: 0 8px 24px rgba(202, 220, 141, .11), inset 0 1px 0 rgba(255, 255, 255, .7);
+  border-color: rgba(202, 199, 194, .28);
+  background: linear-gradient(135deg, #d8d5d2, #bab5af);
+  color: #1d1b19;
+  box-shadow: 0 8px 24px rgba(186, 181, 175, .11), inset 0 1px 0 rgba(255, 255, 255, .7);
 }
 
-.project-home-redesign__button--primary:hover { background: #eff8cf; }
+.project-home-redesign__button--primary:hover { background: #e6e4e1; }
 
 .project-home-redesign__grid {
   display: grid;
@@ -129,7 +129,7 @@
   padding: 20px 21px;
   border: 1px solid var(--project-line);
   border-radius: 17px;
-  background: linear-gradient(160deg, rgba(20, 25, 38, .92), rgba(12, 16, 26, .94));
+  background: linear-gradient(160deg, rgba(31, 29, 27, .92), rgba(20, 19, 18, .94));
   box-shadow: 0 16px 42px rgba(0, 0, 0, .12), inset 0 1px 0 rgba(255, 255, 255, .018);
 }
 
@@ -142,7 +142,7 @@
 }
 
 .project-home-redesign__label {
-  color: #9ea6bc;
+  color: #b3aea7;
   font: 10px/1.4 "Cascadia Code", Consolas, monospace;
   letter-spacing: .11em;
 }
@@ -151,7 +151,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #9ea6bc;
+  color: #b3aea7;
   font: 9px/1.4 "Cascadia Code", Consolas, monospace;
   letter-spacing: .06em;
 }
@@ -168,20 +168,20 @@
 
 .project-home-redesign__direction {
   padding: 14px 15px;
-  border: 1px solid rgba(220, 236, 160, .10);
+  border: 1px solid rgba(202, 199, 194, .10);
   border-radius: 12px;
-  background: linear-gradient(110deg, rgba(220, 236, 160, .055), rgba(255, 255, 255, .012));
+  background: linear-gradient(110deg, rgba(202, 199, 194, .055), rgba(255, 255, 255, .012));
 }
 
 .project-home-redesign__direction > span {
-  color: #cbd493;
+  color: #b9b4ae;
   font: 9px/1.4 "Cascadia Code", Consolas, monospace;
   letter-spacing: .1em;
 }
 
 .project-home-redesign__direction p {
   margin: 7px 0 0;
-  color: #c2c5d0;
+  color: #cdcac5;
   font-size: 12.5px;
   line-height: 1.72;
 }
@@ -216,12 +216,12 @@
   padding: 5px 0;
   border: 0;
   background: transparent;
-  color: #d2c9fa;
+  color: #e4e2df;
   font-size: 10.5px;
   font-weight: 550;
 }
 
-.project-home-redesign__text-action:hover { color: #f0edff; }
+.project-home-redesign__text-action:hover { color: #f7f6f5; }
 
 .project-home-redesign__thread-list { display: grid; margin-top: 13px; }
 
@@ -238,7 +238,7 @@
   text-align: left;
 }
 
-.project-home-redesign__thread:hover .project-home-redesign__thread-copy strong { color: #e6e0ff; }
+.project-home-redesign__thread:hover .project-home-redesign__thread-copy strong { color: #f1f0ee; }
 .project-home-redesign__thread:first-child { border-top: 0; }
 
 .project-home-redesign__thread-icon,
@@ -246,19 +246,19 @@
 .project-home-redesign__board-icon {
   display: grid;
   place-items: center;
-  border: 1px solid rgba(184, 171, 245, .1);
+  border: 1px solid rgba(212, 208, 204, .1);
   border-radius: 11px;
-  background: rgba(184, 171, 245, .07);
-  color: #d6ceff;
+  background: rgba(212, 208, 204, .07);
+  color: #e8e7e5;
 }
 
 .project-home-redesign__thread-icon { width: 36px; height: 36px; }
 .project-home-redesign__thread-copy { min-width: 0; }
-.project-home-redesign__thread-copy strong { display: block; overflow: hidden; color: #e7e7ee; font-size: 12px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
-.project-home-redesign__thread-copy small { display: block; overflow: hidden; margin-top: 4px; color: #9299ab; font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
-.project-home-redesign__thread-copy small span { padding: 0 3px; color: #636a7c; }
-.project-home-redesign__thread-time { color: #81899b; font: 9.5px "Cascadia Code", Consolas, monospace; white-space: nowrap; }
-.project-home-redesign__thread-arrow { color: #747b8e; }
+.project-home-redesign__thread-copy strong { display: block; overflow: hidden; color: #ecebe9; font-size: 12px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.project-home-redesign__thread-copy small { display: block; overflow: hidden; margin-top: 4px; color: #a69f97; font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.project-home-redesign__thread-copy small span { padding: 0 3px; color: #787167; }
+.project-home-redesign__thread-time { color: #968f86; font: 9.5px "Cascadia Code", Consolas, monospace; white-space: nowrap; }
+.project-home-redesign__thread-arrow { color: #8a8278; }
 
 .project-home-redesign__empty {
   display: flex;
@@ -269,10 +269,10 @@
   border-top: 1px solid rgba(255, 255, 255, .055);
 }
 
-.project-home-redesign__empty-icon { width: 36px; height: 36px; display: grid; place-items: center; flex: none; border-radius: 11px; background: rgba(184, 171, 245, .07); color: #c9c0f2; }
+.project-home-redesign__empty-icon { width: 36px; height: 36px; display: grid; place-items: center; flex: none; border-radius: 11px; background: rgba(212, 208, 204, .07); color: #dcd9d6; }
 .project-home-redesign__empty > div { min-width: 0; flex: 1; }
-.project-home-redesign__empty strong { color: #e6e6ed; font-size: 11.5px; }
-.project-home-redesign__empty p { margin: 4px 0 0; color: #949bac; font-size: 10.5px; line-height: 1.55; }
+.project-home-redesign__empty strong { color: #ebeae8; font-size: 11.5px; }
+.project-home-redesign__empty p { margin: 4px 0 0; color: #a7a199; font-size: 10.5px; line-height: 1.55; }
 .project-home-redesign__empty .project-home-redesign__button { flex: none; min-height: 32px; font-size: 10px; }
 
 .project-home-redesign__stats { display: grid; margin-top: 13px; }
@@ -287,17 +287,17 @@
   border: 0;
   border-top: 1px solid rgba(255, 255, 255, .055);
   background: transparent;
-  color: #8d94a7;
+  color: #a29b92;
   text-align: left;
 }
 
 .project-home-redesign__stats button:first-child { border-top: 0; }
-.project-home-redesign__stats button:hover { color: #d8d0ff; }
-.project-home-redesign__stat-icon { width: 34px; height: 34px; border-color: rgba(255, 255, 255, .06); background: rgba(255, 255, 255, .025); color: #c6c9d4; }
+.project-home-redesign__stats button:hover { color: #e9e8e6; }
+.project-home-redesign__stat-icon { width: 34px; height: 34px; border-color: rgba(255, 255, 255, .06); background: rgba(255, 255, 255, .025); color: #d1cec9; }
 .project-home-redesign__stat-copy { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 2px 8px; }
-.project-home-redesign__stat-copy strong { color: #f1f0eb; font: 400 22px/1 Georgia, serif; }
-.project-home-redesign__stat-copy > span { color: #d1d3dc; font-size: 11px; }
-.project-home-redesign__stat-copy small { grid-column: 1 / -1; color: #8e95a6; font-size: 10px; }
+.project-home-redesign__stat-copy strong { color: #efeeed; font: 400 22px/1 Georgia, serif; }
+.project-home-redesign__stat-copy > span { color: #dad7d3; font-size: 11px; }
+.project-home-redesign__stat-copy small { grid-column: 1 / -1; color: #a29b92; font-size: 10px; }
 
 .project-home-redesign__board-card p {
   margin: 12px 0 11px;
@@ -306,7 +306,7 @@
   line-height: 1.7;
 }
 
-.project-home-redesign__board-icon { width: 35px; height: 35px; color: #c9c0f2; }
+.project-home-redesign__board-icon { width: 35px; height: 35px; color: #dcd9d6; }
 
 @media (max-width: 1180px) {
   .project-home-redesign__grid { grid-template-columns: minmax(0, 1fr); }

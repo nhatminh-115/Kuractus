@@ -4,24 +4,26 @@ interface TopbarProps {
   projectName: string | null;
   globalTitle: string;
   projectWorkspace: boolean;
+  desktop: boolean;
   createLabel: string;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
   onOpenSearch: () => void;
   onCreate: () => void;
-  onOpenPreferences: () => void;
+  onLockApp: () => void;
 }
 
 export function Topbar({
   projectName,
   globalTitle,
   projectWorkspace,
+  desktop,
   createLabel,
   inspectorOpen,
   onToggleInspector,
   onOpenSearch,
   onCreate,
-  onOpenPreferences,
+  onLockApp,
 }: TopbarProps) {
   return (
     <header className="topbar">
@@ -35,8 +37,8 @@ export function Topbar({
         <button className="topbar-v16__search" type="button" onClick={onOpenSearch} title="Search anything · Ctrl+K">
           <Search size={14} /><span>Search anything</span><kbd><Command size={10} /> K</kbd>
         </button>
-        <button className="topbar-v16__icon" type="button" onClick={onCreate} title={createLabel} aria-label={createLabel}><Plus size={17} /></button>
-        <button className="topbar-v16__icon topbar-v16__privacy" type="button" onClick={onOpenPreferences} title="Privacy and preferences" aria-label="Privacy and preferences"><LockKeyhole size={15} /></button>
+        {createLabel !== 'New project' ? <button className="topbar-v16__icon" type="button" onClick={onCreate} title={createLabel} aria-label={createLabel}><Plus size={17} /></button> : null}
+        {desktop ? <button className="topbar-v16__icon topbar-v16__privacy" type="button" onClick={onLockApp} title="Lock Kuractus" aria-label="Lock Kuractus app"><LockKeyhole size={15} /></button> : null}
 
         {projectWorkspace ? <button className={`soft-pill inspector-toggle inspector-toggle--labeled ${inspectorOpen ? 'is-active' : ''}`} type="button" onClick={onToggleInspector} title="Toggle inspector"><PanelRightOpen size={14} /><span>Context</span></button> : null}
       </div>

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { GlobalHome } from '../components/global/GlobalHome';
 import type { ChatThreadRecord, ProjectRecord } from '../data/workspaceData';
@@ -26,9 +26,9 @@ describe('V16 Home', () => {
     />);
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Start a conversation' }), { target: { value: 'Help me compare these sources.' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Start conversation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
 
-    expect(onStartConversation).toHaveBeenCalledWith(project.id, 'Help me compare these sources.', undefined, []);
+    expect(onStartConversation).toHaveBeenCalledWith(project.id, 'Help me compare these sources.', undefined, [], null, null);
   });
 
   it('opens a real recent conversation and exposes the all-conversations route', () => {
@@ -45,8 +45,8 @@ describe('V16 Home', () => {
       onOpenProjects={vi.fn()}
     />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Review the outline/ }));
-    fireEvent.click(screen.getByRole('button', { name: /All conversations/ }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Recent conversations' })).getByRole('button', { name: /Review the outline/ }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Recent conversations' })).getByRole('button', { name: 'Pick up again' }));
 
     expect(onOpenConversation).toHaveBeenCalledWith(project.id, thread.id);
     expect(onOpenConversations).toHaveBeenCalledOnce();

@@ -1,34 +1,44 @@
-# AURA Desktop for Windows
+# Kuractus Desktop for Windows
 
 ## Runtime design
 
-AURA Desktop is a Tauri 2 application that hosts the existing React/Vite
+Kuractus Desktop is a Tauri 2 application that hosts the existing React/Vite
 workspace and starts the existing FastAPI/LangGraph application as a packaged
-Windows sidecar. Rust owns process lifecycle, Docker Compose, OS integration,
-and the narrow filesystem commands. The renderer cannot run shell commands.
+Windows sidecar. Rust owns process lifecycle, OS integration, and narrow
+filesystem commands. The renderer cannot run shell commands.
 
-PostgreSQL with pgvector remains the durable database. A fixed Compose project
-starts only the pinned Postgres image; the API runs as the desktop user's
-process and keeps using the existing Docker sandbox runtime. Docker Desktop's
-Linux engine is therefore required for the database and sandbox. AURA does not
-install Docker Engine or expose the Docker socket to an API container.
+The desktop backend uses an application SQLite database and a separate SQLite
+LangGraph checkpoint store. SQLite runs with WAL, foreign keys and a busy
+timeout; Alembic owns schema changes. Semantic embeddings are stored as JSON
+arrays and searched with exact cosine similarity in Python. The desktop never
+starts or connects to PostgreSQL during ordinary startup, chat, backup, or
+restore. The host makes a read-only Docker capability probe to report sandbox
+availability; starting, connecting to, or requiring Docker is not part of the
+ordinary runtime. Browser/server deployments and integration tests may continue
+to use PostgreSQL with pgvector.
 
-The packaged API binds to `127.0.0.1:17890`. Its private database service binds
-to `127.0.0.1:15432` and stores data in the dedicated volume
-`aura_desktop_postgres_data`. These are separate from the repository Compose
-ports and volumes. Normal stop, quit, backup, restore, and uninstall never
-remove that volume.
+Docker is optional and is used only by the isolated code-execution sandbox. If
+it is unavailable, sandbox tools fail closed; Kuractus never executes user code
+directly on Windows. The one-time legacy database import is the only other
+desktop operation that uses Docker.
+
+The packaged API binds to `127.0.0.1:17890`. The old `aura_desktop_postgres_data`
+volume remains available for migration and is never deleted. During an explicit
+legacy import, Kuractus reads the database in a read-only transaction, checks
+table row counts and foreign keys, writes a migration report, and publishes a
+new SQLite database only when the target file does not already exist. Existing
+workspace and checkpoint files are left in place.
 
 The packaged frontend sends API requests to `http://127.0.0.1:17890` by
 default. Browser builds keep relative `/v1` requests and use the Vite development
 proxy. `VITE_AURA_API_BASE_URL` can override the API base URL in either mode.
 
 The shell supervises the API process with a Windows job object configured to
-terminate the sidecar if AURA exits unexpectedly. Runtime status checks the
+terminate the sidecar if Kuractus exits unexpectedly. Runtime status checks the
 child process and `/ready`; a lost API is `error`, while a live API with an
 unavailable database/checkpointer is `degraded`. Startup detects API port
-conflicts before starting services and translates PostgreSQL bind conflicts
-into an actionable message.
+conflicts before starting the sidecar and reports SQLite migration failures
+without clearing or replacing the database.
 
 ## Model and workspace defaults
 
@@ -47,9 +57,9 @@ live records.
 
 ## Build and install
 
-Requirements: Windows 11 x64, WebView2 Runtime, Docker Desktop with the Linux
-engine running, Python 3.12, Node 24, Rust stable, and the Visual Studio C++
-Build Tools workload.
+Requirements: Windows 11 x64, WebView2 Runtime, Python 3.12, Node 24, Rust
+stable, and the Visual Studio C++ Build Tools workload. Docker Desktop is
+optional at runtime and is not required to build the installer.
 
 From the repository root in PowerShell:
 
@@ -65,10 +75,14 @@ Push-Location desktop/src-tauri
 Pop-Location
 ```
 
-The Windows package keeps Tauri's internal `AURA` product key so upgrades stay
-in `%LOCALAPPDATA%\AURA`. The installer hook labels the Start Menu/Search
-shortcut and Installed Apps entry `Kuractus`; the icon generator derives the
-native Windows icon from `desktop/src-tauri/icons/kuractus-icon.png`.
+The per-user NSIS package installs the app under `%LOCALAPPDATA%\Kuractus` and
+uses Kuractus for its executable, Start Menu/Search shortcuts, and Installed
+Apps entry. Existing data stays under the established `%LOCALAPPDATA%\AURA` and
+`%APPDATA%\AURA` paths. The bundle identifier, Compose project, and volume
+identifiers remain unchanged for compatibility. The installer checks for both
+the previous AURA executable and the Kuractus executable and exits without
+terminating either process. The icon generator derives the native Windows icon
+from `desktop/src-tauri/icons/kuractus-icon.png`.
 
 The reproducible CI job builds an unsigned per-user NSIS installer and writes a
 SHA-256 checksum alongside it. Installers are workflow artifacts, not public
@@ -77,12 +91,15 @@ show the standard unsigned-app warning. Builds do not need a provider API key.
 
 ## Data, files, and credentials
 
-- Postgres: `aura_desktop_postgres_data` Docker volume.
-- Workspace and LangGraph checkpoints: `%LOCALAPPDATA%\AURA\workspace` and
-  `%LOCALAPPDATA%\AURA\checkpoints`.
+- Application database: `%LOCALAPPDATA%\AURA\kuractus.sqlite3`.
+- LangGraph checkpoints: `%LOCALAPPDATA%\AURA\checkpoints\aura_checkpoints.db`.
+- Legacy PostgreSQL volume, preserved for explicit import:
+  `aura_desktop_postgres_data`.
+- App installation: `%LOCALAPPDATA%\Kuractus`.
+- Workspace: `%LOCALAPPDATA%\AURA\workspace`.
 - Preferences and connected-folder references:
   `%APPDATA%\AURA` (with Tauri's app-config directory as fallback).
-- API token, Postgres password, and optional provider key: Windows Credential
+- API token, legacy Postgres password, and optional provider key: Windows Credential
   Manager. The backup archive excludes these credentials.
 
 The desktop shell shares one in-memory API token between the renderer and the
@@ -91,7 +108,7 @@ cannot give the renderer and API different credentials.
 
 Folder connections store an opaque ID and selected root path. Indexing reads
 file metadata only. File bytes are read only after opening a selected result or
-dropping a file on the AURA window. Dropped files are limited to five files,
+dropping a file on the Kuractus window. Dropped files are limited to five files,
 25 MB per file, 40 MB total, and reject symlinks/junctions. The UI does not
 receive native absolute paths from drag-and-drop. Imported content is stored
 locally in the current browser storage path; metadata references can sync to
@@ -107,19 +124,23 @@ text without prompts, file names, or model responses.
 The global shortcut is managed when its selected value changes; saving unrelated
 preferences does not register the same shortcut a second time.
 
-The desktop panel reports Docker, API, and readiness failures. API port
-conflicts identify port `17890`; database bind conflicts identify port
-`15432`. If the API exits while the window remains open, periodic health checks
-show the exit code and offer restart. If AURA itself is terminated, the Windows
-job object closes the API child; Compose data remains available for the next
-launch.
+The desktop panel reports API readiness and whether the optional Docker sandbox
+is available. If the API exits while the window remains open, health checks
+show the exit code and offer restart. If Kuractus exits, the Windows job object
+closes the API child.
 
-Backup creates a `.aurabackup` archive containing a PostgreSQL dump, workspace
-files, and checkpoints. Credentials and connected external-folder contents
-are excluded. Restore asks for confirmation and first creates a safety backup.
+Backup format version 2 creates a `.aurabackup` archive with consistent online
+snapshots of both SQLite databases, workspace files, preferences and folder
+references. The manifest records application version `0.2.0`, Alembic schema
+revision and backup format version separately, and includes SHA-256 hashes.
+Restore validates and stages the payload, makes a pre-restore safety backup,
+then swaps local data with rollback on failure. Credentials and connected
+external-folder contents are excluded. Legacy format 1 PostgreSQL archives can
+be verified but are not restored over the legacy volume.
+
 Uninstalling the app removes the installed application files only; it does not
-remove the Docker volume, AppData, checkpoints, workspace, or backup archives.
-There is no in-app data deletion command in this milestone.
+remove the legacy Docker volume, AppData, checkpoints, workspace, or backup
+archives.
 
 ## Verification record
 
@@ -130,7 +151,10 @@ notification, drag-and-drop, restore, uninstall, and first-launch UI scenarios
 that need visible interaction are deferred until an isolated Windows VM or test
 session is available.
 
-Windows CI runs frontend tests/build, desktop API/backup tests, frozen-sidecar
-self-test, Rust format/tests, and NSIS packaging on the exact PR head. CI proves
+Windows CI runs frontend tests/build and desktop API/backup tests. The frozen
+sidecar self-test checks SQLite migrations, semantic retrieval, and checkpoint
+reopen behavior in a temporary directory. CI also records semantic retrieval
+timings for isolated 1,000- and 5,000-memory fixtures, then runs Rust
+format/tests and NSIS packaging on the exact PR head. CI proves
 the code and package checks only; it does not by itself prove installed runtime
 health or the isolated Windows behaviors listed above.

@@ -1,7 +1,7 @@
 .study-material-detail {
   min-height: 34px;
   margin: 13px 0;
-  color: #6d838e;
+  color: #877f74;
   font-size: 8px;
   line-height: 1.5;
 }
@@ -20,15 +20,15 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 10px;
-  border: 1px dashed rgba(149, 179, 197, .14);
+  border: 1px dashed rgba(179, 174, 167, .14);
   border-radius: 14px;
-  color: #738b96;
+  color: #8e867b;
 }
 
 .study-track-empty h2,
 .study-history h2 {
   margin: 0;
-  color: #9eb2bc;
+  color: #b3aea7;
   font-size: 14px;
 }
 
@@ -52,21 +52,21 @@
   align-items: center;
   gap: 12px;
   padding: 11px 13px;
-  border: 1px solid rgba(149, 179, 197, .07);
+  border: 1px solid rgba(179, 174, 167, .07);
   border-radius: 9px;
-  color: #728994;
+  color: #8c847a;
   font-size: 9px;
 }
 
 .study-history article strong {
   flex: 1;
-  color: #a8b9c1;
+  color: #bab5af;
 }
 
 .study-history article button {
   border: 0;
   background: transparent;
-  color: #87aab7;
+  color: #a6a098;
   cursor: pointer;
 }
 
@@ -83,17 +83,17 @@
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  border: 1px solid rgba(149, 179, 197, .08);
+  border: 1px solid rgba(179, 174, 167, .08);
   border-radius: 8px;
-  color: #8299a3;
+  color: #9b948a;
   font-size: 8px;
   scroll-margin: 18px;
 }
 
 .study-session-row.is-focused,
 .study-history article.is-focused {
-  border-color: rgba(94, 210, 224, .55);
-  background: rgba(66, 178, 193, .08);
+  border-color: rgba(166, 160, 152, .55);
+  background: rgba(139, 131, 120, .08);
 }
 
 .study-session-row span {
@@ -103,7 +103,7 @@
 .study-session-row button {
   border: 0;
   background: transparent;
-  color: #87aab7;
+  color: #a6a098;
   cursor: pointer;
 }
 
@@ -116,7 +116,7 @@
 }
 
 .study-reflection label {
-  color: #a8bec8;
+  color: #bdb9b3;
   font-size: 8px;
   font-weight: 600;
 }
@@ -125,30 +125,30 @@
   width: 100%;
   min-height: 62px;
   resize: vertical;
-  border: 1px solid rgba(149, 179, 197, .14);
+  border: 1px solid rgba(179, 174, 167, .14);
   border-radius: 8px;
   padding: 8px 10px;
-  background: rgba(7, 15, 20, .35);
-  color: #c4d3d9;
+  background: rgba(15, 14, 12, .35);
+  color: #d2cfcb;
   font: inherit;
   font-size: 9px;
   line-height: 1.5;
 }
 
 .study-reflection textarea:focus {
-  outline: 1px solid rgba(94, 210, 224, .65);
+  outline: 1px solid rgba(166, 160, 152, .65);
   border-color: transparent;
 }
 
 .study-reflection textarea::placeholder {
-  color: #637984;
+  color: #7c756b;
 }
 
 .study-reflection__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #718892;
+  color: #8b8378;
   font-size: 8px;
 }
 
@@ -156,11 +156,11 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid rgba(94, 210, 224, .2) !important;
+  border: 1px solid rgba(166, 160, 152, .2) !important;
   border-radius: 7px;
   padding: 5px 8px;
-  background: rgba(94, 210, 224, .06) !important;
-  color: #90cbd2 !important;
+  background: rgba(166, 160, 152, .06) !important;
+  color: #b7b2ab !important;
 }
 
 .study-reflection__footer button:disabled {
@@ -170,7 +170,7 @@
 
 .study-reflection__error {
   margin: 0;
-  color: #f09b87;
+  color: #cab2ad;
   font-size: 8px;
 }
 
@@ -183,7 +183,7 @@
 }
 
 .study-cards__heading {
-  color: #9eb2bc;
+  color: #b3aea7;
   font-size: 8px;
 }
 
@@ -212,21 +212,21 @@
   display: grid;
   gap: 7px;
   padding: 9px 10px;
-  border: 1px solid rgba(149, 179, 197, .1);
+  border: 1px solid rgba(179, 174, 167, .1);
   border-radius: 8px;
-  background: rgba(7, 15, 20, .2);
-  color: #a8bec8;
+  background: rgba(15, 14, 12, .2);
+  color: #bdb9b3;
   font-size: 9px;
 }
 
 .study-card > strong {
-  color: #c0d0d6;
+  color: #cfccc7;
   line-height: 1.5;
 }
 
 .study-card p {
   margin: 0;
-  color: #8ea5af;
+  color: #a69f97;
   line-height: 1.5;
   white-space: pre-wrap;
 }
@@ -239,7 +239,7 @@
 .study-card__edit label {
   display: grid;
   gap: 4px;
-  color: #a8bec8;
+  color: #bdb9b3;
   font-size: 8px;
   font-weight: 600;
 }
@@ -247,11 +247,11 @@
 .study-card__edit input,
 .study-card__edit textarea {
   width: 100%;
-  border: 1px solid rgba(149, 179, 197, .14);
+  border: 1px solid rgba(179, 174, 167, .14);
   border-radius: 7px;
   padding: 7px 9px;
-  background: rgba(7, 15, 20, .35);
-  color: #c4d3d9;
+  background: rgba(15, 14, 12, .35);
+  color: #d2cfcb;
   font: inherit;
   font-size: 9px;
   line-height: 1.5;
@@ -268,16 +268,16 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  color: #8ea5af;
+  color: #a69f97;
   font-size: 8px;
 }
 
 .study-card__review button {
-  border: 1px solid rgba(94, 210, 224, .16);
+  border: 1px solid rgba(166, 160, 152, .16);
   border-radius: 6px;
   padding: 4px 7px;
-  background: rgba(94, 210, 224, .05);
-  color: #90cbd2;
+  background: rgba(166, 160, 152, .05);
+  color: #b7b2ab;
   cursor: pointer;
   font: inherit;
 }
@@ -288,7 +288,7 @@
 }
 
 .study-card__schedule {
-  color: #738c96;
+  color: #8e867b;
   font-size: 8px;
 }
 
@@ -297,9 +297,9 @@
   gap: 10px;
   margin-bottom: 24px;
   padding: 16px;
-  border: 1px solid rgba(94, 210, 224, .12);
+  border: 1px solid rgba(166, 160, 152, .12);
   border-radius: 12px;
-  background: rgba(12, 26, 32, .48);
+  background: rgba(24, 22, 20, .48);
 }
 
 .study-review-queue__heading {
@@ -311,19 +311,19 @@
 
 .study-review-queue__heading h2 {
   margin: 0;
-  color: #d6e8ed;
+  color: #e4e2df;
   font-size: 15px;
 }
 
 .study-review-queue__heading p,
 .study-review-queue > p {
   margin: 5px 0 0;
-  color: #8198a2;
+  color: #9a9389;
   font-size: 10px;
 }
 
 .study-review-queue__heading > span {
-  color: #83c7d0;
+  color: #b0aaa3;
   font-size: 9px;
   white-space: nowrap;
 }
@@ -332,11 +332,11 @@
   display: grid;
   gap: 5px;
   padding-top: 10px;
-  border-top: 1px solid rgba(149, 179, 197, .1);
+  border-top: 1px solid rgba(179, 174, 167, .1);
 }
 
 .study-review-queue__card > small {
-  color: #718a94;
+  color: #8c8479;
   font-size: 8px;
 }
 
@@ -344,11 +344,11 @@
 .study-card__edit > button,
 .study-card__reveal {
   justify-self: start;
-  border: 1px solid rgba(94, 210, 224, .16);
+  border: 1px solid rgba(166, 160, 152, .16);
   border-radius: 6px;
   padding: 4px 7px;
-  background: rgba(94, 210, 224, .05);
-  color: #90cbd2;
+  background: rgba(166, 160, 152, .05);
+  color: #b7b2ab;
   cursor: pointer;
   font: inherit;
   font-size: 8px;

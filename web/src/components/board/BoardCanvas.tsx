@@ -1077,7 +1077,7 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         type: 'smart',
         hidden: isExecution && !layers.execution,
         animated: isContext || isExecution,
-        markerEnd: isContext ? { type: MarkerType.ArrowClosed, color: '#61c8db' } : undefined,
+        markerEnd: isContext ? { type: MarkerType.ArrowClosed, color: '#aaa49a' } : undefined,
         data: {
           ...edge.data,
           edgeKind: kind,
@@ -1640,20 +1640,20 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         defaultEdgeOptions={{ type: 'smart' }}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={26} size={1} color="#282638" />
+        <Background variant={BackgroundVariant.Dots} gap={26} size={1} color="#282725" />
         <MiniMap
           className="aura-minimap"
           pannable
           zoomable
           nodeColor={(node) => {
             const accent = (node.data as AuraFlowNode['data']).accent;
-            if (accent === 'purple') return '#806dc5';
-            if (accent === 'amber') return '#a98955';
-            if (accent === 'green') return '#5b9f7d';
-            if (accent === 'cyan') return '#4a96a6';
-            return '#586370';
+            if (accent === 'purple') return '#aaa49a';
+            if (accent === 'amber') return '#c1b49f';
+            if (accent === 'green') return '#829d8f';
+            if (accent === 'cyan') return '#aaa49a';
+            return '#85827c';
           }}
-          maskColor="rgba(6, 10, 15, .72)"
+          maskColor="rgba(16, 17, 19, .72)"
         />
       </ReactFlow>
 
