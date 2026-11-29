@@ -2,6 +2,7 @@ import pytest
 
 from app.db.models import RunModel, SessionModel
 from app.observability.tracer import TraceService
+from app.observability.payloads import sanitize_trace_payload
 
 
 @pytest.mark.asyncio
@@ -297,3 +298,18 @@ async def test_run_recovery_trace_keeps_only_safe_lifecycle_metadata(test_db_ses
     assert recovered.payload == {"recovery_action": "completed", "source": "terminal_checkpoint"}
     assert interrupted.payload == {"recovery_action": "failed_safe", "error_category": "executor_lost"}
     assert "private" not in str([started.payload, recovered.payload, interrupted.payload])
+
+
+
+def test_context_manifest_preserves_scope_exclusion_reasons():
+    sanitized = sanitize_trace_payload("context_package_compiled", {
+        "exclusions": [
+            {"item_id": "unknown-scope", "reason": "unsupported_scope"},
+            {"item_id": "inconsistent-scope", "reason": "invalid_scope"},
+        ],
+    })
+
+    assert sanitized["exclusions"] == [
+        {"item_id": "unknown-scope", "reason": "unsupported_scope"},
+        {"item_id": "inconsistent-scope", "reason": "invalid_scope"},
+    ]

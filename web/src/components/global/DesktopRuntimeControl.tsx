@@ -293,7 +293,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
 
   const restoreBackup = async () => {
     const accepted = await confirm(
-      'Restoring replaces the Kuractus database, workspace files and checkpoints with the selected backup. Kuractus creates a safety backup first. Continue?',
+      'Restoring replaces the Kuractus database, workspace files and checkpoints with the selected backup. Kuractus creates a safety backup when the current databases are readable; if they are damaged or missing, remaining local files are preserved in a recovery folder. Continue?',
       { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
     );
     if (!accepted) return;

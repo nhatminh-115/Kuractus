@@ -246,7 +246,12 @@ def create_backup(destination: Path) -> dict[str, object]:
                     checkpoint.parent,
                     "checkpoints",
                     checksums,
-                    excluded={checkpoint, Path(str(checkpoint) + "-wal"), Path(str(checkpoint) + "-shm")},
+                    excluded={
+                        checkpoint,
+                        Path(str(checkpoint) + "-wal"),
+                        Path(str(checkpoint) + "-shm"),
+                        Path(str(checkpoint) + "-journal"),
+                    },
                 )
                 preferences = configuration / "desktop-preferences.json"
                 if preferences.is_file() and not _is_reparse_or_symlink(preferences):
@@ -473,10 +478,28 @@ def restore_backup(source: Path) -> dict[str, object]:
         _upgrade_sqlite(staged_app_database)
         _integrity_check(staged_app_database)
 
-        safety_directory = local_root / "restore-safety"
-        safety_directory.mkdir(parents=True, exist_ok=True)
-        safety_copy = safety_directory / f"before-restore-{int(time.time())}-{uuid.uuid4().hex[:8]}.kurbackup"
-        create_backup(safety_copy)
+        safety_backup: str | None = None
+        safety_backup_skipped_reason: str | None = None
+        if not app_database.is_file():
+            safety_backup_skipped_reason = "The current application database is missing."
+        elif not checkpoint.is_file():
+            safety_backup_skipped_reason = "The current LangGraph checkpoint database is missing."
+        else:
+            try:
+                _integrity_check(app_database)
+                _assert_schema_supported(_schema_version(app_database))
+                _integrity_check(checkpoint)
+            except (RuntimeError, OSError, sqlite3.Error):
+                safety_backup_skipped_reason = (
+                    "The current application or checkpoint database failed validation; "
+                    "remaining files will be retained in a recovery snapshot."
+                )
+            else:
+                safety_directory = local_root / "restore-safety"
+                safety_directory.mkdir(parents=True, exist_ok=True)
+                safety_copy = safety_directory / f"before-restore-{int(time.time())}-{uuid.uuid4().hex[:8]}.kurbackup"
+                create_backup(safety_copy)
+                safety_backup = str(safety_copy)
 
         staged_checkpoint_dir = stage / "checkpoints"
         staged_checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -486,7 +509,7 @@ def restore_backup(source: Path) -> dict[str, object]:
         app_database.parent.mkdir(parents=True, exist_ok=True)
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
         workspace.parent.mkdir(parents=True, exist_ok=True)
-        for suffix in ("-wal", "-shm"):
+        for suffix in ("-wal", "-shm", "-journal"):
             sidecar = Path(str(app_database) + suffix)
             if sidecar.exists():
                 _preserve_existing(sidecar, rollback_root, f"database-sidecar{suffix}", actions)
@@ -512,16 +535,25 @@ def restore_backup(source: Path) -> dict[str, object]:
             _swap_path(staged_folder_access, configuration / "folder-access", rollback_root, "folder-access", actions)
 
         succeeded = True
+        recovery_snapshot = None
+        if safety_backup is None:
+            try:
+                if any(rollback_root.iterdir()):
+                    recovery_snapshot = str(rollback_root)
+            except OSError:
+                recovery_snapshot = str(rollback_root)
         return {
             "restored": True,
-            "safety_backup": str(safety_copy),
+            "safety_backup": safety_backup,
+            "recovery_snapshot": recovery_snapshot,
+            "safety_backup_skipped_reason": safety_backup_skipped_reason,
             "application_version": manifest["application_version"],
             "restored_schema_version": _schema_version(app_database),
             "backup_format_version": FORMAT_VERSION,
         }
     except (zipfile.BadZipFile, OSError) as error:
         _rollback_swaps(actions)
-        raise RuntimeError("Backup restore failed. Current data was rolled back and the safety backup was preserved.") from error
+        raise RuntimeError("Backup restore failed. Current data was rolled back; any remaining recovery files were preserved.") from error
     except Exception:
         _rollback_swaps(actions)
         raise
@@ -533,4 +565,11 @@ def restore_backup(source: Path) -> dict[str, object]:
                 path.unlink(missing_ok=True)
         _safe_remove_tree(stage, local_root)
         if succeeded:
-            _safe_remove_tree(rollback_root, local_root)
+            if safety_backup is not None:
+                _safe_remove_tree(rollback_root, local_root)
+            else:
+                try:
+                    if not any(rollback_root.iterdir()):
+                        _safe_remove_tree(rollback_root, local_root)
+                except OSError:
+                    pass

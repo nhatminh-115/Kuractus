@@ -148,14 +148,27 @@ class ContextAssembler:
         raw_metadata = getattr(memory, "metadata_json", {})
         metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         provenance: list[str] = []
+        invalid_provenance = False
         for key in ("source_object_ids", "claim_ids", "evidence_ids", "source_references"):
             values = metadata.get(key)
-            if isinstance(values, list):
-                provenance.extend(value for value in values if isinstance(value, str) and value.strip())
-        if isinstance(metadata.get("source_run_id"), str):
-            provenance.append(metadata["source_run_id"])
-        if isinstance(metadata.get("source_session_id"), str):
-            provenance.append(metadata["source_session_id"])
+            if values is None:
+                continue
+            if not isinstance(values, list):
+                invalid_provenance = True
+                continue
+            for value in values:
+                if isinstance(value, str) and value.strip():
+                    provenance.append(value)
+                else:
+                    invalid_provenance = True
+        for key in ("source_run_id", "source_session_id"):
+            value = metadata.get(key)
+            if value is None:
+                continue
+            if isinstance(value, str) and value.strip():
+                provenance.append(value)
+            else:
+                invalid_provenance = True
         authority = metadata.get("authority_score")
         utility = metadata.get("utility_score")
         expires_at = None
@@ -182,8 +195,10 @@ class ContextAssembler:
                 else "local_only"
             ),
             user_authored=metadata.get("explicit") is True or metadata.get("created_by") == "user",
+            allow_extractive_transform=metadata.get("allow_extractive_context_transform") is True,
             provenance=list(dict.fromkeys(provenance)),
             expires_at=expires_at,
+            pre_exclusion_reason="invalid_provenance" if invalid_provenance else None,
         )
 
     async def assemble_context(

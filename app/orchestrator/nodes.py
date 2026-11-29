@@ -569,6 +569,41 @@ def _context_candidates_from_state(state: AgentState) -> list[ContextItem]:
     return candidates
 
 
+def _available_context_capabilities(
+    routing_context: RoutingContext,
+    metadata: dict[str, Any],
+    tool_defs: list[Any],
+) -> set[str]:
+    """Return capabilities guaranteed by the selected model route and active tool registry."""
+    available = set(routing_context.required_capabilities)
+
+    for key in ("required_tool_capabilities", "required_tool_names"):
+        declared = metadata.get(key, [])
+        if isinstance(declared, list):
+            available.update(
+                value.strip()
+                for value in declared
+                if isinstance(value, str) and value.strip()
+            )
+
+    routed_flags = {
+        "requires_tools": ("tools", "tool_calling"),
+        "requires_vision": ("vision",),
+        "requires_structured_output": ("structured_output",),
+        "requires_long_context": ("long_context",),
+    }
+    for flag, capability_names in routed_flags.items():
+        if getattr(routing_context, flag, False):
+            available.update(capability_names)
+
+    for tool in tool_defs:
+        name = getattr(tool, "name", None)
+        if isinstance(name, str) and name.strip():
+            available.add(name.strip())
+
+    return available
+
+
 async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Invoke the model layer to plan, answer, or decide on tool execution."""
     services = _get_services(config)
@@ -785,16 +820,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         if getattr(message.role, "value", message.role) not in {ModelRole.SYSTEM.value, ModelRole.USER.value}
     )
     tool_tokens = sum(estimator.count(tool.model_dump_json()) for tool in tool_defs) + len(tool_defs) * 16
-    available_capabilities = set(routing_ctx.required_capabilities)
-    declared_tool_capabilities = meta.get("required_tool_capabilities", [])
-    if isinstance(declared_tool_capabilities, list):
-        available_capabilities.update(
-            capability for capability in declared_tool_capabilities if isinstance(capability, str)
-        )
-    available_capabilities.update(
-        name for tool in tool_defs
-        if isinstance((name := getattr(tool, "name", None)), str)
-    )
+    available_capabilities = _available_context_capabilities(routing_ctx, meta, tool_defs)
 
     context_package = None
     chat_messages = base_messages
@@ -836,7 +862,12 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         raise ContextSelectionError(str(exc), exc.details) from exc
 
     if context_package is not None:
-        used_context_tokens = max(0, final_estimate - _estimate_prompt_tokens(base_messages, tool_defs, selection.model_name))
+        used_context_tokens = max(
+            0,
+            final_estimate
+            - _estimate_prompt_tokens(base_messages, tool_defs, selection.model_name)
+            - context_wrapper_tokens,
+        )
         updated_budget = context_package.manifest.budget.model_copy(update={
             "estimated_context_tokens": used_context_tokens,
             "remaining_context_tokens": max(

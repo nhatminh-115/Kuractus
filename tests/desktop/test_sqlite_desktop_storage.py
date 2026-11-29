@@ -289,3 +289,57 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     assert (workspace / "note.md").read_text(encoding="utf-8") == "backup version"
     assert json.loads((configuration / "desktop-preferences.json").read_text(encoding="utf-8"))["provider"] == "unconfigured"
     assert Path(restored["safety_backup"]).is_file()
+
+
+
+@pytest.mark.parametrize("missing_component", ["application_database", "checkpoint_database"])
+def test_restore_backup_recovers_when_current_sqlite_component_is_missing(tmp_path, monkeypatch, missing_component):
+    local_data = tmp_path / "AURA"
+    database = local_data / "kuractus.sqlite3"
+    checkpoints = local_data / "checkpoints" / "aura_checkpoints.db"
+    workspace = local_data / "workspace"
+    configuration = tmp_path / "Roaming" / "AURA"
+    local_data.mkdir(parents=True)
+    checkpoints.parent.mkdir(parents=True)
+    workspace.mkdir(parents=True)
+    configuration.mkdir(parents=True)
+    _upgrade(database)
+    _seed_chat(database)
+
+    with sqlite3.connect(checkpoints) as connection:
+        connection.execute("CREATE TABLE checkpoint_sample (id TEXT PRIMARY KEY, value TEXT)")
+        connection.execute("INSERT INTO checkpoint_sample VALUES ('one', 'backup state')")
+
+    (workspace / "note.md").write_text("backup workspace", encoding="utf-8")
+    (configuration / "desktop-preferences.json").write_text('{"provider":"backup"}', encoding="utf-8")
+    monkeypatch.setenv("DATABASE_URL", _sqlite_async_url(database))
+    monkeypatch.setenv("AURA_DESKTOP_LOCAL_DATA_DIR", str(local_data))
+    monkeypatch.setenv("AURA_WORKSPACE_ROOT", str(workspace))
+    monkeypatch.setenv("CHECKPOINT_DB_PATH", str(checkpoints))
+    monkeypatch.setenv("AURA_DESKTOP_CONFIG_DIR", str(configuration))
+
+    backup_path = tmp_path / "recovery-source.aurabackup"
+    create_backup(backup_path)
+    (workspace / "note.md").write_text("pre-restore workspace", encoding="utf-8")
+    if missing_component == "application_database":
+        database.unlink()
+    else:
+        checkpoints.unlink()
+
+    restored = restore_backup(backup_path)
+
+    assert restored["restored"] is True
+    assert restored["safety_backup"] is None
+    assert restored["safety_backup_skipped_reason"]
+    recovery_snapshot = Path(restored["recovery_snapshot"])
+    assert recovery_snapshot.is_dir()
+    assert (recovery_snapshot / "workspace" / "note.md").read_text(encoding="utf-8") == "pre-restore workspace"
+    with sqlite3.connect(database) as connection:
+        assert connection.execute(
+            "SELECT title FROM sessions WHERE id='legacy-session'"
+        ).fetchone()[0] == "Legacy conversation"
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    with sqlite3.connect(checkpoints) as connection:
+        assert connection.execute(
+            "SELECT value FROM checkpoint_sample WHERE id='one'"
+        ).fetchone()[0] == "backup state"

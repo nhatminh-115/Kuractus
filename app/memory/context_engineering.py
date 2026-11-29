@@ -419,7 +419,7 @@ def allocate_context(
     transforms: list[ContextTransformationRecord] = []
     output_exclusions: list[ContextExclusion] = [*pre_excluded, *exclusions]
     consumed = 0
-    active_transformer = transformer or IdentityTransformer()
+    active_transformer = transformer or ExtractiveSentenceTransformer()
     seen_content: dict[str, int] = {}
 
     # Required candidates are reserved first, independent of their ordinary score.

@@ -1684,7 +1684,20 @@ pub async fn desktop_restore_backup(
         let restore_result = runtime.run_sidecar_operation(&app, "--desktop-restore", &path);
         let restart_result = runtime.start(&app);
         match restore_result {
-            Ok(_) => restart_result,
+            Ok(report) => {
+                if let Ok(report) = serde_json::from_str::<serde_json::Value>(&report) {
+                    if let Some(path) = report.get("safety_backup").and_then(serde_json::Value::as_str) {
+                        runtime.log(format!("Pre-restore safety backup: {path}"));
+                    } else if let Some(path) = report.get("recovery_snapshot").and_then(serde_json::Value::as_str) {
+                        let reason = report
+                            .get("safety_backup_skipped_reason")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("The previous local data set was incomplete.");
+                        runtime.log(format!("Recovery snapshot retained at {path}. {reason}"));
+                    }
+                }
+                restart_result
+            }
             Err(error) => match restart_result {
                 Ok(_) => Err(error),
                 Err(restart) => Err(format!(

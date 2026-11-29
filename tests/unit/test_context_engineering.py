@@ -1,6 +1,7 @@
 """Semantic coverage for deterministic context ranking and allocation."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,14 +11,15 @@ from app.memory.context_engineering import (
     ContextItem,
     ContextPriority,
     ContextFilterPolicy,
-    ExtractiveSentenceTransformer,
     allocate_context,
     freshness_from_timestamp,
     hard_filter_items,
     rank_items,
     score_item,
 )
-from app.orchestrator.nodes import _context_candidates_from_state
+from app.memory.context import ContextAssembler
+from app.models.base import RoutingContext
+from app.orchestrator.nodes import _available_context_capabilities, _context_candidates_from_state
 from app.core.errors import ContextSelectionError
 
 
@@ -51,6 +53,73 @@ def allocate(candidates, **overrides):
     }
     values.update(overrides)
     return allocate_context(candidates, **values)
+
+
+def test_routed_model_and_tool_capabilities_pass_context_hard_filter():
+    routing_context = RoutingContext(
+        required_capabilities=["code"],
+        requires_tools=True,
+        requires_vision=True,
+        requires_structured_output=True,
+        requires_long_context=True,
+    )
+    available = _available_context_capabilities(
+        routing_context,
+        {
+            "required_tool_capabilities": ["browser"],
+            "required_tool_names": ["browser.search"],
+        },
+        [SimpleNamespace(name="browser.search")],
+    )
+    candidate = item(
+        "routed-context",
+        required_capabilities=[
+            "code", "tools", "tool_calling", "vision", "structured_output",
+            "long_context", "browser", "browser.search",
+        ],
+    )
+
+    eligible, exclusions = hard_filter_items([candidate], ContextFilterPolicy(
+        project_id="alpha",
+        privacy_requirement="internal",
+        available_capabilities=available,
+        now=AS_OF,
+    ))
+
+    assert [row.item_id for row in eligible] == ["routed-context"]
+    assert exclusions == []
+
+
+def test_memory_candidate_preserves_opt_in_and_rejects_malformed_provenance():
+    memory = SimpleNamespace(
+        id="memory-1",
+        project_name="alpha",
+        content="A long research source.",
+        created_at=AS_OF,
+        updated_at=AS_OF,
+        metadata_json={
+            "source_references": ["arXiv:2401.0001"],
+            "allow_extractive_context_transform": True,
+        },
+    )
+    candidate = ContextAssembler._candidate(memory, "project_memory")
+
+    assert candidate.provenance == ["arXiv:2401.0001"]
+    assert candidate.allow_extractive_transform is True
+    assert candidate.pre_exclusion_reason is None
+
+    malformed_memory = SimpleNamespace(
+        id="memory-2",
+        project_name="alpha",
+        content="A source with malformed provenance.",
+        created_at=AS_OF,
+        updated_at=AS_OF,
+        metadata_json={"source_object_ids": ["source-1", ""]},
+    )
+    malformed = ContextAssembler._candidate(malformed_memory, "project_memory")
+
+    assert malformed.provenance == ["source-1"]
+    assert malformed.pre_exclusion_reason == "invalid_provenance"
 
 
 def test_rank_is_deterministic_and_priority_precedes_weighted_score():
@@ -253,7 +322,6 @@ def test_opted_in_extractive_transform_preserves_source_provenance():
         model_context_window=1_024,
         fixed_input_tokens=600,
         reserved_output_tokens=128,
-        transformer=ExtractiveSentenceTransformer(),
     )
 
     assert package.items[0].content.startswith("Keep this relevant sentence.")

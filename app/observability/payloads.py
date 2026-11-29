@@ -254,7 +254,7 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
         exclusions = payload.get("exclusions")
         valid_reasons = {
             "out_of_scope", "privacy_blocked", "capability_mismatch", "duplicate", "lower_priority",
-            "stale", "over_budget", "invalid_provenance", "unsupported_type",
+            "stale", "over_budget", "invalid_provenance", "unsupported_type", "unsupported_scope", "invalid_scope",
         }
         if isinstance(exclusions, list):
             safe["exclusions"] = [
