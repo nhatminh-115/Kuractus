@@ -103,7 +103,8 @@ async def _benchmark(counts: list[int], dimension: int, repeats: int) -> list[di
     for count in counts:
         with tempfile.TemporaryDirectory(prefix="kuractus-sqlite-semantic-benchmark-") as directory:
             database = Path(directory) / "benchmark.sqlite3"
-            run_desktop_migrations(
+            await asyncio.to_thread(
+                run_desktop_migrations,
                 _sqlite_url(database),
                 REPOSITORY_ROOT,
                 Path(directory) / "migration-safety",
