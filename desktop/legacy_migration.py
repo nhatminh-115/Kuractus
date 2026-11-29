@@ -241,5 +241,3 @@ def import_legacy_database(
             Path(str(stage_database) + "-shm").unlink(missing_ok=True)
         finally:
             stage_dir.rmdir()
-
-\n

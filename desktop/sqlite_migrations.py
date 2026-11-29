@@ -92,5 +92,3 @@ def run_desktop_migrations(database_url: str, resource_root: Path, safety_direct
         "database_schema_version": target_revision,
         "safety_backup": str(backup_path) if backup_path else None,
     }
-
-\n

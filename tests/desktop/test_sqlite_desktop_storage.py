@@ -261,5 +261,3 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     assert (workspace / "note.md").read_text(encoding="utf-8") == "backup version"
     assert json.loads((configuration / "desktop-preferences.json").read_text(encoding="utf-8"))["provider"] == "unconfigured"
     assert Path(restored["safety_backup"]).is_file()
-
-\n
