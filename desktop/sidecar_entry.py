@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import argparse
 import asyncio
 import json
@@ -114,7 +115,7 @@ def desktop_runtime_self_test(root: Path) -> None:
             await close_db()
 
         asyncio.run(verify_runtime())
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection:
             if connection.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise RuntimeError("Packaged SQLite database integrity check failed.")
         if not checkpoints.is_file():
