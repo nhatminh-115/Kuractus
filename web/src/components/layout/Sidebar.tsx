@@ -28,6 +28,7 @@ const globalNav: { label: string; id: SidebarDestination; icon: typeof Home }[] 
 interface SidebarProps {
   projects: ProjectRecord[];
   collapsed: boolean;
+  runtimePhase: 'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error' | null;
   active: SidebarDestination | null;
   activeProjectId: string | null;
   onCollapsedChange: (collapsed: boolean) => void;
@@ -59,7 +60,7 @@ function projectMonogram(name: string) {
     : (words[0] ?? 'P').slice(0, 2).toUpperCase();
 }
 
-export function Sidebar({ projects, collapsed, active, activeProjectId, onCollapsedChange, onNavigate, onProjectOpen, onNewProject }: SidebarProps) {
+export function Sidebar({ projects, collapsed, runtimePhase, active, activeProjectId, onCollapsedChange, onNavigate, onProjectOpen, onNewProject }: SidebarProps) {
   const [hovered, setHovered] = useState(false);
   const visuallyExpanded = !collapsed || hovered;
 
@@ -72,6 +73,7 @@ export function Sidebar({ projects, collapsed, active, activeProjectId, onCollap
       <div className="sidebar-brand" role="img" aria-label="Kuractus">
         <div className="sidebar-brand__mark"><PrototypeMark /></div>
         {visuallyExpanded ? <strong className="sidebar-brand__name">KURACTUS</strong> : null}
+        {!collapsed && runtimePhase ? <span className={`sidebar-runtime-dot sidebar-runtime-dot--${runtimePhase}`} title={`Kuractus runtime: ${runtimePhase}`} aria-label={`Kuractus runtime: ${runtimePhase}`} /> : null}
       </div>
 
       <div className="sidebar-nav-label">YOUR SPACE</div>

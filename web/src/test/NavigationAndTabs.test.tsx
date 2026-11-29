@@ -61,6 +61,7 @@ describe('Navigation and Workspace Shell Invariants', () => {
 
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Personal workspace navigation' })).getByTitle('Conversation'));
     expect(await screen.findByRole('heading', { name: 'Conversations' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Conversation options' }));
     const scope = screen.getByRole('combobox', { name: 'Conversation project scope' });
     expect(scope).toHaveValue('');
     const savedThread = await waitFor(() => document.querySelector<HTMLButtonElement>('.conversation-v16__thread'));

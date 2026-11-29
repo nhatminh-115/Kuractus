@@ -48,6 +48,7 @@ export interface ChatPaneProps {
   onRetryContext?: () => void;
   focusedMessageId?: string | null;
   onMessageFocus?: (message: ChatMessage) => void;
+  onInspectMessage?: (message: ChatMessage) => void;
   onBranchFromMessage?: (message: ChatMessage) => void;
   onContextObjectFocus?: (nodeId: string) => void;
   onAttachRequest?: () => void;
@@ -116,6 +117,7 @@ export function ChatPane({
   onRetryContext,
   focusedMessageId,
   onMessageFocus,
+  onInspectMessage,
   onBranchFromMessage,
   onContextObjectFocus,
   onAttachRequest,
@@ -142,10 +144,20 @@ export function ChatPane({
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [contextItems, setContextItems] = useState<AIContextItem[]>(() => (suppliedContext ?? []).map((item) => ({ ...item })));
   const [contextOpen, setContextOpen] = useState(false);
+  const [messageMenu, setMessageMenu] = useState<{ message: ChatMessage; x: number; y: number } | null>(null);
   const [runPhase, setRunPhase] = useState<RunPhase | null>(null);
   const [stoppingRun, setStoppingRun] = useState(false);
   const timersRef = useRef<number[]>([]);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    if (!messageMenu) return;
+    const close = () => setMessageMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', onKeyDown);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', onKeyDown); };
+  }, [messageMenu]);
 
   useEffect(() => {
     setContextItems((suppliedContext ?? []).map((item) => ({ ...item })));
@@ -374,6 +386,11 @@ export function ChatPane({
               key={message.id || `msg-${message.content.slice(0, 10)}`}
               className={`chat-message chat-message--${message.role} ${focusedMessageId === message.id ? 'is-focused' : ''}`}
               onClick={() => onMessageFocus?.(message)}
+              onContextMenu={(event) => {
+                if (!onInspectMessage) return;
+                event.preventDefault();
+                setMessageMenu({ message, x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 70) });
+              }}
             >
               <div className="chat-message__meta">
                 <span className="chat-message__identity">
@@ -436,6 +453,10 @@ export function ChatPane({
             </div>
           );
         })}
+
+        {messageMenu ? <div className="chat-message-context-menu" role="menu" style={{ left: messageMenu.x, top: messageMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const message = messageMenu.message; setMessageMenu(null); onInspectMessage?.(message); }}>Inspect input, context &amp; run</button>
+        </div> : null}
 
         {currentApproval ? (
           <ApprovalCard

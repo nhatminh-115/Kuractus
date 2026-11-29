@@ -1,6 +1,7 @@
 """Orchestrator node implementations for LangGraph StateGraph with interrupt support."""
 
 import json
+import time
 from typing import Any, Dict, List, Optional
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphInterrupt
@@ -963,7 +964,24 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             },
         )
 
+    model_started_at = time.perf_counter()
     response = await router.route(model_req, provider_name=selection.provider_name)
+    model_duration_ms = max(0, round((time.perf_counter() - model_started_at) * 1000))
+    if trace_service:
+        usage = response.usage
+        await trace_service.record_event(
+            run_id=state["run_id"],
+            session_id=state["session_id"],
+            event_type="model_response_received",
+            payload={
+                "provider": selection.provider_name,
+                "model": selection.model_name,
+                "prompt_tokens": usage.prompt_tokens,
+                "completion_tokens": usage.completion_tokens,
+                "total_tokens": usage.total_tokens,
+                "duration_ms": model_duration_ms,
+            },
+        )
 
     cancellation = await _cancellation_result(state, services)
     if cancellation:

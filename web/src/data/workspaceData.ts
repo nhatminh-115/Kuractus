@@ -367,6 +367,7 @@ export interface ChatThreadRecord {
   title: string;
   summary: string;
   updated: string;
+  updatedAt?: string;
   pinned?: boolean;
   messages: ChatMessage[];
   sessionId?: string;

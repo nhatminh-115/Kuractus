@@ -7,11 +7,17 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 
 def resource_root() -> Path:
     bundle = getattr(sys, "_MEIPASS", None)
     return Path(bundle) if bundle else Path(__file__).resolve().parents[1]
+
+
+def desktop_shutdown_route_registered(app: Any) -> bool:
+    operations = app.openapi().get("paths", {}).get("/v1/internal/desktop/shutdown", {})
+    return isinstance(operations, dict) and "post" in operations
 
 
 def migrate() -> int:
@@ -59,7 +65,7 @@ def main() -> int:
         from app.api.server import create_app
 
         app = create_app()
-        if not any(route.path == "/v1/internal/desktop/shutdown" for route in app.routes):
+        if not desktop_shutdown_route_registered(app):
             raise SystemExit("Desktop shutdown control is not registered; set DESKTOP_MODE=true for the packaged runtime.")
         print("Desktop API sidecar resources and runtime routes are present.")
         return 0

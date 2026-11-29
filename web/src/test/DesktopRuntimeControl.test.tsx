@@ -64,20 +64,20 @@ describe('DesktopRuntimeControl settings', () => {
   });
 
   it('uses the restart command when the runtime is already ready', async () => {
-    render(<DesktopRuntimeControl />);
+    render(<DesktopRuntimeControl settingsRequest={1} />);
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_status'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Kuractus Desktop runtime: Ready. Open runtime settings' }));
+    await screen.findByRole('dialog', { name: 'Desktop Settings' });
     fireEvent.click(screen.getByRole('button', { name: 'Restart runtime' }));
 
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_restart'));
   });
 
   it('saves unrelated settings without unregistering and registering the unchanged global shortcut', async () => {
-    const view = render(<DesktopRuntimeControl />);
+    const view = render(<DesktopRuntimeControl settingsRequest={1} />);
     await waitFor(() => expect(desktop.register).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Kuractus Desktop runtime: Ready. Open runtime settings' }));
+    await screen.findByRole('dialog', { name: 'Desktop Settings' });
     fireEvent.click(screen.getByRole('checkbox', { name: /Close to tray/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Save desktop settings' }));
 
@@ -107,7 +107,7 @@ describe('DesktopRuntimeControl settings', () => {
     expect(providerDialog).toBeInTheDocument();
     expect(providerDialog.parentElement?.parentElement).toBe(document.body);
     expect(screen.getByRole('tab', { name: 'AI Provider' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText(/Choose a provider, test the key/)).toBeInTheDocument();
+    expect(screen.getByText(/Save several named connections/)).toBeInTheDocument();
     expect(screen.queryByText(/127\.0\.0\.1:17890/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Stop and preserve data' })).not.toBeInTheDocument();
   });
@@ -133,15 +133,16 @@ describe('DesktopRuntimeControl settings', () => {
     const onModelsChanged = vi.fn();
     render(<DesktopRuntimeControl providerSettingsRequest={1} onModelsChanged={onModelsChanged} />);
     await screen.findByRole('dialog', { name: /AI Provider/ });
-    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'openai' } });
-    fireEvent.change(screen.getByPlaceholderText('Paste your OpenAI API key'), { target: { value: 'sk-private-test' } });
+    fireEvent.change(screen.getByLabelText('Provider type'), { target: { value: 'openai' } });
+    fireEvent.change(screen.getByPlaceholderText('Paste your ChatGPT API key'), { target: { value: 'sk-private-test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect and discover models' }));
 
     await waitFor(() => expect(api.refreshModels).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.getByText('2 models discovered. Choose one to use in conversations.')).toBeInTheDocument());
     expect(desktop.invoke).toHaveBeenCalledWith('desktop_save_provider_connection', expect.objectContaining({
-      name: 'OpenAI',
+      name: 'ChatGPT',
       model: 'gpt-4o-mini',
+      providerType: 'openai',
       providerApiKey: 'sk-private-test',
       activate: true,
     }));
@@ -150,12 +151,12 @@ describe('DesktopRuntimeControl settings', () => {
     expect(screen.queryByText('sk-private-test')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Provider model' }));
-    fireEvent.click(screen.getByRole('option', { name: 'GPT-4o · Nov 2024' }));
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-4o mini' }));
     fireEvent.click(screen.getByRole('button', { name: 'Use selected model' }));
     const firstConnectionId = String((desktop.invoke.mock.calls.find(([command]) => command === 'desktop_save_provider_connection')?.[1] as Record<string, unknown>)?.connectionId);
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_save_provider_connection', expect.objectContaining({
       connectionId: firstConnectionId,
-      model: 'gpt-4o-2024-11-20',
+      model: 'gpt-4o-mini',
       activate: true,
     })));
     expect(onModelsChanged).toHaveBeenCalledWith(discovered);
@@ -176,8 +177,8 @@ describe('DesktopRuntimeControl settings', () => {
     });
     render(<DesktopRuntimeControl providerSettingsRequest={1} />);
     await screen.findByRole('dialog', { name: /AI Provider/ });
-    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'openai' } });
-    fireEvent.change(screen.getByPlaceholderText('Paste your OpenAI API key'), { target: { value: 'sk-rejected-private' } });
+    fireEvent.change(screen.getByLabelText('Provider type'), { target: { value: 'openai' } });
+    fireEvent.change(screen.getByPlaceholderText('Paste your ChatGPT API key'), { target: { value: 'sk-rejected-private' } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect and discover models' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not connect to this provider. Check the API key and endpoint');

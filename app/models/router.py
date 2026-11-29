@@ -6,6 +6,7 @@ from app.core.settings import settings
 from app.models.base import ModelRequest, ModelResponse, RoutingContext
 from app.models.mock_provider import MockModelProvider
 from app.models.openai_provider import OpenAICompatibleProvider
+from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.provider import ModelProvider
 from app.models.routing_policy import (
     DeterministicRoutingPolicy,
@@ -55,23 +56,57 @@ class ModelRouter:
                     structured_output_support={"mock-pro": True, "mock-default": True},
                 ),
             )
-            self.register_provider(
-                OpenAICompatibleProvider(),
-                ProviderMetadata(
-                    name="openai",
-                    capabilities=["general", "code", "reasoning", "research", "long_context"],
-                    cost_class="medium",
-                    latency_class="medium",
-                    privacy_status="cloud",
-                    default_model=settings.OPENAI_MODEL_NAME or "gpt-4o",
-                    models=[settings.OPENAI_MODEL_NAME or "gpt-4o", "gpt-4o-mini", "o1", "o3-mini"],
-                    allow_arbitrary_models=True,
-                    reasoning_support={"o1": "fixed_by_model", "o3-mini": "fixed_by_model", "gpt-4o": "fixed_by_model", "gpt-4o-mini": "fixed_by_model"},
-                    tool_support={"o1": "supported", "o3-mini": "supported", "gpt-4o": "supported", "gpt-4o-mini": "supported"},
-                    vision_support={"gpt-4o": True, "gpt-4o-mini": True, "o1": True, "o3-mini": False},
-                    structured_output_support={"gpt-4o": True, "gpt-4o-mini": True, "o1": True, "o3-mini": True},
-                ),
-            )
+            if settings.MODEL_PROVIDER == "anthropic":
+                self.register_provider(
+                    AnthropicModelProvider(
+                        api_key=settings.ANTHROPIC_API_KEY,
+                        base_url=settings.ANTHROPIC_BASE_URL,
+                        model_name=settings.OPENAI_MODEL_NAME,
+                    ),
+                    ProviderMetadata(
+                        name="anthropic", capabilities=["general", "code", "reasoning", "research", "long_context"],
+                        cost_class="medium", latency_class="medium", privacy_status="cloud",
+                        default_model=settings.OPENAI_MODEL_NAME or "claude-sonnet-4-5",
+                        models=[settings.OPENAI_MODEL_NAME or "claude-sonnet-4-5"], allow_arbitrary_models=True,
+                        tool_support={settings.OPENAI_MODEL_NAME or "claude-sonnet-4-5": "supported"},
+                    ),
+                )
+            elif settings.MODEL_PROVIDER in {"gemini", "local"}:
+                configured_provider = settings.MODEL_PROVIDER
+                local = configured_provider == "local"
+                model_name = settings.OPENAI_MODEL_NAME or ("local-default" if local else "gemini-2.5-flash")
+                self.register_provider(
+                    OpenAICompatibleProvider(
+                        api_key=settings.OPENAI_API_KEY or ("local" if local else None),
+                        base_url=settings.OPENAI_BASE_URL,
+                        model_name=model_name,
+                        provider_name=configured_provider,
+                    ),
+                    ProviderMetadata(
+                        name=configured_provider, capabilities=["general", "code", "reasoning", "research", "long_context"] if not local else ["general", "code", "reasoning", "research", "local"],
+                        cost_class="low" if local else "medium", latency_class="low" if local else "medium",
+                        privacy_status="local" if local else "cloud", default_model=model_name,
+                        models=[model_name], allow_arbitrary_models=True,
+                    ),
+                )
+            else:
+                self.register_provider(
+                    OpenAICompatibleProvider(),
+                    ProviderMetadata(
+                        name="openai",
+                        capabilities=["general", "code", "reasoning", "research", "long_context"],
+                        cost_class="medium",
+                        latency_class="medium",
+                        privacy_status="cloud",
+                        default_model=settings.OPENAI_MODEL_NAME or "gpt-4o",
+                        models=[settings.OPENAI_MODEL_NAME or "gpt-4o", "gpt-4o-mini", "o1", "o3-mini"],
+                        allow_arbitrary_models=True,
+                        reasoning_support={"o1": "fixed_by_model", "o3-mini": "fixed_by_model", "gpt-4o": "fixed_by_model", "gpt-4o-mini": "fixed_by_model"},
+                        tool_support={"o1": "supported", "o3-mini": "supported", "gpt-4o": "supported", "gpt-4o-mini": "supported"},
+                        vision_support={"gpt-4o": True, "gpt-4o-mini": True, "o1": True, "o3-mini": False},
+                        structured_output_support={"gpt-4o": True, "gpt-4o-mini": True, "o1": True, "o3-mini": True},
+                    ),
+                )
 
     def register_provider(
         self,

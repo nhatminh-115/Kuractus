@@ -1,4 +1,5 @@
-import { ArrowRight, MessageSquarePlus, MessageSquareText, PanelRightOpen } from 'lucide-react';
+import { ArrowRight, ChevronDown, MessageSquarePlus, MessageSquareText, PanelRightOpen } from 'lucide-react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { HomeConversation } from './GlobalHome';
 import type { ProjectRecord } from '../../data/workspaceData';
@@ -45,6 +46,7 @@ export function ConversationView({
   onCreateProject,
   children,
 }: ConversationViewProps) {
+  const [controlsExpanded, setControlsExpanded] = useState(false);
   const project = projectId ? projects.find((item) => item.id === projectId) ?? null : null;
   const availableConversations = project
     ? conversations.filter((item) => item.project.id === project.id)
@@ -53,23 +55,23 @@ export function ConversationView({
   return (
     <section className={`conversation-v16 ${project ? '' : 'conversation-v16--all'}`} aria-labelledby="conversation-v16-title">
       <header className="conversation-v16__header">
-        <div className="conversation-v16__heading">
-          <span className="eyebrow">WORKSPACE</span>
-          <h1 id="conversation-v16-title">Conversation</h1>
-        </div>
-        <label className="conversation-v16__scope">
-          <span>Project scope</span>
-          <select aria-label="Conversation project scope" value={project?.id ?? ''} onChange={(event) => onSelectProject(event.target.value || null)} disabled={!projects.length}>
-            {projects.length ? <><option value="">All projects</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</> : <option value="">No projects yet</option>}
-          </select>
-        </label>
-        <div className="conversation-v16__views" role="tablist" aria-label="Conversation views">
-          {modes.map((item) => (
-            <button key={item.id} type="button" role="tab" aria-selected={mode === item.id} className={mode === item.id ? 'is-active' : ''} disabled={!activeProjectId} onClick={() => onChangeMode(item.id)}>{item.label}</button>
-          ))}
-        </div>
-        {showInspectorToggle ? <button className={`conversation-v16__context ${inspectorOpen ? 'is-active' : ''}`} type="button" title="Toggle inspector" aria-pressed={inspectorOpen} onClick={onToggleInspector}><PanelRightOpen size={14} /> Context</button> : null}
-        <button className="conversation-v16__new" type="button" disabled={!projects.length} onClick={() => onNewConversation(project?.id ?? activeProjectId)}><MessageSquarePlus size={15} /> New conversation</button>
+        <button className={`conversation-v16__controls-toggle ${controlsExpanded ? 'is-open' : ''}`} type="button" aria-expanded={controlsExpanded} aria-controls="conversation-inline-controls" onClick={() => setControlsExpanded((value) => !value)}>
+          <PanelRightOpen size={14} /><span>Conversation options</span><ChevronDown size={13} />
+        </button>
+        {controlsExpanded ? <div className="conversation-v16__controls" id="conversation-inline-controls">
+          <label className="conversation-v16__scope">
+            <span>Project scope</span>
+            <select aria-label="Conversation project scope" value={project?.id ?? ''} onChange={(event) => onSelectProject(event.target.value || null)} disabled={!projects.length}>
+              {projects.length ? <><option value="">All projects</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</> : <option value="">No projects yet</option>}
+            </select>
+          </label>
+          <div className="conversation-v16__views" role="tablist" aria-label="Conversation views">
+            {modes.map((item) => (
+              <button key={item.id} type="button" role="tab" aria-selected={mode === item.id} className={mode === item.id ? 'is-active' : ''} disabled={!activeProjectId} onClick={() => onChangeMode(item.id)}>{item.label}</button>
+            ))}
+          </div>
+          {showInspectorToggle ? <button className={`conversation-v16__context ${inspectorOpen ? 'is-active' : ''}`} type="button" title="Toggle inspector" aria-pressed={inspectorOpen} onClick={onToggleInspector}><PanelRightOpen size={14} /> Context</button> : null}
+        </div> : null}
       </header>
       {project ? children : (
         projects.length ? (

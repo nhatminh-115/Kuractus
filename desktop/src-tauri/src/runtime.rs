@@ -52,8 +52,14 @@ pub struct RuntimeSnapshot {
 pub struct ProviderConnection {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_provider_type")]
+    pub provider_type: String,
     pub base_url: String,
     pub model: String,
+}
+
+fn default_provider_type() -> String {
+    "openai".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,6 +67,7 @@ pub struct ProviderConnection {
 pub struct ProviderConnectionStatus {
     pub id: String,
     pub name: String,
+    pub provider_type: String,
     pub base_url: String,
     pub model: String,
     pub has_api_key: bool,
@@ -192,24 +199,31 @@ impl DesktopRuntime {
                 .active_provider_connection_id
                 .as_deref()
                 .unwrap_or("legacy");
-            if preferences.provider == "openai"
-                && !connections
-                    .iter()
-                    .any(|connection| connection.id == active_id)
+            if matches!(
+                preferences.provider.as_str(),
+                "openai" | "anthropic" | "gemini" | "local"
+            ) && !connections
+                .iter()
+                .any(|connection| connection.id == active_id)
             {
                 connections.push(ProviderConnection {
                     id: active_id.into(),
                     name: "OpenAI-compatible API".into(),
+                    provider_type: preferences.provider.clone(),
                     base_url: preferences.base_url.clone(),
                     model: preferences.model.clone(),
                 });
             }
             return connections;
         }
-        if preferences.provider == "openai" {
+        if matches!(
+            preferences.provider.as_str(),
+            "openai" | "anthropic" | "gemini" | "local"
+        ) {
             return vec![ProviderConnection {
                 id: "legacy".into(),
                 name: "OpenAI-compatible API".into(),
+                provider_type: preferences.provider.clone(),
                 base_url: preferences.base_url.clone(),
                 model: preferences.model.clone(),
             }];
@@ -286,6 +300,7 @@ impl DesktopRuntime {
                     .is_some(),
                 id: connection.id,
                 name: connection.name,
+                provider_type: connection.provider_type,
                 base_url: connection.base_url,
                 model: connection.model,
             })
@@ -293,7 +308,13 @@ impl DesktopRuntime {
         let active_provider_connection_id = preferences
             .active_provider_connection_id
             .clone()
-            .or_else(|| (preferences.provider == "openai").then(|| "legacy".into()));
+            .or_else(|| {
+                matches!(
+                    preferences.provider.as_str(),
+                    "openai" | "anthropic" | "gemini" | "local"
+                )
+                .then(|| "legacy".into())
+            });
         RuntimeSnapshot {
             phase: inner.phase.clone(),
             message: inner.message.clone(),
@@ -602,7 +623,23 @@ impl DesktopRuntime {
                 .env("MODEL_PROVIDER", &settings.provider)
                 .env("OPENAI_BASE_URL", &settings.base_url)
                 .env("OPENAI_MODEL_NAME", &settings.model)
-                .env("OPENAI_API_KEY", &provider_key);
+                .env(
+                    "OPENAI_API_KEY",
+                    if settings.provider == "anthropic" {
+                        ""
+                    } else {
+                        provider_key.as_str()
+                    },
+                )
+                .env(
+                    "ANTHROPIC_API_KEY",
+                    if settings.provider == "anthropic" {
+                        provider_key.as_str()
+                    } else {
+                        ""
+                    },
+                )
+                .env("ANTHROPIC_BASE_URL", &settings.base_url);
         };
         let migration = Command::new(&sidecar);
         let mut migration = migration;
@@ -773,10 +810,26 @@ impl DesktopRuntime {
                 "http://tauri.localhost,https://tauri.localhost,tauri://localhost",
             )
             .env("EMBEDDING_PROVIDER", "mock")
-            .env("MODEL_PROVIDER", preferences.provider)
-            .env("OPENAI_BASE_URL", preferences.base_url)
-            .env("OPENAI_MODEL_NAME", preferences.model)
-            .env("OPENAI_API_KEY", &provider_key)
+            .env("MODEL_PROVIDER", &preferences.provider)
+            .env("OPENAI_BASE_URL", &preferences.base_url)
+            .env("OPENAI_MODEL_NAME", &preferences.model)
+            .env(
+                "OPENAI_API_KEY",
+                if preferences.provider == "anthropic" {
+                    ""
+                } else {
+                    provider_key.as_str()
+                },
+            )
+            .env(
+                "ANTHROPIC_API_KEY",
+                if preferences.provider == "anthropic" {
+                    provider_key.as_str()
+                } else {
+                    ""
+                },
+            )
+            .env("ANTHROPIC_BASE_URL", &preferences.base_url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1051,6 +1104,22 @@ fn post_shutdown(token: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn desktop_lock_screen() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let succeeded = unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() };
+        if succeeded == 0 {
+            return Err("Windows could not lock the current session.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Lock screen is only available in the Windows desktop app.".into())
+    }
+}
+
+#[tauri::command]
 pub async fn desktop_status(
     runtime: State<'_, DesktopRuntime>,
     app: AppHandle,
@@ -1178,6 +1247,7 @@ pub async fn desktop_save_preferences(
             preferences.provider_connections.push(ProviderConnection {
                 id: connection_id,
                 name: "OpenAI-compatible API".into(),
+                provider_type: "openai".into(),
                 base_url,
                 model,
             });
@@ -1262,6 +1332,7 @@ pub async fn desktop_set_provider_mode(
 pub async fn desktop_save_provider_connection(
     connection_id: String,
     name: String,
+    provider_type: String,
     base_url: String,
     model: String,
     provider_api_key: Option<String>,
@@ -1271,6 +1342,7 @@ pub async fn desktop_save_provider_connection(
 ) -> Result<RuntimeSnapshot, String> {
     let id = connection_id.trim();
     let name = name.trim();
+    let provider_type = provider_type.trim();
     let base_url = base_url.trim();
     let model = model.trim();
     if id.is_empty()
@@ -1283,6 +1355,11 @@ pub async fn desktop_save_provider_connection(
     }
     if name.is_empty() || name.len() > 80 {
         return Err("Give this API connection a name of 1–80 characters.".into());
+    }
+    if !matches!(provider_type, "openai" | "anthropic" | "gemini" | "local") {
+        return Err(
+            "Choose Claude, Gemini, ChatGPT, or a local OpenAI-compatible provider.".into(),
+        );
     }
     if model.is_empty() || model.len() > 200 {
         return Err("Enter the exact model ID reported by this endpoint.".into());
@@ -1306,6 +1383,7 @@ pub async fn desktop_save_provider_connection(
     let connection = ProviderConnection {
         id: id.to_owned(),
         name: name.to_owned(),
+        provider_type: provider_type.to_owned(),
         base_url: base_url.to_owned(),
         model: model.to_owned(),
     };
@@ -1327,7 +1405,13 @@ pub async fn desktop_save_provider_connection(
             })?;
     }
     if activate {
-        preferences.provider = "openai".into();
+        if provider_type != "local"
+            && DesktopRuntime::read_secret(&DesktopRuntime::provider_secret_key(Some(id)))?
+                .is_none()
+        {
+            return Err("Add an API key for this provider before activating it.".into());
+        }
+        preferences.provider = provider_type.to_owned();
         preferences.base_url = base_url.to_owned();
         preferences.model = model.to_owned();
         preferences.active_provider_connection_id = Some(id.to_owned());

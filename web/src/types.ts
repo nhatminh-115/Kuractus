@@ -119,6 +119,7 @@ export interface AIProvenanceItem {
 
 export interface ChatMessage {
   id?: string;
+  runId?: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
   branch?: 'Root' | 'A' | 'B' | 'C';

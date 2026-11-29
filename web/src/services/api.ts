@@ -273,6 +273,16 @@ export const api = {
     return handleResponse<SessionDetail>(res);
   },
 
+  async renameSession(sessionId: string, title: string, projectName?: string): Promise<SessionSummary> {
+    return handleResponse<SessionSummary>(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, project_name: projectName ?? null }),
+    }));
+  },
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await handleResponse(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }));
+  },
+
   async fetchSessionExecutionState(sessionId: string): Promise<SessionExecutionState> {
     return handleResponse<SessionExecutionState>(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/state`));
   },

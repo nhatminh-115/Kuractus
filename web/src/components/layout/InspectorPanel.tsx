@@ -26,6 +26,7 @@ export interface InspectorPanelProps {
   projectName?: string | null;
   runDetail?: RunDetail | null;
   focusRunId?: string | null;
+  focusContextRunId?: string | null;
   routingData?: RunRoutingDecision[] | null;
   researchData?: ResearchInspectorData | null;
   memories?: MemoryItem[];
@@ -69,6 +70,7 @@ const executionEventLabels: Record<string, string> = {
   fallback_considered: 'Checking another available model',
   fallback_blocked: 'Model needs your approval',
   model_called: 'Model response requested',
+  model_response_received: 'Model response received',
 };
 const modelDecisionEvents = new Set(Object.keys(executionEventLabels));
 
@@ -132,6 +134,7 @@ export function InspectorPanel({
   projectName,
   runDetail,
   focusRunId,
+  focusContextRunId,
   routingData,
   researchData,
   memories = [],
@@ -173,6 +176,10 @@ export function InspectorPanel({
   useEffect(() => {
     if (focusRunId && runDetail?.id === focusRunId) setTab('execution');
   }, [focusRunId, runDetail?.id]);
+
+  useEffect(() => {
+    if (focusContextRunId && runDetail?.id === focusContextRunId) setTab('context');
+  }, [focusContextRunId, runDetail?.id]);
 
   const updateMemoryStatus = async (memory: MemoryItem, isActive: boolean) => {
     if (!onSetMemoryActive) return;
@@ -269,6 +276,16 @@ export function InspectorPanel({
 
   const detailContextEvent = runDetail?.events?.filter((event) => event.event_type === 'context_package_compiled').at(-1)
     ?? runDetail?.events?.filter((event) => event.event_type === 'context_compiled').at(-1);
+  const modelResponseEvents = runDetail?.events?.filter((event) => event.event_type === 'model_response_received') ?? [];
+  const providerPromptTokens = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.prompt_tokens === 'number' ? event.payload.prompt_tokens : 0), 0);
+  const providerCompletionTokens = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.completion_tokens === 'number' ? event.payload.completion_tokens : 0), 0);
+  const providerTotalTokens = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.total_tokens === 'number' ? event.payload.total_tokens : 0), 0);
+  const modelDurationMs = modelResponseEvents.reduce((sum, event) => sum + (typeof event.payload.duration_ms === 'number' ? event.payload.duration_ms : 0), 0);
+  const estimatedPromptTokens = runDetail?.events?.filter((event) => event.event_type === 'model_called').reduce((sum, event) => sum + (typeof event.payload.estimated_input_tokens === 'number' ? event.payload.estimated_input_tokens : 0), 0) ?? 0;
+  const runStartedAt = runDetail ? Date.parse(runDetail.created_at) : Number.NaN;
+  const runEndedAt = runDetail ? Date.parse(runDetail.status === 'running' ? new Date().toISOString() : runDetail.updated_at) : Number.NaN;
+  const runDurationMs = Number.isFinite(runStartedAt) && Number.isFinite(runEndedAt) ? Math.max(0, runEndedAt - runStartedAt) : null;
+  const formatDuration = (duration: number | null) => duration == null ? 'Not reported' : duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`;
   const detailContextManifest = detailContextEvent?.payload as CompiledContextManifest | undefined;
   const detailContextLoadedEvent = runDetail?.events?.filter((event) => event.event_type === 'context_loaded').at(-1);
   const detailContextLoaded = detailContextLoadedEvent?.payload;
@@ -680,6 +697,12 @@ export function InspectorPanel({
 
         {tab === 'context' ? (
           <>
+            <div className="inspector-run-metrics" aria-label="Run metrics">
+              <div><span>Elapsed run time</span><strong>{formatDuration(runDurationMs)}</strong><small>Includes queue and approval wait time</small></div>
+              <div><span>Model call time</span><strong>{formatDuration(modelResponseEvents.length ? modelDurationMs : null)}</strong><small>Sum of recorded provider calls</small></div>
+              <div><span>Provider tokens</span><strong>{providerTotalTokens ? `${providerTotalTokens.toLocaleString()} total` : 'Not reported'}</strong><small>{providerTotalTokens ? `${providerPromptTokens.toLocaleString()} input · ${providerCompletionTokens.toLocaleString()} output` : 'This provider did not report usage'}</small></div>
+              <div><span>Estimated input</span><strong>{estimatedPromptTokens ? `${estimatedPromptTokens.toLocaleString()} tokens` : 'Not reported'}</strong><small>Pre-call context estimate</small></div>
+            </div>
             <div className="inspector-kpi inspector-kpi--context">
               <span>Context budget</span>
               <strong>{contextManifestEntries.length ? `${contextObjectCount} included item${contextObjectCount === 1 ? '' : 's'}` : 'Not recorded'}</strong>

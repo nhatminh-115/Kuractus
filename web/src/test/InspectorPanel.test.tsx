@@ -343,7 +343,7 @@ describe('InspectorPanel Component', () => {
 
     expect(screen.getByText('1 included item')).toBeInTheDocument();
     expect(screen.getByText('72 / 500 tokens')).toBeInTheDocument();
-    expect(screen.getByText('32,000 tokens')).toBeInTheDocument();
+    expect(screen.getByText(`${(32_000).toLocaleString()} tokens`)).toBeInTheDocument();
     expect(screen.getByText('1 included · 1 excluded · 2 candidates')).toBeInTheDocument();
     expect(screen.getByText('lower priority')).toBeInTheDocument();
     expect(screen.getByText('manual note')).toBeInTheDocument();

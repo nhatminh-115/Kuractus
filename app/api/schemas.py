@@ -194,6 +194,19 @@ class SessionDetailResponse(BaseModel):
     messages_next_cursor: Optional[str] = None
 
 
+class SessionTitleUpdateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    project_name: Optional[str] = Field(default=None, max_length=128)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        title = value.strip()
+        if not title:
+            raise ValueError("Chat title cannot be empty.")
+        return title
+
+
 class SessionExecutionStateResponse(BaseModel):
     session_id: str
     run_id: Optional[str] = None

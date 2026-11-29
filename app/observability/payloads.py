@@ -299,6 +299,13 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
         if isinstance(decision, dict):
             safe["routing_decision"] = pick(decision, ("provider", "model", "reason"))
         return safe
+    if event_type == "model_response_received":
+        safe = pick(payload, ("provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"))
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"):
+            value = safe.get(key)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                safe.pop(key, None)
+        return safe
     if event_type == "response_generated":
         return pick(payload, ("response_length", "step"))
     if event_type == "tool_requested":

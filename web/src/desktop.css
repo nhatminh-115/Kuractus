@@ -59,6 +59,9 @@
 .desktop-api-connections > div:first-child small { margin-top: 4px; color: #8998af; font-size: 11px; line-height: 1.4; }
 .desktop-api-connections__add { color: #aebde0; }
 .desktop-api-connections__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.desktop-provider-model-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.desktop-provider-model-actions > :first-child { flex: 1 1 180px; }
+.desktop-provider-model-actions > button { flex: 0 0 auto; }
 .desktop-text-button { justify-self: start; border: 0; background: none; color: #f0a0a7; font-size: 11px; cursor: pointer; }
 .desktop-panel__footer { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding-top: 14px; border-top: 1px solid rgba(151, 173, 211, .13); }
 .desktop-panel__footer > span { display: flex; align-items: center; gap: 7px; color: #8796ad; font-size: 10px; }

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.core.logging import logger
 from app.core.settings import settings
 from app.models.openai_provider import OpenAICompatibleProvider
+from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.router import ModelRouter, model_router
 from app.models.routing_policy import ProviderMetadata
 
@@ -342,14 +343,17 @@ class ModelDiscoveryService:
         )
 
     def get_cloud_openai(self) -> ProviderEntry:
-        """Construct normalized OpenAI provider entry based on active settings without exposing credentials."""
+        """Construct the configured OpenAI-compatible provider entry without exposing credentials."""
+        provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "local"} else "openai"
+        provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "local": "Local"}[provider_id]
+        local = provider_id == "local"
         api_key = settings.OPENAI_API_KEY
-        is_configured = bool(api_key and api_key.strip())
+        is_configured = bool((api_key and api_key.strip()) or local)
 
         models: List[ModelEntry] = []
         if is_configured:
-            default_model = settings.OPENAI_MODEL_NAME or "gpt-4o"
-            known_openai = [default_model, "gpt-4o", "gpt-4o-mini", "o3-mini"]
+            default_model = settings.OPENAI_MODEL_NAME or ("local-default" if local else "gpt-4o")
+            known_openai = [default_model] if local else [default_model, "gpt-4o", "gpt-4o-mini", "o3-mini"]
             seen = set()
             for m in known_openai:
                 if m not in seen:
@@ -364,22 +368,25 @@ class ModelDiscoveryService:
                     )
 
         return ProviderEntry(
-            id="openai",
-            label="OpenAI",
-            kind="cloud",
+            id=provider_id,
+            label=provider_label,
+            kind="local" if local else "cloud",
             available=is_configured,
             base_url=settings.OPENAI_BASE_URL,
             models=models,
-            privacy_status="cloud",
+            privacy_status="local" if local else "cloud",
         )
 
     async def discover_cloud_openai(self, timeout: float = 8.0) -> ProviderEntry:
         """Verify the configured cloud endpoint and expose only models it reports."""
+        provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "local"} else "openai"
+        provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "local": "Local"}[provider_id]
+        local = provider_id == "local"
         api_key = (settings.OPENAI_API_KEY or "").strip()
         base_url = (settings.OPENAI_BASE_URL or "https://api.openai.com/v1").rstrip("/")
-        if not api_key:
+        if not api_key and not local:
             return ProviderEntry(
-                id="openai", label="OpenAI", kind="cloud", available=False,
+                id=provider_id, label=provider_label, kind="cloud", available=False,
                 base_url=base_url, models=[], privacy_status="cloud",
             )
 
@@ -391,7 +398,7 @@ class ModelDiscoveryService:
                     "GET",
                     f"{base_url}/models",
                     max_bytes=MAX_PROVIDER_JSON_RESPONSE_BYTES,
-                    headers={"Authorization": f"Bearer {api_key}"},
+                    headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
                 )
             raw_models = data.get("data", []) if status_code == 200 and isinstance(data, dict) else []
             if isinstance(raw_models, list):
@@ -413,14 +420,45 @@ class ModelDiscoveryService:
             logger.info("Configured cloud model discovery failed (%s).", type(exc).__name__)
 
         return ProviderEntry(
-            id="openai",
-            label="OpenAI" if base_url.startswith("https://api.openai.com/") else "Connected provider",
-            kind="cloud",
+            id=provider_id,
+            label=provider_label,
+            kind="local" if local else "cloud",
             available=bool(models),
             base_url=base_url,
             models=models,
-            privacy_status="cloud",
+            privacy_status="local" if local else "cloud",
         )
+
+    async def discover_anthropic(self, timeout: float = 8.0) -> ProviderEntry:
+        api_key = (settings.ANTHROPIC_API_KEY or "").strip()
+        base_url = (settings.ANTHROPIC_BASE_URL or "https://api.anthropic.com/v1").rstrip("/")
+        if not api_key:
+            return ProviderEntry(id="anthropic", label="Claude", kind="cloud", available=False, base_url=base_url, models=[], privacy_status="cloud")
+        models: List[ModelEntry] = []
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                status_code, data = await _request_bounded_json(
+                    client,
+                    "GET",
+                    f"{base_url}/models",
+                    max_bytes=MAX_PROVIDER_JSON_RESPONSE_BYTES,
+                    headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+                )
+            raw_models = data.get("data", []) if status_code == 200 and isinstance(data, dict) else []
+            if isinstance(raw_models, list):
+                seen: set[str] = set()
+                for raw_model in raw_models[:MAX_DISCOVERED_MODELS]:
+                    if not isinstance(raw_model, dict):
+                        continue
+                    model_id = raw_model.get("id")
+                    if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS or model_id in seen:
+                        continue
+                    seen.add(model_id)
+                    label = raw_model.get("display_name")
+                    models.append(ModelEntry(id=model_id, label=label if isinstance(label, str) and label else model_id, capabilities=["general", "code", "reasoning", "research"], tool_support="supported"))
+        except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
+            logger.info("Configured Claude model discovery failed (%s).", type(exc).__name__)
+        return ProviderEntry(id="anthropic", label="Claude", kind="cloud", available=bool(models), base_url=base_url, models=models, privacy_status="cloud")
 
     def get_mock_provider(self) -> Optional[ProviderEntry]:
         """Expose mock provider when in mock testing mode."""
@@ -465,11 +503,11 @@ class ModelDiscoveryService:
 
         ollama_task = self.discover_ollama(ollama_url or settings.OLLAMA_BASE_URL)
         lmstudio_task = self.discover_lmstudio(lmstudio_url or settings.LMSTUDIO_BASE_URL)
-        openai_task = self.discover_cloud_openai()
+        configured_task = self.discover_anthropic() if settings.MODEL_PROVIDER == "anthropic" else self.discover_cloud_openai()
 
-        ollama_entry, lmstudio_entry, openai_entry = await asyncio.gather(ollama_task, lmstudio_task, openai_task)
+        ollama_entry, lmstudio_entry, configured_entry = await asyncio.gather(ollama_task, lmstudio_task, configured_task)
 
-        providers = [ollama_entry, lmstudio_entry, openai_entry]
+        providers = [ollama_entry, lmstudio_entry, configured_entry]
         mock_entry = self.get_mock_provider()
         if mock_entry:
             providers.append(mock_entry)
@@ -541,6 +579,55 @@ class ModelDiscoveryService:
                     ),
                 )
                 logger.info(f"Registered local LM Studio provider with {len(p.models)} models")
+
+            elif p.id in {"openai", "gemini", "local"} and p.available and p.models:
+                is_local = p.id == "local"
+                prov = OpenAICompatibleProvider(
+                    provider_name=p.id,
+                    base_url=p.base_url,
+                    api_key=settings.OPENAI_API_KEY or ("local" if is_local else ""),
+                    model_name=p.models[0].id,
+                )
+                tool_support_map = {model.id: model.tool_support for model in p.models}
+                target_router.register_provider(
+                    prov,
+                    ProviderMetadata(
+                        name=p.id,
+                        capabilities=["general", "code", "local", "research"] if is_local else ["general", "code", "reasoning", "research", "long_context"],
+                        privacy_status="local" if is_local else "cloud",
+                        cost_class="low" if is_local else "medium",
+                        latency_class="low" if is_local else "medium",
+                        default_model=p.models[0].id,
+                        models=[model.id for model in p.models],
+                        allow_arbitrary_models=True,
+                        tool_support=tool_support_map,
+                        model_context_windows={model.id: model.context_window for model in p.models if model.context_window is not None},
+                    ),
+                )
+                logger.info("Registered configured %s provider with %d models", p.id, len(p.models))
+
+            elif p.id == "anthropic" and p.available and p.models:
+                prov = AnthropicModelProvider(
+                    api_key=settings.ANTHROPIC_API_KEY,
+                    base_url=p.base_url,
+                    model_name=p.models[0].id,
+                )
+                target_router.register_provider(
+                    prov,
+                    ProviderMetadata(
+                        name="anthropic",
+                        capabilities=["general", "code", "reasoning", "research", "long_context"],
+                        privacy_status="cloud",
+                        cost_class="medium",
+                        latency_class="medium",
+                        default_model=p.models[0].id,
+                        models=[model.id for model in p.models],
+                        allow_arbitrary_models=True,
+                        tool_support={model.id: model.tool_support for model in p.models},
+                        model_context_windows={model.id: model.context_window for model in p.models if model.context_window is not None},
+                    ),
+                )
+                logger.info("Registered Claude provider with %d models", len(p.models))
 
         return catalog
 
