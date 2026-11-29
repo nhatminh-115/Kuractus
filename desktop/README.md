@@ -1,38 +1,85 @@
 # Kuractus Desktop for Windows
 
-Kuractus Desktop packages the existing React workspace in a Tauri 2 application.
-It starts the existing FastAPI/LangGraph runtime as a bundled Windows sidecar
-and manages the Postgres/pgvector service through a fixed Compose definition.
-The app does not depend on a Git checkout.
+Kuractus Desktop packages the existing React/Vite workspace in a Tauri 2
+application. The Rust host supervises the native FastAPI/LangGraph sidecar and
+exposes narrow OS operations; it does not move backend or database work into
+the renderer.
 
-## Runtime requirements
+## Runtime and storage
 
-- Windows 11 x64 and WebView2 Runtime.
-- Docker Desktop with its Linux container engine running.
-- Network access on the first runtime start to pull the exact pgvector image
-  referenced by `runtime/compose.yaml`.
+- The Python sidecar and React UI run locally under the current Windows user.
+- The application database is SQLite at
+  `%LOCALAPPDATA%\AURA\kuractus.sqlite3`.
+- LangGraph checkpoints remain in their separate SQLite database at
+  `%LOCALAPPDATA%\AURA\checkpoints\aura_checkpoints.db`.
+- Workspace files remain in `%LOCALAPPDATA%\AURA\workspace`.
+- Preferences and connected-folder references remain under `%APPDATA%\AURA`.
+- SQLite uses Alembic migrations, WAL, foreign-key enforcement and a 5 second
+  busy timeout. A pre-migration SQLite backup is retained when the schema must
+  change.
+- SQLite stores embeddings as JSON arrays and performs exact cosine similarity
+  scans in Python. This needs no native vector extension and keeps the same
+  embedding dimensions, model filters and scope checks. Retrieval cost grows
+  linearly with the number of eligible memories; larger server deployments may
+  use PostgreSQL/pgvector instead.
+- Windows CI runs `desktop/benchmark_sqlite_semantic_memory.py` against isolated
+  1,000- and 5,000-memory datasets with 1,536-dimensional dense vectors. It
+  records all-project and single-project median search times without imposing a
+  machine-specific latency threshold; exact measurements appear in the Windows
+  Desktop workflow log.
 
-Kuractus never installs Docker Engine. If Docker is missing or stopped, the app
-shows the prerequisite and the exact diagnostic needed to continue.
+Docker Desktop is optional. Kuractus starts and operates without Docker or
+PostgreSQL. Docker is used only by isolated code-execution tools; when it is
+unavailable, those tools fail closed and are reported unavailable. Code is
+never run directly on the Windows host as a fallback.
 
-## Development build
+PostgreSQL and pgvector remain supported for browser/server deployments and
+integration tests. They are not part of the normal desktop lifecycle.
 
-From the repository root, build the API sidecar and install the frontend/Tauri
-dependencies, then run `npx tauri dev` from `desktop/`. The Windows CI workflow
-builds the same sidecar and the NSIS installer. See
-[`docs/windows-desktop.md`](../docs/windows-desktop.md) for reproducible build,
-runtime, backup/restore, security, and D1-D7 dogfood instructions.
+## Existing PostgreSQL installations
 
-## Data locations
+When an existing AURA data directory or legacy PostgreSQL volume is found
+without the new SQLite database, desktop startup pauses instead of creating an
+empty database. An initialization marker lets a failed first Alembic migration
+retry safely without mistaking its own empty directories for legacy user data.
+The runtime
+offers a one-time import using the existing `aura_desktop_postgres_data` volume.
+The import reads the source in a repeatable read-only transaction, copies all
+application tables to a staged SQLite database, checks per-table row counts and
+foreign keys, writes a migration report, and publishes the file only if the
+SQLite target does not already exist. Workspace files and checkpoints remain
+in place. The original Docker volume and existing Credential Manager entries
+are preserved. Docker is needed only for this explicit import.
 
-- App installation: `%LOCALAPPDATA%\Kuractus`.
-- PostgreSQL: Docker volume `aura_desktop_postgres_data`.
-- LangGraph checkpoints: `%LOCALAPPDATA%\AURA\checkpoints`.
-- Workspace files: `%LOCALAPPDATA%\AURA\workspace`.
-- Desktop preferences and folder references: `%LOCALAPPDATA%\AURA`.
+An existing version 1 PostgreSQL backup can be validated, but this desktop
+version does not restore it over the legacy database. Use the one-time live
+database import path; the original volume is never used as a restore target.
 
-The AURA-named paths and volume are retained as data compatibility identifiers.
-Do not rename or remove them as part of an application branding change.
-Stopping or uninstalling Kuractus Desktop preserves these stores. Runtime
-shutdown uses `docker compose stop`; there is no `down -v` command in the
-application.
+## Backup and versioning
+
+The `.aurabackup` archive uses backup format version 2. It includes online
+SQLite snapshots of the application and checkpoint databases, workspace files,
+desktop preferences and connected-folder references, with SHA-256 checksums.
+Restore validates checksums, database integrity, foreign keys, application
+compatibility and Alembic ancestry before staging. It creates a pre-restore
+backup and rolls back file swaps if an operation fails. Windows Credential
+Manager secrets and external folder contents are excluded.
+
+These version numbers are separate:
+
+- **Application version:** Kuractus Desktop `0.2.0`.
+- **Database schema version:** Alembic revision in `alembic_version`.
+- **Backup format version:** `backup_format_version` in the archive manifest.
+
+## Build
+
+Windows CI builds the frozen Python sidecar and unsigned per-user NSIS
+installer. A local Windows build requires Python 3.12, Node 24, Rust stable,
+WebView2 and Visual Studio C++ Build Tools; Docker is not required to build or
+run the desktop application. See [`docs/windows-desktop.md`](../docs/windows-desktop.md)
+for the exact packaging commands and runtime behavior.
+
+The app installation is under `%LOCALAPPDATA%\Kuractus`. The AURA-named
+AppData paths, Tauri bundle identifier, Credential Manager names and legacy
+Docker volume remain compatibility identifiers. Stopping or uninstalling the
+app does not remove those data stores.

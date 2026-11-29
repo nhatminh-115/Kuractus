@@ -68,7 +68,13 @@ jobs:
         env:
           DESKTOP_MODE: "true"
           LANGGRAPH_STRICT_MSGPACK: "true"
-        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop/test_backup_archive.py tests/desktop/test_tauri_config.py
+        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop/test_backup_archive.py tests/desktop/test_sqlite_desktop_storage.py tests/desktop/test_tauri_config.py
+
+      - name: Benchmark isolated SQLite semantic retrieval
+        env:
+          DESKTOP_MODE: "true"
+          LANGGRAPH_STRICT_MSGPACK: "true"
+        run: python desktop/benchmark_sqlite_semantic_memory.py --counts 1000 5000 --dimension 1536 --repeats 3
 
       - name: Generate Kuractus Windows app icon
         run: python desktop/scripts/make_icon.py

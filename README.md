@@ -342,7 +342,7 @@ Kuractus enforces `LANGGRAPH_STRICT_MSGPACK=true` in `app/core/settings.py`. Thi
 ### Phase 2 Platform Capabilities
 1. **Production Long-Term Memory & Vector Persistence:**
    - Multi-tier memory synthesis: Working, Episodic, Semantic, Profile, Project.
-   - Dual-engine vector store: `pgvector` (PostgreSQL cosine distance `<=>` with HNSW index) and deterministic in-memory cosine fallback for SQLite testing.
+   - Dialect-aware vector store: PostgreSQL uses `pgvector` (cosine distance `<=>` with an HNSW index); Windows Desktop stores embeddings as SQLite JSON arrays and ranks exact cosine similarity in Python.
    - Provider-neutral embeddings (`MockEmbeddingProvider`, `OpenAIEmbeddingProvider`, `EmbeddingRouter`).
    - Conservative candidate extraction pipeline with strict fact superseding and audit lineage (`is_active`, `supersedes_id`, `superseded_by_id`).
 

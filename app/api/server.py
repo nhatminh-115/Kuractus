@@ -16,7 +16,7 @@ from app.api.middleware import ApiNoStoreMiddleware, ApiTokenAuthenticationMiddl
 from app.core.errors import AuraError, PermissionDeniedError, WorkspaceEscapeError
 from app.core.logging import logger
 from app.core.settings import settings
-from app.db.session import get_db, init_db
+from app.db.session import close_db, get_db, init_db
 
 
 from app.orchestrator.graph import close_checkpointer, init_checkpointer, is_checkpointer_available
@@ -102,6 +102,7 @@ async def lifespan(app: FastAPI):
             )
 
         await close_checkpointer()
+        await close_db()
 
 
 def create_app() -> FastAPI:

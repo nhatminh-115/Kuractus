@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { confirm } from '@tauri-apps/plugin-dialog';
 import { api } from '../services/api';
 import type { ModelCatalog } from '../types';
 
@@ -37,6 +38,7 @@ const runtimeSnapshot = {
   message: 'Runtime ready',
   apiUrl: 'http://127.0.0.1:17890',
   dockerAvailable: true,
+  legacyDataDetected: false,
   provider: 'unconfigured',
   baseUrl: 'https://api.openai.com/v1',
   model: '',
@@ -71,6 +73,22 @@ describe('DesktopRuntimeControl settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restart runtime' }));
 
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_restart'));
+  });
+
+  it('offers an explicit one-time import when legacy PostgreSQL data is detected', async () => {
+    vi.mocked(confirm).mockResolvedValue(true);
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return { ...runtimeSnapshot, phase: 'degraded', legacyDataDetected: true };
+      if (command === 'desktop_import_legacy_postgres') return { ...runtimeSnapshot, phase: 'ready', legacyDataDetected: false };
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+    await screen.findByText(/Existing PostgreSQL data is waiting to be imported/);
+    fireEvent.click(screen.getByRole('button', { name: 'Import existing data' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_import_legacy_postgres'));
+    await waitFor(() => expect(screen.getByText(/Runtime ready/)).toBeInTheDocument());
   });
 
   it('saves unrelated settings without unregistering and registering the unchanged global shortcut', async () => {

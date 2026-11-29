@@ -1,4 +1,5 @@
 import json
+import hashlib
 import zipfile
 
 import pytest
@@ -78,3 +79,50 @@ def test_backup_archive_rejects_compressed_members(tmp_path):
     with zipfile.ZipFile(archive_path) as archive:
         with pytest.raises(RuntimeError, match="compression"):
             _checked_members(archive)
+
+
+def test_sqlite_backup_archive_validates_each_payload_checksum(tmp_path):
+    app_database = b"sqlite application database snapshot"
+    checkpoints = b"sqlite checkpoint snapshot"
+    entries = {
+        "database/kuractus.sqlite3": app_database,
+        "database/aura_checkpoints.db": checkpoints,
+        "workspace/notes/plan.md": b"workspace file",
+    }
+    manifest = {
+        "format": "kuractus-desktop-backup",
+        "backup_format_version": 2,
+        "application_version": "0.2.0",
+        "database_schema_version": "029_context_engineering",
+        "checksums_sha256": {
+            name: hashlib.sha256(value).hexdigest() for name, value in entries.items()
+        },
+    }
+    archive = _archive(tmp_path, [
+        ("manifest.json", json.dumps(manifest)),
+        *entries.items(),
+    ])
+    with archive:
+        members = _checked_members(archive)
+    assert {item.filename for item in members} >= set(entries) | {"manifest.json"}
+
+
+def test_sqlite_backup_archive_rejects_checksum_mismatch(tmp_path):
+    payload = b"unchanged data"
+    manifest = {
+        "format": "kuractus-desktop-backup",
+        "backup_format_version": 2,
+        "application_version": "0.2.0",
+        "database_schema_version": "029_context_engineering",
+        "checksums_sha256": {
+            "database/kuractus.sqlite3": "0" * 64,
+            "database/aura_checkpoints.db": hashlib.sha256(b"checkpoint").hexdigest(),
+        },
+    }
+    archive = _archive(tmp_path, [
+        ("manifest.json", json.dumps(manifest)),
+        ("database/kuractus.sqlite3", payload),
+        ("database/aura_checkpoints.db", b"checkpoint"),
+    ])
+    with archive, pytest.raises(RuntimeError, match="checksum verification"):
+        _checked_members(archive)

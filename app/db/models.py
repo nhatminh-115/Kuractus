@@ -195,7 +195,9 @@ class MemoryModel(Base):
     content: Mapped[str] = mapped_column(Text)
 
     # Real pgvector embedding column & model tracking
-    embedding: Mapped[Optional[list[float]]] = mapped_column(Vector(1536), nullable=True)
+    embedding: Mapped[Optional[list[float]]] = mapped_column(
+        Vector(1536).with_variant(JSON(), "sqlite"), nullable=True
+    )
     embedding_model: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     embedding_dim: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 

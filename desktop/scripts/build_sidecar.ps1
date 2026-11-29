@@ -32,6 +32,8 @@ $Arguments = @(
     '--collect-all', 'pydantic',
     '--hidden-import', 'app.api.routes.desktop',
     '--hidden-import', 'desktop.data_backup',
+    '--hidden-import', 'desktop.legacy_migration',
+    '--hidden-import', 'desktop.sqlite_migrations',
     '--add-data', $AlembicConfig,
     '--add-data', $Migrations,
     'desktop\sidecar_entry.py'

@@ -36,45 +36,49 @@ Use **Tauri 2 + the existing React/Vite frontend**. Use narrowly scoped Rust
 commands for runtime lifecycle, OS settings, and file access; do not register a
 frontend shell/process plugin or expose arbitrary command execution.
 
-Package the existing API as a Windows sidecar and manage only PostgreSQL with
-Docker Compose. This keeps the database on PostgreSQL/pgvector and lets the
-current DockerSandboxRuntime apply its existing container restrictions without
-mounting the Docker socket into an API container. The Postgres image is pinned
-by version and manifest digest. The desktop process starts the sidecar with
-loopback binding, a generated API token, AppData checkpoint/workspace paths,
-and the configured provider settings. Docker Desktop is a stated runtime
-prerequisite; Kuractus does not install or bundle Docker Engine.
+Package the existing API as a Windows sidecar with a local SQLite application
+database and a separate SQLite LangGraph checkpoint database. Keep
+PostgreSQL/pgvector available for server deployments and integration tests, but
+do not make it part of the normal desktop lifecycle. Docker is optional and is
+used by desktop only for isolated code execution and an explicit one-time
+read-only import from the retained legacy `aura_desktop_postgres_data` volume.
+The legacy volume is never a restore target and is never deleted by Kuractus.
 
-The sidecar lifecycle is owned by one Rust runtime manager. It starts the
-Postgres Compose service, waits for database health, applies Alembic migrations,
-starts the sidecar, waits for `/ready`, and records actionable failures. Normal
-stop uses `docker compose stop`; no runtime command removes volumes. The API
-token and database password are generated once and stored with the Windows
-credential manager. The app passes them only to the local child processes.
+One Rust runtime manager owns the sidecar lifecycle. It prepares the existing
+AppData paths, applies Alembic to SQLite, retains a pre-migration snapshot when
+the schema changes, starts the loopback API and waits for `/ready`. SQLite uses
+WAL, foreign-key enforcement and a bounded busy timeout. The SQLite semantic
+store keeps embeddings as JSON arrays and uses exact cosine ranking in Python;
+the existing pgvector implementation remains available outside Desktop. Legacy
+import is isolated from normal startup: it checks the source table counts and
+foreign-key integrity, produces a report and refuses to replace an existing
+SQLite file.
 
 ## Consequences
 
 ### Positive
 
 - Existing React product surfaces remain the same in browser and desktop.
-- Existing PostgreSQL, pgvector retrieval, migrations, checkpointing, and
-  Docker sandbox code remain authoritative.
+- Existing React product surfaces, Context Engineering and checkpointing remain
+  authoritative across desktop and browser builds.
+- Desktop runs without Docker or PostgreSQL; server deployments retain the
+  PostgreSQL/pgvector option.
 - The API is never published beyond loopback, and its Docker SDK access is not
   granted through a container socket mount.
 - The native process layer exposes named operations instead of shell strings.
-- PostgreSQL data and desktop workspace/checkpoint data have independent,
-  documented backup and uninstall behavior.
+- Desktop SQLite databases, workspace files and selected local settings use a
+  versioned, checksummed backup; Windows credentials remain in Credential
+  Manager and are excluded.
 
 ### Trade-offs and limits
 
-- Docker Desktop remains required for PostgreSQL and Docker sandbox execution.
+- Docker Desktop is required only for isolated sandbox execution and the explicit
+  legacy database import.
 - The packaged Python sidecar and Tauri shell increase installer size.
-- The API sidecar runs with the user's Windows account and can access the
-  configured Docker daemon; Kuractus continues to require all user code to pass
-  through the existing restricted sandbox runtime.
-- Windows Credential Manager protects secrets at rest. Docker stores the
-  PostgreSQL credential in its container configuration while the database is
-  running, as required by the current Postgres image contract.
+- The API sidecar runs with the user's Windows account and may access the
+  configured Docker daemon for the existing restricted sandbox runtime.
+- Windows Credential Manager protects secrets at rest. Existing credential
+  target names remain stable for compatibility.
 - Automatic updates and code signing are deferred until a signing/release
   process is established.
 
@@ -85,5 +89,6 @@ credential manager. The app passes them only to the local child processes.
 - **API inside Compose with a mounted Docker socket:** would give the API
   container daemon-level control and weaken the boundary between the runtime
   and sandbox execution.
-- **SQLite-only sidecar:** rejected because changing away from pgvector would
-  silently reduce the tested retrieval/data path.
+- **PostgreSQL required for desktop:** rejected because it forces Docker on
+  ordinary desktop use. PostgreSQL remains available for deployments that need
+  its client/server concurrency and indexed vector search.

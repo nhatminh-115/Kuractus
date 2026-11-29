@@ -77,11 +77,17 @@ async def init_checkpointer(db_path: Optional[Path] = None) -> BaseCheckpointSav
     """Initialize persistent SQLite checkpointer for durable execution state."""
     global _global_checkpointer, _checkpointer_connection, _checkpointer_path, _compiled_graph
     target_path = str(db_path or settings.CHECKPOINT_DB_PATH)
+
+    if target_path != ":memory:":
+        Path(target_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
     
     if _checkpointer_connection is not None:
         await _checkpointer_connection.close()
 
-    _checkpointer_connection = await aiosqlite.connect(target_path)
+    _checkpointer_connection = await aiosqlite.connect(target_path, timeout=5)
+    await _checkpointer_connection.execute("PRAGMA busy_timeout=5000")
+    if target_path != ":memory:":
+        await _checkpointer_connection.execute("PRAGMA journal_mode=WAL")
     _global_checkpointer = AsyncSqliteSaver(_checkpointer_connection)
     await _global_checkpointer.setup()
     _checkpointer_path = target_path

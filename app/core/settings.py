@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "Kuractus — Personal Intelligence"
-    APP_VERSION: str = "0.1.0"
+    APP_VERSION: str = "0.2.0"
     DEBUG: bool = False
     DESKTOP_MODE: bool = False
     LOG_LEVEL: str = "INFO"

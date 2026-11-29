@@ -40,18 +40,51 @@ separate capability scopes, and specialists cannot recursively delegate.
 
 | State | Implementation |
 | --- | --- |
-| Sessions, messages, runs, approvals, routing profiles, traces, and workspace graph | SQLAlchemy database selected by `DATABASE_URL`; SQLite is the local default and Docker Compose uses PostgreSQL with pgvector. |
-| LangGraph execution checkpoints | `AsyncSqliteSaver` at `CHECKPOINT_DB_PATH`, separate from the SQLAlchemy database. Docker Compose stores it in the persistent `checkpoint_data` volume. |
+| Sessions, messages, runs, approvals, routing profiles, traces, and workspace graph | SQLAlchemy database selected by `DATABASE_URL`; Windows Desktop uses `%LOCALAPPDATA%\AURA\kuractus.sqlite3`, while server deployments may use PostgreSQL. |
+| LangGraph execution checkpoints | `AsyncSqliteSaver` at `CHECKPOINT_DB_PATH`, separate from the SQLAlchemy database. Windows Desktop retains `%LOCALAPPDATA%\AURA\checkpoints\aura_checkpoints.db`; server deployments configure their own persistent path. |
 | Board layout | Project workspace layout with revision checks; layout is user state rather than graph knowledge. |
 | User-created projects | Workspace project directory in the SQLAlchemy database; built-in sample projects remain clearly client-side demo data. |
 | Connected folder handles and search index | Browser IndexedDB; the user explicitly indexes a connected folder, storing file names and metadata only. File contents remain at the original path and are read only when the user opens a file. From the File tab, the user may explicitly copy an opened file into the browser-local Library for later Send text context; the original stays in place. |
 | Provider inventory | In-memory capability registry populated by native tool registration and MCP discovery. |
 
+Windows Desktop configures SQLite foreign keys, WAL journaling and a 5 second
+busy timeout. Its app schema is managed by Alembic; API startup checks the
+migration table and never creates a production schema with `metadata.create_all`.
+Before a schema upgrade, the sidecar writes an online pre-migration database
+snapshot. Semantic memory uses SQLite JSON embeddings and exact Python cosine
+ranking with the same model, dimension, provenance and scope filters as the
+PostgreSQL/pgvector implementation. The linear scan is intended for personal
+workspace sizes; PostgreSQL/pgvector remains available for larger server stores.
+Windows CI measures the production SQLite store with isolated 1,000- and
+5,000-memory datasets using 1,536-dimensional dense vectors. It records
+all-project and one-project median lookup latency in the workflow log; those
+measurements describe that CI machine rather than a universal performance
+guarantee.
+
 Strict LangGraph MessagePack deserialization is enabled by
-`LANGGRAPH_STRICT_MSGPACK`. A database backup does not replace a checkpoint
-backup; deployments that need durable recovery must preserve both configured
-stores. Compose deployments must retain both `postgres_data` and
-`checkpoint_data` across container recreation.
+`LANGGRAPH_STRICT_MSGPACK`. The app database and checkpoint database are
+separate persistent stores, so a recoverable desktop backup captures both via
+SQLite's online backup API. Desktop backup format version 2 records the
+application version, Alembic schema revision and backup format version
+separately. It also includes workspace files and selected local configuration,
+checks SHA-256 hashes and database integrity before restore, and creates a
+pre-restore backup.
+
+The desktop packaging architecture is distinct from its data architecture:
+Tauri supervises one native Python sidecar; the desktop deployment stores
+application and checkpoint data in local SQLite; Docker is only an optional
+isolated sandbox. PostgreSQL remains a supported server deployment choice.
+Neither the runtime process lifecycle nor the normal desktop database is
+containerized.
+
+An older desktop with PostgreSQL data is detected before an empty SQLite file
+is created. The explicit importer reads the old database under a repeatable
+read-only transaction, copies modeled tables into a staged SQLite database,
+verifies each row count and SQLite foreign keys, and publishes the target only
+if it does not exist. It writes a migration report and leaves the original
+`aura_desktop_postgres_data` volume, existing workspace/checkpoint files,
+Credential Manager entries and config paths in place. The importer is isolated
+from regular startup; normal Kuractus use does not need Docker or PostgreSQL.
 
 Outbox workers renew processing leases while handlers run and reclaim leases
 left by crashed workers. Proactive event runs use deterministic run IDs; a

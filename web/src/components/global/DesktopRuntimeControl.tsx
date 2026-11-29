@@ -22,6 +22,7 @@ interface RuntimeSnapshot {
   message: string;
   apiUrl: string;
   dockerAvailable: boolean;
+  legacyDataDetected: boolean;
   provider: ProviderType;
   baseUrl: string;
   model: string;
@@ -246,6 +247,26 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the actionable startup error. */ }
+    } finally { setBusy(false); }
+  };
+
+  const importLegacyPostgres = async () => {
+    const accepted = await confirm(
+      'Kuractus will read the existing PostgreSQL database and create a new SQLite database only if no SQLite database exists. The original PostgreSQL volume, workspace, checkpoints, credentials and settings are preserved. Docker is needed for this one-time import.',
+      { title: 'Import existing Kuractus data', kind: 'warning' },
+    );
+    if (!accepted) return;
+    setBusy(true);
+    setError(null);
+    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
+    try {
+      const next = await invoke<RuntimeSnapshot>('desktop_import_legacy_postgres');
+      setSnapshot(next);
+      setApiToken(await invoke<string>('desktop_api_token'));
+    } catch (cause) {
+      window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
+      setError(cause instanceof Error ? cause.message : String(cause));
+      try { await refresh(); } catch { /* Keep the migration error visible. */ }
     } finally { setBusy(false); }
   };
 
@@ -498,15 +519,16 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
             </div>
             <div className="desktop-runtime-actions">
-              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping'} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
+              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
               <button className="secondary-button" type="button" disabled={busy || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
             </div>
             <div className="desktop-backup-actions">
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void createBackup()}><Archive size={14} /> Create local backup</button>
-              <button className="secondary-button" type="button" disabled={busy || !snapshot?.dockerAvailable} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
-              <small>Includes PostgreSQL, workspace files and checkpoints. Windows Credential Manager secrets are excluded.</small>
+              <button className="secondary-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
+              <small>Includes the SQLite database, checkpoints, workspace files and settings. Windows Credential Manager secrets are excluded.</small>
             </div>
-            {phase === 'error' && !snapshot?.dockerAvailable ? <p className="desktop-prerequisite">Kuractus Desktop needs Docker Desktop with the Linux engine running. Open Docker Desktop, wait for “Engine running”, then choose Start runtime. Kuractus will not install Docker.</p> : null}
+            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>Existing PostgreSQL data is waiting to be imported. Import reads the legacy database into a new SQLite file and leaves the old Docker volume in place.</p><button className="secondary-button" type="button" disabled={busy || !snapshot.dockerAvailable} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button>{!snapshot.dockerAvailable ? <small>Start Docker Desktop for this one-time import. Normal Kuractus use does not require Docker.</small> : null}</div> : null}
+            {phase === 'ready' && !snapshot?.dockerAvailable ? <p className="desktop-prerequisite">Docker is optional. Kuractus works normally without it; only isolated code execution is unavailable.</p> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
             </> : null}
             <form className="desktop-settings-form" onSubmit={(event) => { if (settingsSection === 'provider') event.preventDefault(); else void saveSettings(event); }}>

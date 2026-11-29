@@ -1,4 +1,4 @@
-"""SQLite test/dev fallback implementation of SemanticMemoryStore with in-memory cosine similarity."""
+"""SQLite semantic-memory implementation with exact cosine similarity ranking."""
 
 import math
 from typing import List, Optional, Tuple
@@ -22,9 +22,9 @@ def _cosine_similarity(v1: List[float], v2: List[float]) -> float:
 
 class SqliteSemanticStore(SemanticMemoryStore):
     """
-    Lightweight development and test store for SQLite environments.
-    Stores vectors via SQLAlchemy Vector column type and computes exact cosine
-    similarity in Python without requiring a PostgreSQL pgvector daemon.
+    Stores embeddings as JSON float arrays and computes exact cosine similarity
+    in Python. This is the packaged desktop store and also supports tests and
+    development without requiring a PostgreSQL pgvector daemon.
     """
 
     def __init__(self, db: AsyncSession) -> None:
