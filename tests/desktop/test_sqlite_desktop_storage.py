@@ -292,7 +292,7 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
 
 
 
-@pytest.mark.parametrize("missing_component", ["application_database", "checkpoint_database"])
+@pytest.mark.parametrize("missing_component", ["application_database", "checkpoint_database", "corrupt_application_database"])
 def test_restore_backup_recovers_when_current_sqlite_component_is_missing(tmp_path, monkeypatch, missing_component):
     local_data = tmp_path / "AURA"
     database = local_data / "kuractus.sqlite3"
@@ -306,9 +306,13 @@ def test_restore_backup_recovers_when_current_sqlite_component_is_missing(tmp_pa
     _upgrade(database)
     _seed_chat(database)
 
-    with sqlite3.connect(checkpoints) as connection:
-        connection.execute("CREATE TABLE checkpoint_sample (id TEXT PRIMARY KEY, value TEXT)")
-        connection.execute("INSERT INTO checkpoint_sample VALUES ('one', 'backup state')")
+    checkpoint_connection = sqlite3.connect(checkpoints)
+    try:
+        checkpoint_connection.execute("CREATE TABLE checkpoint_sample (id TEXT PRIMARY KEY, value TEXT)")
+        checkpoint_connection.execute("INSERT INTO checkpoint_sample VALUES ('one', 'backup state')")
+        checkpoint_connection.commit()
+    finally:
+        checkpoint_connection.close()
 
     (workspace / "note.md").write_text("backup workspace", encoding="utf-8")
     (configuration / "desktop-preferences.json").write_text('{"provider":"backup"}', encoding="utf-8")
@@ -323,8 +327,10 @@ def test_restore_backup_recovers_when_current_sqlite_component_is_missing(tmp_pa
     (workspace / "note.md").write_text("pre-restore workspace", encoding="utf-8")
     if missing_component == "application_database":
         database.unlink()
-    else:
+    elif missing_component == "checkpoint_database":
         checkpoints.unlink()
+    else:
+        database.write_bytes(b"not a SQLite database")
 
     restored = restore_backup(backup_path)
 
