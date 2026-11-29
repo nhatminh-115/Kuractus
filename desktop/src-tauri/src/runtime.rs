@@ -1104,22 +1104,6 @@ fn post_shutdown(token: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn desktop_lock_screen() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let succeeded = unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() };
-        if succeeded == 0 {
-            return Err("Windows could not lock the current session.".into());
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Lock screen is only available in the Windows desktop app.".into())
-    }
-}
-
-#[tauri::command]
 pub async fn desktop_status(
     runtime: State<'_, DesktopRuntime>,
     app: AppHandle,

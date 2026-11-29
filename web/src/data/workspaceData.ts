@@ -366,6 +366,7 @@ export interface ChatThreadRecord {
   projectId: string;
   title: string;
   summary: string;
+  summaryEdited?: boolean;
   updated: string;
   updatedAt?: string;
   pinned?: boolean;

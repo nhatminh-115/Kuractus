@@ -7,10 +7,11 @@ import type { FilePreviewRecord } from './components/global/FilePreviewView';
 import { PreferencesView } from './components/global/PreferencesView';
 import { Sidebar, type SidebarDestination } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
+import { AppLockOverlay } from './components/layout/AppLockOverlay';
 import type { AuraTab } from './components/layout/WorkspaceChrome';
 import { ToastStack } from './components/ui/ToastStack';
 import { DesktopRuntimeControl } from './components/global/DesktopRuntimeControl';
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import { RoutingConfirmationNotice } from './components/routing/RoutingConfirmationNotice';
 import { initialNodes } from './data/mockData';
 import { makeProjectBoard } from './data/projectBoards';
@@ -39,6 +40,7 @@ import { extractHtmlText, MAX_HTML_INPUT_BYTES } from './lib/htmlText';
 import { extractLocalTextFile, MAX_LOCAL_TEXT_FILE_BYTES } from './lib/localTextFile';
 import { extractRtfText, MAX_LOCAL_RTF_BYTES } from './lib/rtfText';
 import { executionErrorText } from './lib/executionError';
+import { hasAppPin } from './lib/appLock';
 import { workspaceRecordsForRuntime } from './lib/workspaceBootstrap';
 import {
   compiledContextTokenCount,
@@ -368,6 +370,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [runtimePhase, setRuntimePhase] = useState<'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error' | null>(null);
   const [apiAccessOpen, setApiAccessOpen] = useState(false);
+  const [appLockOpen, setAppLockOpen] = useState(() => hasAppPin());
   const [auraOpen, setAuraOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(params.get('inspector') === '1');
   const [inspectorFocusRunId, setInspectorFocusRunId] = useState<string | null>(null);
@@ -1091,14 +1094,7 @@ export default function App() {
     setFocusNodeId(activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-') ? message.nodeId : projectRootNodeId());
   }, [activeProjectId, projectRootNodeId]);
 
-  const lockWindowsSession = useCallback(async () => {
-    if (!isDesktopApp) return;
-    try {
-      await invoke('desktop_lock_screen');
-    } catch (error) {
-      pushToast('Could not lock Windows', executionErrorText(error));
-    }
-  }, [pushToast]);
+  const lockApp = useCallback(() => setAppLockOpen(true), []);
 
   const handleBoardNodeFocus = useCallback((messageId: string | null, node: AuraFlowNode) => {
     setSelectedNode(node);
@@ -1460,6 +1456,10 @@ export default function App() {
     setChatThreads((current) => current.map((item) => item.id === threadId ? { ...item, title } : item));
   }, [chatThreads, projectCatalog]);
 
+  const updateConversationNote = useCallback((threadId: string, note: string) => {
+    setChatThreads((current) => current.map((thread) => thread.id === threadId ? { ...thread, summary: note, summaryEdited: true } : thread));
+  }, []);
+
   const deleteConversationThread = useCallback(async (threadId: string) => {
     const thread = chatThreads.find((item) => item.id === threadId);
     if (!thread) return;
@@ -1580,9 +1580,14 @@ export default function App() {
             : {}),
         };
         sourceThread = restoredThread;
-        setChatThreads((current) => current.some((thread) => thread.sessionId === session.id)
-          ? current.map((thread) => thread.sessionId === session.id ? { ...thread, ...restoredThread } : thread)
-          : [...current, restoredThread]);
+        setChatThreads((current) => {
+          const existing = current.find((thread) => thread.sessionId === session.id);
+          return existing
+            ? current.map((thread) => thread.sessionId === session.id
+              ? { ...thread, ...restoredThread, ...(thread.summaryEdited ? { summary: thread.summary, summaryEdited: true } : {}) }
+              : thread)
+            : [...current, restoredThread];
+        });
       } else if (sourceThread.messages.length === 0 || sourceThread.initialContextObjectIds === undefined) {
         // The session rail stores summaries only. Opening a recovered session
         // from Memory must hydrate it directly; no thread-rail click occurs to
@@ -1743,7 +1748,7 @@ export default function App() {
         updated: 'just now',
         updatedAt: new Date().toISOString(),
         title: wasEmpty && firstUser ? firstUser.content.slice(0, 42) + (firstUser.content.length > 42 ? '…' : '') : thread.title,
-        summary: wasEmpty && firstUser ? 'New conversation in this project' : thread.summary,
+        summary: wasEmpty && firstUser && !thread.summaryEdited ? 'New conversation in this project' : thread.summary,
       };
     }));
   }, []);
@@ -3330,7 +3335,7 @@ export default function App() {
         inspectorOpen={inspectorOpen}
         onToggleInspector={() => setInspectorOpen((value) => !value)}
         onOpenSearch={() => setAuraOpen(true)}
-        onLockScreen={lockWindowsSession}
+        onLockApp={lockApp}
       />
       <ApiAccessDialog
         open={apiAccessOpen}
@@ -3390,8 +3395,8 @@ export default function App() {
             mode={mode}
             onSelectProject={(projectId) => projectId ? openConversationForProject(projectId) : openAllConversations()}
             onChangeMode={handleModeChange}
-            onNewConversation={startNewConversationFromHub}
             onOpenConversation={selectAllProjectConversation}
+            onUpdateConversationNote={updateConversationNote}
             showInspectorToggle={activeTabId === 'conversations'}
             inspectorOpen={inspectorOpen}
             onToggleInspector={() => setInspectorOpen((value) => !value)}
@@ -3707,6 +3712,11 @@ export default function App() {
         onDroppedFiles={(files) => importFiles(files).then(() => undefined)}
         onDropError={(message) => pushToast('Could not import dropped files', message)}
       />
+      {appLockOpen ? <AppLockOverlay
+        initialStep={hasAppPin() ? 'locked' : 'setup'}
+        onUnlock={() => setAppLockOpen(false)}
+        onClose={() => setAppLockOpen(false)}
+      /> : null}
     </div>
   );
 }

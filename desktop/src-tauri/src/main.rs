@@ -51,7 +51,6 @@ fn main() {
         .manage(exit_policy)
         .invoke_handler(tauri::generate_handler![
             runtime::desktop_status,
-            runtime::desktop_lock_screen,
             runtime::desktop_api_token,
             runtime::desktop_start,
             runtime::desktop_restart,

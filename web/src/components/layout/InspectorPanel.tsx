@@ -423,7 +423,7 @@ export function InspectorPanel({
                       );
                     })
                   ) : (
-                    <div style={{ color: '#687f8d', fontSize: 11 }}>No events recorded for this run.</div>
+                    <div style={{ color: '#85827c', fontSize: 11 }}>No events recorded for this run.</div>
                   )}
                 </div>
               </>
@@ -482,7 +482,7 @@ export function InspectorPanel({
                           {q.results_count !== undefined ? `${q.results_count} results` : ''}
                         </span>
                       </div>
-                      <small style={{ color: '#66808e', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         type: {q.search_type || 'default'} · iter: {q.iteration ?? 1}
                       </small>
                     </div>
@@ -496,10 +496,10 @@ export function InspectorPanel({
                   {researchData.sources?.map((s, idx) => (
                     <div key={s.source_id || idx} className="inspector-event-item">
                       <div className="inspector-event-header">
-                        <strong style={{ fontSize: 11, color: '#c9d8e0' }}>{s.title}</strong>
+                        <strong style={{ fontSize: 11, color: '#d0ccc3' }}>{s.title}</strong>
                         <span className="inspector-event-time">{s.year || ''}</span>
                       </div>
-                      <small style={{ color: '#68818f', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         {s.canonical_id} {s.authors ? `· ${s.authors.join(', ')}` : ''}
                       </small>
                     </div>
@@ -515,7 +515,7 @@ export function InspectorPanel({
                     return (
                       <div key={ev.evidence_id || idx} className="inspector-event-item">
                         <div className="inspector-event-header">
-                          <span style={{ fontSize: 11, color: '#a2c4d4' }}>
+                          <span style={{ fontSize: 11, color: '#b1aea7' }}>
                             {ev.source_title || 'Evidence snippet'}
                           </span>
                           {ev.confidence !== undefined ? (
@@ -524,7 +524,7 @@ export function InspectorPanel({
                             </span>
                           ) : null}
                         </div>
-                        <p style={{ margin: '4px 0', fontSize: 11, color: '#cfdde4' }}>
+                        <p style={{ margin: '4px 0', fontSize: 11, color: '#d0ccc3' }}>
                           {isExp
                             ? ev.extracted_text
                             : ev.extracted_text.length > 90
@@ -552,14 +552,14 @@ export function InspectorPanel({
                   {researchData.claims?.map((cl, idx) => (
                     <div key={cl.claim_id || idx} className="inspector-event-item">
                       <div className="inspector-event-header">
-                        <span style={{ fontSize: 11, fontWeight: 600, color: '#e0ecf2' }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: '#f2f0eb' }}>
                           {cl.claim_type}
                         </span>
                         <span className="inspector-event-time">
                           {cl.evidence_ids?.length ?? 0} citations
                         </span>
                       </div>
-                      <p style={{ margin: '3px 0 0', fontSize: 11, color: '#a1b5c2' }}>
+                      <p style={{ margin: '3px 0 0', fontSize: 11, color: '#b1aea7' }}>
                         {cl.claim_text}
                       </p>
                     </div>
@@ -567,7 +567,7 @@ export function InspectorPanel({
                 </div>
               </>
             ) : (
-              <div style={{ color: '#6a8290', fontSize: 11.5, padding: 12 }}>
+              <div style={{ color: '#85827c', fontSize: 11.5, padding: 12 }}>
                 No active Research Specialist execution data for this session.
               </div>
             )}
@@ -594,12 +594,12 @@ export function InspectorPanel({
                 visibleMemories.map((m) => (
                   <div key={m.id} className="inspector-event-item" data-testid="memory-item">
                     <div className="inspector-event-header">
-                      <strong style={{ fontSize: 11.5, color: '#b9d4e2' }}>{m.key}</strong>
+                      <strong style={{ fontSize: 11.5, color: '#d0ccc3' }}>{m.key}</strong>
                       <span className={`risk-badge ${m.is_active ? 'risk-low' : ''}`} style={{ fontSize: 9 }}>
                         {m.memory_type}{m.is_active ? '' : ' · archived'}
                       </span>
                     </div>
-                    <p style={{ margin: '4px 0 0', fontSize: 11, color: '#cfdce2' }}>{m.content}</p>
+                    <p style={{ margin: '4px 0 0', fontSize: 11, color: '#d0ccc3' }}>{m.content}</p>
                     {editingMemoryId === m.id ? (
                       <div style={{ marginTop: 8 }}>
                         <label htmlFor={`memory-edit-${m.id}`} style={{ display: 'block', fontSize: 10, marginBottom: 4 }}>Correct this project memory</label>
@@ -625,10 +625,10 @@ export function InspectorPanel({
                       </div>
                     ) : null}
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
-                      <small style={{ color: '#566e7c', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         Confidence: {(m.confidence * 100).toFixed(0)}%
                       </small>
-                      <small style={{ color: '#566e7c', fontSize: 10 }}>
+                      <small style={{ color: '#85827c', fontSize: 10 }}>
                         {m.created_at ? new Date(m.created_at).toLocaleDateString() : ''}
                       </small>
                     </div>
@@ -668,7 +668,7 @@ export function InspectorPanel({
                   </div>
                 ))
               ) : (
-                <div style={{ color: '#68808e', fontSize: 11.5, padding: 12 }}>
+                <div style={{ color: '#85827c', fontSize: 11.5, padding: 12 }}>
                   {memoryScope === 'project'
                     ? memoryPageLoading ? 'Loading project memories…' : 'No memories stored for this project yet.'
                     : profileMemoryError ? 'Could not load personal memories.'
