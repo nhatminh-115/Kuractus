@@ -218,7 +218,7 @@ select:focus-visible,
 .workspace--conversation-all > .conversation-v16--all { display: contents; }
 .workspace--conversation-all .conversation-v16__header { grid-column: 1 / -1; grid-row: 1; min-height: 0; padding: 10px clamp(16px,2vw,28px); border-bottom: 1px solid rgba(228, 226, 223, .075); background: rgba(16, 15, 13, .72); }
 .workspace--conversation-all .conversation-v16__all-projects { grid-column: 1; grid-row: 2; width: auto; min-height: 0; overflow: auto; margin: 0; padding: 19px 13px; border-right: 1px solid rgba(228, 226, 223, .075); background: rgba(16, 15, 13, .44); }
-.workspace--conversation-all .conversation-v16__thread { grid-template-columns: 30px minmax(0,1fr) 14px; gap: 8px; padding-inline: 4px; }
+.workspace--conversation-all .conversation-v16__thread { grid-template-columns: minmax(0,1fr) 26px; gap: 2px; padding-inline: 3px; }
 .workspace--conversation-all .conversation-v16__thread-time { display: none; }
 .workspace--conversation-all > .project-chat-workspace,.workspace--conversation-all > .board-canvas,.workspace--conversation-all > .split-workspace { grid-column: 2; grid-row: 2; width: 100%; min-width: 0; min-height: 0; }
 .workspace--conversation-all > .project-chat-workspace { flex: initial; }

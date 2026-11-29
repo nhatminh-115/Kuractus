@@ -1130,13 +1130,16 @@ export default function App() {
     const selectedProjectId = currentProjectHasThread
       ? activeProjectId
       : firstThread?.projectId ?? (activeProjectCatalog.some((project) => project.id === activeProjectId) ? activeProjectId : activeProjectCatalog[0]?.id ?? null);
-    const selectedThread = selectedProjectId ? chatThreads.find((thread) => thread.projectId === selectedProjectId) : null;
+    const selectedThread = selectedProjectId
+      ? chatThreads.find((thread) => thread.projectId === selectedProjectId && thread.id === activeThreadByProject[selectedProjectId])
+        ?? chatThreads.find((thread) => thread.projectId === selectedProjectId)
+      : null;
     setInspectorOpen(false);
     if (selectedProjectId && selectedThread) {
       setActiveThreadByProject((current) => ({ ...current, [selectedProjectId]: selectedThread.id }));
     }
     openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: selectedProjectId, mode: 'chat' });
-  }, [activeProjectCatalog, activeProjectId, chatThreads, openOrActivateTab]);
+  }, [activeProjectCatalog, activeProjectId, activeThreadByProject, chatThreads, openOrActivateTab]);
 
   const handleSidebarNavigate = useCallback((destination: SidebarDestination) => {
     setInspectorOpen(false);
