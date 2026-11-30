@@ -220,9 +220,9 @@ def test_adaptive_honest_unknown_and_fixed_by_model_handling():
 def test_openai_metadata_truthful_reasoning():
     router = ModelRouter()
     meta = router._metadata["openai"]
-    # Verify metadata does not claim controllable effort without adapter support
-    for model_name, support in meta.reasoning_support.items():
-        assert support in ("fixed_by_model", "unknown"), f"False controllable claim on {model_name}: {support}"
+    assert meta.reasoning_support["gpt-4o-mini"] == "fixed_by_model"
+    assert meta.reasoning_support["o3-mini"] == "high"
+    assert not any(meta.vision_support.values())
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ import re
 import uuid
 from typing import Any, Dict, List, Optional
 from app.approvals.capabilities import Capability
+from app.research.provider import OfflineResearchProvider
 from app.research.dedup import SourceDeduplicator
 from app.research.factory import get_default_research_provider
 from app.research.models import (
@@ -122,6 +123,8 @@ class ResearchSearchTool(Tool):
                 },
                 "max_results": {
                     "type": "integer",
+                    "minimum": 1,
+                    "maximum": 25,
                     "description": "Maximum number of candidate sources to return.",
                     "default": 5,
                 },
@@ -137,6 +140,13 @@ class ResearchSearchTool(Tool):
         max_results = int(input_data.get("max_results", 5))
         search_type = input_data.get("search_type", "broad")
         provider = _extract_research_provider(context)
+        if isinstance(provider, OfflineResearchProvider):
+            return ToolResult(
+                success=False,
+                output="",
+                error="Offline research uses the selected workspace sources. Enable live research in Desktop settings to search external catalogs.",
+                metadata={"research_mode": "offline"},
+            )
         privacy_requirement = _research_privacy_requirement(context)
         if provider.requires_external_egress and privacy_requirement in {"confidential", "local_only"}:
             return ToolResult(
@@ -187,6 +197,8 @@ class ResearchSearchTool(Tool):
             )
 
         lines = [f"Found {len(all_candidate_sources)} candidate source(s) for query: '{query}':\n"]
+        if any(source.metadata.get("fixture") for source in all_candidate_sources):
+            lines.insert(0, "Synthetic demonstration fixtures are marked below. They are unsuitable as real citations.")
         for idx, s in enumerate(all_candidate_sources, 1):
             fixture_tag = " [deterministic research fixture]" if s.metadata.get("fixture") else ""
             lines.append(

@@ -1,0 +1,116 @@
+import httpx
+import pytest
+
+from app.core.errors import ProviderError
+from app.models.anthropic_provider import AnthropicModelProvider
+from app.models.base import ChatMessage, ModelRequest
+from app.models.openai_provider import OpenAICompatibleProvider
+from app.models.wire_capabilities import local_endpoint, openai_compatible_settings
+
+
+def intercept(monkeypatch, module, data):
+    requests = []
+
+    class Client:
+        def __init__(self, **options):
+            self.options = options
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def post(self, url, *, headers, json):
+            requests.append((url, headers, json, self.options))
+            return httpx.Response(200, json=data)
+
+    monkeypatch.setattr(f"{module}.httpx.AsyncClient", Client)
+    return requests
+
+
+def request(model, effort="high"):
+    return ModelRequest(
+        messages=[ChatMessage(role="user", content="Check something.")],
+        selected_model=model,
+        selected_reasoning=effort,
+    )
+
+
+@pytest.mark.parametrize("provider,model,expected", [
+    ("openai", "o3-mini", "high"),
+    ("openai", "gpt-4o-mini", None),
+    ("ollama", "gpt-oss:20b", "high"),
+    ("lmstudio", "local-model", None),
+    ("gemini", "gemini-2.5-flash", "high"),
+])
+async def test_openai_compatible_wire_effort_is_model_specific(monkeypatch, provider, model, expected):
+    requests = intercept(monkeypatch, "app.models.openai_provider", {
+        "choices": [{"finish_reason": "stop", "message": {"content": "Done."}}],
+    })
+    response = await OpenAICompatibleProvider(provider_name=provider).generate(request(model))
+    _, _, payload, options = requests[0]
+    assert payload.get("reasoning_effort") == expected
+    assert response.applied_reasoning == expected
+    if model == "o3-mini":
+        assert "temperature" not in payload
+        assert payload["max_completion_tokens"] == request(model).max_tokens
+    if provider in {"ollama", "lmstudio"}:
+        assert options["trust_env"] is False
+
+
+@pytest.mark.parametrize("arguments", ["{", "null", "[]", '{"value":NaN}'])
+async def test_openai_rejects_malformed_arguments_instead_of_invoking_empty_object(monkeypatch, arguments):
+    intercept(monkeypatch, "app.models.openai_provider", {
+        "choices": [{"finish_reason": "tool_calls", "message": {
+            "tool_calls": [{"id": "id", "function": {"name": "run", "arguments": arguments}}],
+        }}],
+    })
+    with pytest.raises(ProviderError, match="invalid completion or tool call"):
+        await OpenAICompatibleProvider().generate(request("gpt-4o-mini"))
+
+
+async def test_claude_effort_and_truncation_discard_tool_calls(monkeypatch):
+    requests = intercept(monkeypatch, "app.models.anthropic_provider", {
+        "stop_reason": "max_tokens",
+        "content": [{"type": "tool_use", "id": "t", "name": "run", "input": {"code": "partial"}}],
+    })
+    response = await AnthropicModelProvider(api_key="test-key").generate(request("claude-sonnet-4-6", "max"))
+    assert requests[0][2]["output_config"] == {"effort": "max"}
+    assert response.applied_reasoning == "max"
+    assert response.finish_reason == "length"
+    assert response.tool_calls == []
+
+
+async def test_claude_rejects_non_object_tool_input(monkeypatch):
+    intercept(monkeypatch, "app.models.anthropic_provider", {
+        "stop_reason": "tool_use",
+        "content": [{"type": "tool_use", "id": "t", "name": "run", "input": ["bad"]}],
+    })
+    with pytest.raises(ProviderError, match="invalid completion or tool call"):
+        await AnthropicModelProvider(api_key="test-key").generate(request("claude-sonnet-4-6"))
+
+
+def test_non_local_endpoint_and_model_configuration_are_separate(monkeypatch):
+    from app.core.settings import settings
+
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "openai-only")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "gemini-only")
+    assert openai_compatible_settings("gemini")[2] == "gemini-only"
+    assert openai_compatible_settings("openai")[2] == "openai-only"
+    assert local_endpoint("http://[::1]:1234/v1")
+    assert not local_endpoint("https://localhost.example.com/v1")
+
+
+async def test_offline_research_discloses_unavailable_search_instead_of_returning_fixtures():
+    from app.research.factory import create_research_provider
+    from app.research.tools import ResearchSearchTool
+
+    result = await ResearchSearchTool().execute(
+        {"query": "checkpoint recovery"}, context={
+            "services": {"research_provider": create_research_provider("offline")},
+        },
+    )
+    assert result.success is False
+    assert result.metadata == {"research_mode": "offline"}
+    assert "Offline research" in result.error

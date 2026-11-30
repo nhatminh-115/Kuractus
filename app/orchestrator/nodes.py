@@ -683,10 +683,14 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         task_instruction = "\n\n" + skill_catalog(registry)
         task_instruction += "\nRuntime limits: " + _constraints(state).model_dump_json()
         if assessment:
-            task_instruction += "\nCurrent assessment and plan: " + json.dumps(assessment, ensure_ascii=False)
+            statuses = ", ".join(f"{index}: {step['status']}" for index, step in enumerate(assessment["steps"], 1))
+            task_instruction += "\nRecorded plan status: " + (statuses or "no plan")
     chat_messages = _build_model_messages(state, mandatory_context, task_instruction)
 
-    tool_defs = [tool.to_tool_definition() for tool in registry.list_tools() if _authorized_tool(state, registry, tool.name)]
+    tool_defs = [
+        definition for definition in registry.get_tool_definitions()
+        if _authorized_tool(state, registry, definition.name)
+    ]
     if state.get("autonomous_task"):
         tool_defs.append(PREPARE_TASK)
         if assessment.get("steps"):
@@ -723,6 +727,8 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         routing_ctx.complexity = assessment["complexity"]
         if assessment.get("skills"):
             routing_ctx.task_type = assessment["skills"][0]
+    if state.get("autonomous_task"):
+        routing_ctx.require_verified_tools = True
 
     # Keep an approved route for later model calls in this run only.
     # Delegated children resolve their own role policy and confirmation.
@@ -1001,20 +1007,6 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             },
         )
 
-        await trace_service.record_event(
-            run_id=state["run_id"],
-            session_id=state["session_id"],
-            event_type="reasoning_effort_selected",
-            payload={
-                "policy_mode": routing_ctx.reasoning_policy.value if hasattr(routing_ctx.reasoning_policy, "value") else str(routing_ctx.reasoning_policy) if routing_ctx.reasoning_policy else None,
-                "configured_bounds": {
-                    "min": routing_ctx.reasoning_effort_min.value if hasattr(routing_ctx.reasoning_effort_min, "value") else str(routing_ctx.reasoning_effort_min) if routing_ctx.reasoning_effort_min else None,
-                    "max": routing_ctx.reasoning_effort_max.value if hasattr(routing_ctx.reasoning_effort_max, "value") else str(routing_ctx.reasoning_effort_max) if routing_ctx.reasoning_effort_max else None,
-                },
-                "selected_effort": selection.reasoning_effort_selected,
-            },
-        )
-
         if routing_ctx.fallback_policy:
             fb_val = routing_ctx.fallback_policy.value if hasattr(routing_ctx.fallback_policy, "value") else str(routing_ctx.fallback_policy)
             if fb_val != "none":
@@ -1073,6 +1065,19 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     model_duration_ms = max(0, round((time.perf_counter() - model_started_at) * 1000))
     if trace_service:
         usage = response.usage
+        await trace_service.record_event(
+            run_id=state["run_id"],
+            session_id=state["session_id"],
+            event_type="reasoning_effort_selected",
+            payload={
+                "policy_mode": routing_ctx.reasoning_policy.value if routing_ctx.reasoning_policy else None,
+                "configured_bounds": {
+                    "min": routing_ctx.reasoning_effort_min.value if routing_ctx.reasoning_effort_min else None,
+                    "max": routing_ctx.reasoning_effort_max.value if routing_ctx.reasoning_effort_max else None,
+                },
+                "selected_effort": response.applied_reasoning,
+            },
+        )
         await trace_service.record_event(
             run_id=state["run_id"],
             session_id=state["session_id"],

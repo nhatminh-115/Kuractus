@@ -48,7 +48,7 @@ def _build_catalog_response(catalog: ModelCatalogResponse, router_instance: Mode
                         tool_support=m.tool_support,
                         context_window=_resolved_context_window(p.id, m.id, m.context_window, router_instance),
                         reasoning_support=(router_instance.get_provider_metadata(p.id).reasoning_support.get(m.id, "unknown") if router_instance.get_provider_metadata(p.id) else m.reasoning_support),
-                        vision_support=(router_instance.get_provider_metadata(p.id).vision_support.get(m.id) if router_instance.get_provider_metadata(p.id) else m.vision_support),
+                        vision_support=(router_instance.get_provider_metadata(p.id).vision_support.get(m.id, m.vision_support) if router_instance.get_provider_metadata(p.id) else m.vision_support),
                         structured_output_support=(router_instance.get_provider_metadata(p.id).structured_output_support.get(m.id) if router_instance.get_provider_metadata(p.id) else m.structured_output_support),
                     )
                     for m in p.models

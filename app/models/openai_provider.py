@@ -16,6 +16,7 @@ from app.models.base import (
     ToolCallRequest,
 )
 from app.models.provider import ModelProvider
+from app.models.wire_capabilities import OPENAI_HIGH_REASONING, OPENAI_MAX_REASONING, local_endpoint, openai_compatible_settings, wire_effort
 
 
 class OpenAICompatibleProvider(ModelProvider):
@@ -30,17 +31,10 @@ class OpenAICompatibleProvider(ModelProvider):
         request_timeout_seconds: float | None = None,
     ) -> None:
         self._name = provider_name
-        default_key = (
-            "ollama" if provider_name == "ollama"
-            else ("lmstudio" if provider_name == "lmstudio" else (settings.OPENAI_API_KEY or "dummy-key"))
-        )
-        self._api_key = api_key or default_key
-        default_base_url = (
-            "http://127.0.0.1:11434/v1" if provider_name == "ollama"
-            else ("http://127.0.0.1:1234/v1" if provider_name == "lmstudio" else settings.OPENAI_BASE_URL)
-        )
+        default_base_url, default_model, default_key = openai_compatible_settings(provider_name)
+        self._api_key = api_key or default_key or "dummy-key"
         self._base_url = (base_url or default_base_url).rstrip("/")
-        self._model_name = model_name or settings.OPENAI_MODEL_NAME
+        self._model_name = model_name or default_model
         self._request_timeout_seconds = (
             request_timeout_seconds
             if request_timeout_seconds is not None
@@ -97,12 +91,19 @@ class OpenAICompatibleProvider(ModelProvider):
             "Content-Type": "application/json",
         }
 
+        model = request.selected_model or self._model_name
+        effort = wire_effort(self._name, model, request.selected_reasoning)
         payload: dict[str, Any] = {
-            "model": request.selected_model or self._model_name,
+            "model": model,
             "messages": self._convert_messages(request.messages),
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
         }
+        if self._name == "openai" and model in OPENAI_HIGH_REASONING | OPENAI_MAX_REASONING:
+            payload.pop("temperature")
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+        if effort is not None:
+            payload["reasoning_effort"] = effort
 
         converted_tools = self._convert_tools(request.tools)
         if converted_tools:
@@ -110,7 +111,8 @@ class OpenAICompatibleProvider(ModelProvider):
             payload["tool_choice"] = "auto"
 
         try:
-            async with httpx.AsyncClient(timeout=self._request_timeout_seconds) as client:
+            options = {"trust_env": False} if local_endpoint(self._base_url) else {}
+            async with httpx.AsyncClient(timeout=self._request_timeout_seconds, **options) as client:
                 response = await client.post(url, headers=headers, json=payload)
                 if response.status_code >= 400:
                     raise ProviderError(
@@ -124,13 +126,15 @@ class OpenAICompatibleProvider(ModelProvider):
                 finish_reason = choice.get("finish_reason", "stop")
 
                 tool_calls: list[ToolCallRequest] = []
-                if message.get("tool_calls"):
+                if finish_reason in {"stop", "tool_calls"} and message.get("tool_calls"):
                     for tc in message["tool_calls"]:
                         fn = tc["function"]
-                        try:
-                            args = json.loads(fn.get("arguments", "{}"))
-                        except Exception:
-                            args = {}
+                        args = json.loads(fn["arguments"])
+                        if not isinstance(args, dict):
+                            raise ValueError("Tool arguments are not a JSON object.")
+                        # Python accepts NaN and infinity on decode. Those values
+                        # cannot cross the provider-neutral JSON tool boundary.
+                        json.dumps(args, allow_nan=False)
                         tool_calls.append(
                             ToolCallRequest(
                                 id=tc.get("id", ""),
@@ -139,7 +143,7 @@ class OpenAICompatibleProvider(ModelProvider):
                             )
                         )
 
-                usage_data = data.get("usage", {})
+                usage_data = data.get("usage") or {}
                 usage = ModelUsage(
                     prompt_tokens=usage_data.get("prompt_tokens", 0),
                     completion_tokens=usage_data.get("completion_tokens", 0),
@@ -150,9 +154,15 @@ class OpenAICompatibleProvider(ModelProvider):
                     content=message.get("content"),
                     tool_calls=tool_calls,
                     usage=usage,
-                    finish_reason="tool_calls" if tool_calls else ("stop" if finish_reason == "stop" else finish_reason),
+                    finish_reason=(
+                        "tool_calls" if tool_calls else
+                        finish_reason if finish_reason in {"stop", "length"} else "error"
+                    ),
+                    applied_reasoning=request.selected_reasoning if effort is not None else None,
                 )
         except httpx.RequestError:
             logger.error("HTTP request to model provider '%s' failed.", self._name)
             raise ProviderError(f"Connection to provider {self._name} failed.") from None
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            raise ProviderError(f"Provider {self._name} returned an invalid completion or tool call.") from None
 

@@ -67,3 +67,18 @@ class ResearchSourceProvider(ABC):
     async def fetch_section(self, source_id: str, section_name: str) -> Optional[str]:
         """Fetch the text content of a specific paper section."""
         pass
+
+
+class OfflineResearchProvider(ResearchSourceProvider):
+    """Offline workspace research has no external index or synthetic matches."""
+
+    requires_external_egress = False
+
+    async def search(self, query: str, search_type: str = "broad", max_results: int = 5) -> List[ResearchSource]:
+        return []
+
+    async def fetch_source(self, source_id: str) -> Optional[ResearchSource]:
+        return None
+
+    async def fetch_section(self, source_id: str, section_name: str) -> Optional[str]:
+        return None
