@@ -4,6 +4,8 @@ import json
 import time
 from typing import Any, Dict, List, Optional
 import jsonschema
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphInterrupt
 from langgraph.types import interrupt
@@ -642,10 +644,10 @@ def _invalid_arguments(arguments: Any, schema: dict[str, Any]) -> str | None:
         return "Tool arguments must be a JSON object."
     try:
         if schema:
-            jsonschema.validate(arguments, schema)
+            jsonschema.validate(arguments, schema, registry=Registry())
     except jsonschema.ValidationError:
         return "Tool arguments do not match the declared schema."
-    except jsonschema.SchemaError:
+    except (jsonschema.SchemaError, Unresolvable):
         return "The registered tool schema is invalid."
     return None
 
@@ -1065,6 +1067,9 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     model_duration_ms = max(0, round((time.perf_counter() - model_started_at) * 1000))
     if trace_service:
         usage = response.usage
+        reported_effort = response.applied_reasoning
+        if reported_effort is None and selection.reasoning_effort_selected in {"fixed_by_model", "unsupported", "unknown"}:
+            reported_effort = selection.reasoning_effort_selected
         await trace_service.record_event(
             run_id=state["run_id"],
             session_id=state["session_id"],
@@ -1075,7 +1080,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                     "min": routing_ctx.reasoning_effort_min.value if routing_ctx.reasoning_effort_min else None,
                     "max": routing_ctx.reasoning_effort_max.value if routing_ctx.reasoning_effort_max else None,
                 },
-                "selected_effort": response.applied_reasoning,
+                "selected_effort": reported_effort,
             },
         )
         await trace_service.record_event(
@@ -1427,9 +1432,12 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
         tool = _authorized_tool(state, registry, tool_name)
         control = _active_control(state, tool_name)
         decision = _permission(state, tool) if tool else PermissionDecision.AUTOMATIC
+        tool_input = approval_info.get("arguments", tc["arguments"]) if approval_status == "edited" else tc["arguments"]
+        schema = control.parameters if control else tool.parameters_schema if tool else None
+        invalid_arguments = _invalid_arguments(tool_input, schema) if schema is not None else None
 
         # Defense-in-depth: If tool requires approval, check its explicit approval status
-        if decision == PermissionDecision.REQUIRES_APPROVAL:
+        if approval_status == "rejected" or (decision == PermissionDecision.REQUIRES_APPROVAL and invalid_arguments is None):
             if approval_status == "rejected":
                 error_msg = f"Action for tool '{tool_name}' (call_id: {tool_call_id}) was rejected by user. Tool execution cancelled."
                 result_payload = {
@@ -1474,12 +1482,6 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                 })
                 continue
 
-            # Tool is authorized: if edited, use the edited arguments!
-            tool_input = approval_info.get("arguments", tc["arguments"])
-        else:
-            # Auto-permitted tool
-            tool_input = tc["arguments"]
-
         if trace_service:
             await trace_service.record_event(
                 run_id=state["run_id"],
@@ -1493,9 +1495,9 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
             error_msg = f"Tool '{tool_name}' is unavailable in the active scope."
             result_payload = {"success": False, "output": "", "error": error_msg, "error_category": error_category}
             errors.append(error_msg)
-        elif error := _invalid_arguments(tool_input, control.parameters if control else tool.parameters_schema):
-            errors.append(error)
-            result_payload = {"success": False, "output": "", "error": error, "error_category": "invalid_arguments"}
+        elif invalid_arguments:
+            errors.append(invalid_arguments)
+            result_payload = {"success": False, "output": "", "error": invalid_arguments, "error_category": "invalid_arguments"}
         else:
             try:
                 tool_context = {

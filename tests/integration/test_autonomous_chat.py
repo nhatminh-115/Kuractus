@@ -121,3 +121,19 @@ async def test_local_only_library_reference_blocks_cloud_even_with_explicit_mode
     })
     assert response.status_code == 403
     assert "confidential file contents" not in response.text
+
+
+async def test_malformed_internal_tool_arguments_are_rejected_before_approval(async_client):
+    provider = model_router.get_provider("mock")
+    tool_turn(provider, "prepare_task", "prepare", {
+        "intent": "Write a project note", "complexity": "simple", "skills": ["writing"],
+    })
+    tool_turn(provider, "write_workspace_file", "malformed", {"path": 123, "content": "note"})
+    provider.queue_response(ModelResponse(content="I could not save the note because the file path is invalid."))
+    response = (await async_client.post("/v1/chat", json={
+        "session_id": "autonomous-malformed", "message": "Save a project note.",
+        "execution_constraints": {},
+    })).json()
+    assert response["status"] == "completed"
+    assert response["approval_id"] is None
+    assert response["tool_results"][0]["result"]["error_category"] == "invalid_arguments"

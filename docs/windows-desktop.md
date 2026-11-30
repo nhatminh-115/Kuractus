@@ -70,7 +70,7 @@ From the repository root in PowerShell:
 
 ```powershell
 npm ci --prefix web
-python -m pip install -r desktop/requirements-sidecar.txt
+python -m pip install -r requirements-dev.lock -r desktop/requirements-sidecar.txt
 python desktop/scripts/make_icon.py
 ./desktop/scripts/build_sidecar.ps1
 cargo fmt --manifest-path desktop/src-tauri/Cargo.toml -- --check
