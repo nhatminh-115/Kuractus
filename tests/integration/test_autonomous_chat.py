@@ -1,4 +1,5 @@
 from pathlib import Path
+import uuid
 
 from sqlalchemy import select
 
@@ -96,3 +97,27 @@ async def test_model_cannot_complete_plan_without_verification(async_client):
     })
     assert response.json()["status"] == "failed"
     assert response.json()["response"].startswith("Some plan steps could not be verified.")
+
+
+async def test_local_only_library_reference_blocks_cloud_even_with_explicit_model(async_client, monkeypatch):
+    cloud = model_router.get_provider("openai")
+
+    async def unexpected_cloud_call(*args, **kwargs):
+        raise AssertionError("Local-only attachment reached the cloud adapter.")
+
+    monkeypatch.setattr(cloud, "generate", unexpected_cloud_call)
+    project_name = "Kuractus Project"
+    file_id = str(uuid.uuid4())
+    created = await async_client.post("/v1/workspace/library", json={
+        "id": file_id, "name": "Private source", "kind": "TXT", "collection": "Reference",
+        "privacy_policy": "local_only", "project_names": [project_name],
+    })
+    assert created.status_code == 201
+    response = await async_client.post("/v1/chat", json={
+        "session_id": "private-library-turn", "project_name": project_name,
+        "message": "Use the attached source.", "model_override": "openai:gpt-4o-mini",
+        "execution_constraints": {}, "context_object_ids": [file_id],
+        "context_attachments": [{"object_id": file_id, "text": "confidential file contents"}],
+    })
+    assert response.status_code == 403
+    assert "confidential file contents" not in response.text

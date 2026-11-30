@@ -3,15 +3,31 @@
 import asyncio
 from datetime import timedelta
 import pytest
+import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import ScheduledJobModel, utc_now
+from app.db.base import Base
+from app.db.session import get_engine
 from app.events.bus import EventBus
 from app.events.scheduler import PersistentScheduler
 
 
+@pytest_asyncio.fixture
+async def scheduler_db_session(tmp_path):
+    engine = get_engine(f"sqlite+aiosqlite:///{(tmp_path / 'scheduler.sqlite3').as_posix()}")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            yield session
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.asyncio
-async def test_scheduler_concurrency_lease_prevents_duplicate_fires(test_db_session: AsyncSession):
+async def test_scheduler_concurrency_lease_prevents_duplicate_fires(scheduler_db_session: AsyncSession):
     """
     Simulate 5 concurrent scheduler worker processes ticking simultaneously on the same database.
     Verify that each due job is claimed by exactly one worker and emitted exactly once.
@@ -34,12 +50,12 @@ async def test_scheduler_concurrency_lease_prevents_duplicate_fires(test_db_sess
             next_run_at=due_time,
             metadata_json={},
         )
-        test_db_session.add(job)
+        scheduler_db_session.add(job)
         jobs.append(job)
-    await test_db_session.commit()
+    await scheduler_db_session.commit()
 
     # Create session factory sharing the same engine
-    engine = test_db_session.bind
+    engine = scheduler_db_session.bind
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     # 2. Spawn 5 workers ticking simultaneously

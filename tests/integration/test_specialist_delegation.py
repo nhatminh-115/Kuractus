@@ -10,6 +10,7 @@ from app.db.models import RunEventModel, RunModel
 from app.delegation.registry import SpecialistRegistry, specialist_registry
 from app.delegation.runtime import DelegationRuntime
 from app.delegation.types import DelegationRequest, SpecialistDefinition
+from app.sandbox.mock_runtime import MockSandboxRuntime
 from app.tools.registry import tool_registry
 from app.tools.scoped import ScopedToolRegistry
 
@@ -61,12 +62,14 @@ async def test_root_orchestrator_delegates_to_coding_specialist_end_to_end(
     async_client: AsyncClient,
     test_db_session,
     setup_test_workspace: Path,
+    monkeypatch,
 ):
     """Verify full end-to-end flow:
     Personal Orchestrator receives request -> delegates to Coding Specialist ->
     Coding Specialist inspects, diagnoses, edits file, re-runs tests ->
     Returns result to Root Orchestrator -> Run lineage and audit trace recorded.
     """
+    monkeypatch.setattr(tool_registry.get("sandbox_shell_execute"), "_runtime", MockSandboxRuntime())
     # 1. Setup workspace with initially buggy code
     code_file = setup_test_workspace / "calculator.py"
     code_file.write_text("def add(a, b):\n    return a + b + 1\n", encoding="utf-8")

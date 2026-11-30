@@ -68,7 +68,7 @@ work. They inherit their parent run's limits and cannot delegate further.
 | LangGraph execution checkpoints | `AsyncSqliteSaver` at `CHECKPOINT_DB_PATH`, separate from the SQLAlchemy database. Windows Desktop retains `%LOCALAPPDATA%\AURA\checkpoints\aura_checkpoints.db`; server deployments configure their own persistent path. |
 | Board layout | Project workspace layout with revision checks; layout is user state rather than graph knowledge. |
 | User-created projects | Workspace project directory in the SQLAlchemy database; built-in sample projects remain clearly client-side demo data. |
-| Connected folder handles and search index | Browser IndexedDB; the user explicitly indexes a connected folder, storing file names and metadata only. File contents remain at the original path and are read only when the user opens a file. From the File tab, the user may explicitly copy an opened file into the browser-local Library for later Send text context; the original stays in place. |
+| Connected folders and imported files | Connected-folder indexes store metadata. Desktop stores imported bytes under its app-owned Library directory. Browser imports use IndexedDB. Library references and privacy classifications are stored as workspace objects. |
 | Provider inventory | In-memory capability registry populated by native tool registration and MCP discovery. |
 
 Windows Desktop configures SQLite foreign keys, WAL journaling and a 5 second
@@ -80,7 +80,7 @@ ranking with the same model, dimension, provenance and scope filters as the
 PostgreSQL/pgvector implementation. The linear scan is intended for personal
 workspace sizes; PostgreSQL/pgvector remains available for larger server stores.
 Windows CI measures the production SQLite store with isolated 1,000- and
-5,000-memory datasets using 1,536-dimensional dense vectors. It records
+5,000-memory datasets using 384-dimensional dense vectors. It records
 all-project and one-project median lookup latency in the workflow log; those
 measurements describe that CI machine rather than a universal performance
 guarantee.
@@ -88,11 +88,12 @@ guarantee.
 Strict LangGraph MessagePack deserialization is enabled by
 `LANGGRAPH_STRICT_MSGPACK`. The app database and checkpoint database are
 separate persistent stores, so a recoverable desktop backup captures both via
-SQLite's online backup API. Desktop backup format version 2 records the
+SQLite's online backup API. Desktop backup format version 3 records the
 application version, Alembic schema revision and backup format version
-separately. It also includes workspace files and selected local configuration,
-checks SHA-256 hashes and database integrity before restore, and creates a
-pre-restore backup.
+separately. It includes workspace files, imported Library blobs, preferences
+and MCP configuration. Restore checks SHA-256 hashes and database integrity,
+then stages data and writes a pre-restore backup. MCP configuration is restored
+for local review before activation.
 
 The desktop packaging architecture is distinct from its data architecture:
 Tauri supervises one native Python sidecar; the desktop deployment stores
@@ -101,8 +102,9 @@ isolated sandbox. PostgreSQL remains a supported server deployment choice.
 Neither the runtime process lifecycle nor the normal desktop database is
 containerized.
 
-An older desktop with PostgreSQL data is detected before an empty SQLite file
-is created. The explicit importer reads the old database under a repeatable
+Local evidence of an older Desktop installation or a missing initialized
+database is checked before an empty SQLite file is created. The explicit
+legacy importer reads the old database under a repeatable
 read-only transaction, copies modeled tables into a staged SQLite database,
 verifies each row count and SQLite foreign keys, and publishes the target only
 if it does not exist. It writes a migration report and leaves the original
@@ -169,11 +171,18 @@ and reasoning decision are persisted with runs and routing events. A model
 request receives the tool definitions available to its current runtime scope,
 and model selection filters on tool support when those definitions are present.
 
-The model router is provider-neutral. Provider metadata distinguishes
-supported, unsupported, and unknown capabilities; it does not infer a model's
-identity or feature support from its name. `MODEL_PROVIDER=mock` is the local
-default. The Research Specialist uses deterministic sources by default unless
-`RESEARCH_PROVIDER_MODE` is explicitly changed.
+Provider metadata distinguishes supported, unsupported, and unknown
+capabilities. Autonomous tool turns require verified function calling. The
+model catalog advertises reasoning controls where the selected adapter encodes
+them in its request. The Inspector records the applied effort returned by that
+adapter. Images can provide local OCR text context. The current model request
+contract carries text and tool messages.
+
+Windows Desktop ships local multilingual E5. SQLite retrieval filters by
+embedding model identity and dimension before ranking. The versioned identity
+distinguishes the ONNX assets and pooling procedure from older vectors.
+Reindexing rewrites active legacy passages in bounded batches and leaves the
+original vector in place if the replacement cannot be generated.
 
 For local runtime probes, the explicit model capability probe reports
 `supported` only after observing a tool call. A successful response without a
@@ -190,8 +199,9 @@ Live research search combines Semantic Scholar and arXiv, then uses Crossref as
 a final metadata-only fallback when fewer than the requested number of sources
 were returned. Live search queries are sent to these providers unless the run
 is classified `confidential` or `local_only`, in which case Kuractus blocks
-external provider search before sending the query. The deterministic corpus
-remains available within those privacy boundaries. Crossref results include
+external provider search before sending the query. Desktop starts with
+offline workspace research. The deterministic corpus is available for test
+and demo runs. Crossref results include
 bibliographic metadata only; Kuractus does not request Crossref abstracts or full
 text. A failure from one provider does not discard sources returned by the
 others. When no provider completes the search, the tool reports a structured
