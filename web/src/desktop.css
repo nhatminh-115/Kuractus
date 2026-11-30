@@ -39,6 +39,8 @@
 .desktop-backup-actions button { display: inline-flex; align-items: center; gap: 7px; }
 .desktop-backup-actions small { flex-basis: 100%; color: #a39d95; font-size: 10px; line-height: 1.4; }
 .desktop-prerequisite,.desktop-panel-error { display: flex; gap: 9px; padding: 11px 12px; border-radius: 11px; background: rgba(181, 165, 138, .1); color: #cdc2b0; font-size: 12px; line-height: 1.5; }
+.desktop-import { flex-direction: column; align-items: flex-start; }
+.desktop-import p { margin: 0; }
 .desktop-panel-error { margin: 12px 0; background: rgba(193, 159, 162, .1); color: #decccd; }
 .desktop-log-disclosure { margin: 12px 0; border: 1px solid rgba(187, 182, 175, .13); border-radius: 11px; color: #cfccc7; font-size: 12px; }
 .desktop-log-disclosure summary { padding: 10px 12px; cursor: pointer; }

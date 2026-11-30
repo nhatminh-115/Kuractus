@@ -5,6 +5,13 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_desktop_confirmation_can_open_in_the_main_window() -> None:
+    capability = REPOSITORY_ROOT / "desktop" / "src-tauri" / "capabilities" / "default.json"
+    config = json.loads(capability.read_text(encoding="utf-8"))
+    assert "main" in config["windows"]
+    assert "dialog:allow-message" in config["permissions"]
+
+
 def test_tauri_csp_allows_sandboxed_blob_html_previews_without_inline_scripts() -> None:
     config_path = REPOSITORY_ROOT / "desktop" / "src-tauri" / "tauri.conf.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))

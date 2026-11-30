@@ -119,6 +119,7 @@ struct RuntimeInner {
     message: String,
     legacy_data_detected: bool,
     legacy_import_completed: bool,
+    storage_migration_report_logged: bool,
     supervisor_expected: bool,
     child: Option<Child>,
     api_token: Option<String>,
@@ -139,6 +140,7 @@ impl Default for DesktopRuntime {
             message: "Kuractus Desktop is stopped.".into(),
             legacy_data_detected: false,
             legacy_import_completed: false,
+            storage_migration_report_logged: false,
             supervisor_expected: false,
             child: None,
             api_token: None,
@@ -329,14 +331,16 @@ impl DesktopRuntime {
                             .and_then(serde_json::Value::as_u64)
                             == Some(0))
             });
-        {
+        let log_storage_report = {
             let mut inner = self
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner.diagnostic_log_path = Some(local.join("logs").join("runtime.log"));
             inner.legacy_import_completed = import_complete;
-        }
+            let should_log = !inner.storage_migration_report_logged;
+            inner.storage_migration_report_logged = true;
+            should_log
+        };
         if !local.join("kuractus.sqlite3").exists() && !import_complete {
             let has_legacy_evidence = Self::has_legacy_migration_evidence(&local, &config)?;
             if has_legacy_evidence {
@@ -350,13 +354,13 @@ impl DesktopRuntime {
                 inner.message = "Existing AURA data or legacy PostgreSQL credentials were found, but the Kuractus SQLite database is missing. Normal startup is paused to protect your conversations and memories. Choose Import existing data to copy the PostgreSQL data into SQLite; the original Docker volume and AURA files are retained.".into();
             }
         }
-        if report.copied_files > 0 {
+        if log_storage_report && report.copied_files > 0 {
             self.log(format!(
                 "Copied and verified {} legacy AURA file(s) into Kuractus storage; original files were retained.",
                 report.verified_files
             ));
         }
-        if !report.skipped_objects.is_empty() {
+        if log_storage_report && !report.skipped_objects.is_empty() {
             self.log(format!(
                 "Skipped {} legacy application resource(s), executable(s), or unsupported item(s) during storage migration.",
                 report.skipped_objects.len()

@@ -112,6 +112,21 @@ describe('DesktopRuntimeControl settings', () => {
     expect(desktop.invoke).not.toHaveBeenCalledWith('desktop_restart');
   });
 
+  it('shows a confirmation error and lets you retry without starting import', async () => {
+    vi.mocked(confirm).mockRejectedValueOnce(new Error('Could not open the confirmation dialog.'));
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return { ...runtimeSnapshot, phase: 'degraded', legacyDataDetected: true };
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import existing data' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the confirmation dialog.');
+    expect(screen.getByRole('button', { name: 'Import existing data' })).toBeEnabled();
+    expect(desktop.invoke).not.toHaveBeenCalledWith('desktop_import_legacy_postgres');
+  });
+
   it('offers an explicit stop action after the verified SQLite import', async () => {
     desktop.invoke.mockImplementation(async (command: string) => {
       if (command === 'desktop_status') return { ...runtimeSnapshot, legacyImportCompleted: true };

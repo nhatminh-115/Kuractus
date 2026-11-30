@@ -84,6 +84,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const [settingsSection, setSettingsSection] = useState<'provider' | 'desktop'>('desktop');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [memoryIndexStatus, setMemoryIndexStatus] = useState('');
   const [provider, setProvider] = useState<ProviderType>('unconfigured');
@@ -257,21 +258,22 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   };
 
   const importLegacyPostgres = async () => {
-    const accepted = await confirm(
-      'Kuractus will read the existing PostgreSQL database and create a new SQLite database only if no SQLite database exists. The original PostgreSQL volume, workspace, checkpoints, credentials and settings are preserved. Docker is needed for this one-time import.',
-      { title: 'Import existing Kuractus data', kind: 'warning' },
-    );
-    if (!accepted) return;
     setBusy(true);
     setError(null);
-    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
+    setImportError(null);
     try {
+      const accepted = await confirm(
+        'Kuractus will read the existing PostgreSQL database and create a new SQLite database only if no SQLite database exists. The original PostgreSQL volume, workspace, checkpoints, credentials and settings are preserved. Docker is needed for this one-time import.',
+        { title: 'Import existing Kuractus data', kind: 'warning', okLabel: 'Import data' },
+      );
+      if (!accepted) return;
+      window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
       const next = await invoke<RuntimeSnapshot>('desktop_import_legacy_postgres');
       setSnapshot(next);
       setApiToken(await invoke<string>('desktop_api_token'));
     } catch (cause) {
       window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setImportError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the migration error visible. */ }
     } finally { setBusy(false); }
   };
@@ -332,15 +334,15 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   };
 
   const restoreBackup = async () => {
-    const accepted = await confirm(
-      'Restoring replaces the Kuractus database, workspace files, imported Library copies, and checkpoints. Kuractus saves a safety backup or keeps the previous files in a recovery folder. Continue?',
-      { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
-    );
-    if (!accepted) return;
     setBusy(true);
     setError(null);
-    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
     try {
+      const accepted = await confirm(
+        'Restoring replaces the Kuractus database, workspace files, imported Library copies, and checkpoints. Kuractus saves a safety backup or keeps the previous files in a recovery folder. Continue?',
+        { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
+      );
+      if (!accepted) return;
+      window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
       setSnapshot(await invoke<RuntimeSnapshot>('desktop_restore_backup'));
       setApiToken(await invoke<string>('desktop_api_token'));
     } catch (cause) {
@@ -570,7 +572,15 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void reindexMemories()}><Database size={14} /> Reindex semantic memory</button>
               <small>Includes the SQLite database, checkpoints, workspace files and settings. Windows Credential Manager secrets are excluded.</small>
             </div>
-            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>{snapshot.message} Docker is needed for this one-time import only. The source volume, checkpoints, workspace, preferences, and AURA files remain available for recovery.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button></div> : null}
+            {snapshot?.legacyDataDetected ? (
+              <div className="desktop-prerequisite desktop-import">
+                <p>{snapshot.message} Docker is needed for this one-time import only.</p>
+                <button className="primary-soft-button" type="button" disabled={busy} onClick={() => void importLegacyPostgres()}>
+                  <Database size={14} /> {busy ? 'Please wait…' : 'Import existing data'}
+                </button>
+              </div>
+            ) : null}
+            {importError ? <div className="desktop-panel-error" role="alert"><CircleAlert size={15} /><span>{importError}</span></div> : null}
             {snapshot?.legacyImportCompleted ? <div className="desktop-prerequisite"><p>SQLite import completed and verified. The original PostgreSQL volume is preserved. Once you have confirmed Kuractus starts from SQLite, you can stop its container.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void stopLegacyPostgres()}><Power size={14} /> Stop legacy PostgreSQL</button></div> : null}
             {memoryIndexStatus ? <p role="status">{memoryIndexStatus}</p> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
