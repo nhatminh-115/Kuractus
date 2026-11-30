@@ -722,3 +722,32 @@ html, body, #root { background: #101113; }
 .home-composer-v16__controls-row .aura-menu-select__trigger strong { font-size: 11px; }
 .home-composer-v16__submit { font-size: 11px; }
 .home-composer-v16__provider { font-size: 11px; }
+.execution-limits {
+  color: inherit;
+  font-size: 11px;
+  position: relative;
+}
+.execution-limits summary {
+  cursor: pointer;
+  padding: 8px;
+  border: 1px solid rgba(242, 240, 235, .15);
+  border-radius: 9px;
+}
+.execution-limits__items {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+}
+.composer-actions .execution-limits__items {
+  position: absolute;
+  z-index: 7;
+  bottom: calc(100% + 5px);
+  right: 0;
+  width: max-content;
+  max-width: min(260px, 70vw);
+  border: 1px solid rgba(242, 240, 235, .15);
+  border-radius: 9px;
+  background: #252320;
+  color: #ece8df;
+}
+.execution-limits__items label { display: flex; gap: 8px; align-items: center; }

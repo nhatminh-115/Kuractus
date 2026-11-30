@@ -316,6 +316,7 @@ class DelegationRuntime:
             "max_consecutive_failures": 3,
             "deadline_seconds": (time.time() + float(request.timeout_seconds or spec.timeout_seconds)) if (request.timeout_seconds or spec.timeout_seconds) else None,
             "start_time": time.time(),
+            "execution_constraints": request.context.get("execution_constraints", {}),
             "delegation_context": {
                 "is_specialist": True,
                 "specialist_name": spec.name,

@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
 from app.capabilities.registry import CapabilityProviderMetadata
 from app.events.automation_schedule import AutomationSchedule
+from app.orchestrator.task_policy import ExecutionConstraints
 
 MAX_CHAT_METADATA_BYTES = 64 * 1024
 MAX_APPROVAL_EDITED_INPUT_BYTES = 2 * 1024 * 1024
@@ -43,6 +44,9 @@ class ChatRequest(BaseModel):
     metadata: Optional[Dict[str, Any]] = Field(default=None, description="Optional execution controls / metadata")
     model_override: Optional[str] = Field(default=None, description="Optional provider:model override (e.g. ollama:llama3.2)")
     reasoning_override: Optional[Literal["auto", "instant", "low", "medium", "high", "max"]] = None
+    execution_constraints: Optional[ExecutionConstraints] = Field(
+        default=None, description="Per-turn restrictions for the autonomous root. Send {} for automatic execution."
+    )
     task_type: Optional[Literal["research", "coding", "writing"]] = Field(
         default=None,
         description="Optional task route selected by the user; omitted for automatic routing.",

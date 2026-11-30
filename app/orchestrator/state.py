@@ -40,6 +40,10 @@ class AgentState(TypedDict, total=False):
     persisted_assistant_message_id: Optional[str]
     context_object_ids: List[str]
     context_attachments: List[Dict[str, str]]
+    autonomous_task: bool
+    execution_constraints: Dict[str, bool]
+    task_assessment: Dict[str, Any]
+    successful_observations: List[str]
 
 
 def create_initial_agent_state(

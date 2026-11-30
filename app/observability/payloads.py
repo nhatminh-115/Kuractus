@@ -336,6 +336,12 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
         ))
     if event_type == "step_completed":
         return pick(payload, ("step", "total_tool_calls", "consecutive_failures", "tool_results_count"))
+    if event_type in {"task_prepared", "task_step_recorded"}:
+        return {
+            "complexity": payload.get("complexity"),
+            "skills": payload.get("skills", []),
+            "steps": [{"status": step["status"]} for step in payload.get("steps", [])],
+        }
     if event_type == "memory_updated":
         return pick(payload, ("memory_count", "project_name"))
     if event_type == "automation_triggered":

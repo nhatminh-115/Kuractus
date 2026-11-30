@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ExecutionConstraints } from './types';
 import { AuraCommandPalette } from './components/chat/AuraCommandPalette';
 import { ProjectChatWorkspace } from './components/chat/ProjectChatWorkspace';
 import { ApiAccessDialog } from './components/global/ApiAccessDialog';
@@ -362,7 +363,7 @@ export default function App() {
   const [desktopSettingsRequest, setDesktopSettingsRequest] = useState(0);
   const [providerSettingsRequest, setProviderSettingsRequest] = useState(0);
   const [pendingConversationAction, setPendingConversationAction] = useState<
-    | { kind: 'start'; projectId: string; prompt: string; taskType?: 'research' | 'coding' | 'writing'; contextFileContentIds?: string[]; modelOverride?: string | null; reasoningOverride?: ReasoningSelection | null }
+    | { kind: 'start'; projectId: string; prompt: string; constraints?: ExecutionConstraints; contextFileContentIds?: string[]; modelOverride?: string | null; reasoningOverride?: ReasoningSelection | null }
     | { kind: 'open'; projectId: string; threadId: string }
     | { kind: 'new'; projectId: string }
     | null
@@ -1168,8 +1169,8 @@ export default function App() {
     openOrActivateTab({ id: `conversation-${project.id}`, title: 'Conversation', subtitle: project.name, kind: 'project', surface: 'conversation', projectId: project.id, mode: 'chat' });
   }, [activeProjectCatalog, openOrActivateTab]);
 
-  const startConversationFromHome = useCallback((projectId: string, prompt: string, taskType?: 'research' | 'coding' | 'writing', contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
-    setPendingConversationAction({ kind: 'start', projectId, prompt, taskType, contextFileContentIds, modelOverride, reasoningOverride });
+  const startConversationFromHome = useCallback((projectId: string, prompt: string, constraints?: ExecutionConstraints, contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
+    setPendingConversationAction({ kind: 'start', projectId, prompt, constraints, contextFileContentIds, modelOverride, reasoningOverride });
     openConversationForProject(projectId);
   }, [openConversationForProject]);
 
@@ -1757,7 +1758,7 @@ export default function App() {
   }, []);
 
   const handleSendMessage = useCallback(
-    async (text: string, contextObjectIds: string[] = [], taskType?: 'research' | 'coding' | 'writing', contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
+    async (text: string, contextObjectIds: string[] = [], constraints?: ExecutionConstraints, contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
       if (!activeProjectId || !activeThreadId) return;
 
       const currentThread = chatThreads.find((t) => t.id === activeThreadId);
@@ -1819,7 +1820,7 @@ export default function App() {
           modelOverride === undefined ? activeConversationModelSettings?.model : modelOverride,
           reasoningOverride === undefined ? activeConversationModelSettings?.reasoning : reasoningOverride,
           selectedObjectIds,
-          taskType,
+          constraints,
           contextAttachments,
           clientTurnId,
         );
@@ -1946,7 +1947,7 @@ export default function App() {
    * always created so the demo transcript is preserved exactly as-is.
    */
   const handleStartLiveChat = useCallback(
-    async (text: string, contextObjectIds: string[] = [], taskType?: 'research' | 'coding' | 'writing', contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
+    async (text: string, contextObjectIds: string[] = [], constraints?: ExecutionConstraints, contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
       if (!activeProjectId || !activeProject) return;
       const promptText = text.trim();
       const uniqueContextFileIds = [...new Set(contextFileContentIds)];
@@ -2014,7 +2015,7 @@ export default function App() {
         try {
           const clientTurnId = createClientTurnId();
           patchThreadLive(originatingThreadId, { runStatus: 'running', clientTurnId });
-          const resp = await api.sendChat(sessionId, promptText, activeProject.name, initialModel, initialReasoning, selectedObjectIds, taskType, contextAttachments, clientTurnId);
+          const resp = await api.sendChat(sessionId, promptText, activeProject.name, initialModel, initialReasoning, selectedObjectIds, constraints, contextAttachments, clientTurnId);
           notifyWorkspaceGraphChanged(activeProject.name);
           if (resp.user_message_id) updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, id: resp.user_message_id, runId: resp.run_id } : message));
           else updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, runId: resp.run_id } : message));
@@ -2063,7 +2064,7 @@ export default function App() {
     const action = pendingConversationAction;
     if (!action || surface !== 'conversation' || activeProjectId !== action.projectId) return;
     setPendingConversationAction(null);
-    if (action.kind === 'start') void handleStartLiveChat(action.prompt, [], action.taskType, action.contextFileContentIds, action.modelOverride, action.reasoningOverride);
+    if (action.kind === 'start') void handleStartLiveChat(action.prompt, [], action.constraints, action.contextFileContentIds, action.modelOverride, action.reasoningOverride);
     else if (action.kind === 'open') selectThread(action.threadId);
     else newThread();
   }, [activeProjectId, handleStartLiveChat, newThread, pendingConversationAction, selectThread, surface]);

@@ -55,6 +55,7 @@ from app.core.errors import (
 from app.observability.tracer import TraceService
 from app.orchestrator.graph import get_compiled_graph
 from app.orchestrator.state import AgentState, create_initial_agent_state
+from app.orchestrator.task_policy import ExecutionConstraints
 from app.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/v1", tags=["Chat"])
@@ -62,6 +63,8 @@ router = APIRouter(prefix="/v1", tags=["Chat"])
 
 def _chat_request_fingerprint(req: ChatRequest) -> str:
     payload = req.model_dump(mode="json", exclude={"client_turn_id"})
+    if req.execution_constraints is None:
+        payload.pop("execution_constraints")
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -304,6 +307,10 @@ async def chat_endpoint(
 
     run_id = str(uuid.uuid4())
 
+    constraints = (req.execution_constraints or ExecutionConstraints()).tighten_from_user_message(req.message)
+    if constraints.no_files and req.context_attachments:
+        raise HTTPException(status_code=422, detail="This turn disallows file access. Remove its file attachments.")
+
     context_object_ids = list(dict.fromkeys(req.context_object_ids))
     if context_object_ids and not req.project_name:
         raise HTTPException(
@@ -343,6 +350,10 @@ async def chat_endpoint(
         message_override=req.model_override,
         reasoning_override=req.reasoning_override,
     )
+    if constraints.local_only:
+        from app.models.base import FallbackPolicy, PrivacyPolicy
+        root_context.privacy_requirement = PrivacyPolicy.LOCAL_ONLY
+        root_context.fallback_policy = FallbackPolicy.LOCAL_ONLY
     attachment_titles: dict[str, str] = {}
     if req.context_attachments:
         if not req.project_name:
@@ -397,6 +408,7 @@ async def chat_endpoint(
             "is_lock_all": root_context.is_lock_all,
             "privacy_policy": root_context.privacy_requirement.value,
             "fallback_policy": root_context.fallback_policy.value,
+            "execution_constraints": constraints.model_dump(),
             "require_cloud_confirmation": root_context.require_cloud_confirmation,
             "explicit_model_override": root_context.explicit_model_override,
             "reasoning_policy": root_context.reasoning_policy.value if root_context.reasoning_policy else None,
@@ -445,6 +457,7 @@ async def chat_endpoint(
 
     # 4. Construct initial state for LangGraph
     merged_metadata = dict(req.metadata or {})
+    merged_metadata.pop("delegation_context", None)
     merged_metadata["routing_context_dict"] = root_context.model_dump()
     merged_metadata["profile_id"] = profile.id
     merged_metadata["winning_scope"] = root_context.winning_scope
@@ -464,6 +477,10 @@ async def chat_endpoint(
         metadata=merged_metadata,
     )
     initial_state["context_object_ids"] = context_object_ids
+    initial_state["execution_constraints"] = constraints.model_dump()
+    # Clients sending the control contract use the metadata-first runtime.
+    # Earlier API clients keep their existing tool-discovery behavior.
+    initial_state["autonomous_task"] = req.execution_constraints is not None
     initial_state["context_attachments"] = [
         {
             "object_id": attachment.object_id,

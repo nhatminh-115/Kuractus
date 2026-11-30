@@ -14,6 +14,7 @@ import type {
   AIContextItem,
   ApprovalDetail,
   ChatMessage,
+  ExecutionConstraints,
   ExecutionStep,
   ModelCatalog,
   ReasoningSelection,
@@ -22,6 +23,7 @@ import { ApprovalCard } from '../approvals/ApprovalCard';
 import { AIContextPanel } from './AIContextPanel';
 import { AIRunStrip } from './AIRunStrip';
 import { ExecutionSidecar } from './ExecutionSidecar';
+import { ExecutionLimits } from './ExecutionLimits';
 import { ResponseProvenance } from './ResponseProvenance';
 import { CustomSelect } from '../ui/CustomSelect';
 import { friendlyModelName } from '../../lib/modelName';
@@ -52,10 +54,10 @@ export interface ChatPaneProps {
   onBranchFromMessage?: (message: ChatMessage) => void;
   onContextObjectFocus?: (nodeId: string) => void;
   onAttachRequest?: () => void;
-  onSendMessage?: (text: string, contextObjectIds?: string[], taskType?: 'research' | 'coding' | 'writing', contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
+  onSendMessage?: (text: string, contextObjectIds?: string[], constraints?: ExecutionConstraints, contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
   onCancelRun?: () => Promise<boolean>;
   /** Called when user clicks "Start live chat" from a demo thread. */
-  onStartLiveChat?: (text: string, contextObjectIds?: string[], taskType?: 'research' | 'coding' | 'writing', contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
+  onStartLiveChat?: (text: string, contextObjectIds?: string[], constraints?: ExecutionConstraints, contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
   modelCatalog?: ModelCatalog;
   selectedModel?: string | null;
   selectedReasoning?: ReasoningSelection | null;
@@ -141,6 +143,7 @@ export function ChatPane({
 }: ChatPaneProps) {
   const [openExecution, setOpenExecution] = useState<OpenExecution | null>(null);
   const [draft, setDraft] = useState('');
+  const [constraints, setConstraints] = useState<ExecutionConstraints>({});
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [contextItems, setContextItems] = useState<AIContextItem[]>(() => (suppliedContext ?? []).map((item) => ({ ...item })));
   const [contextOpen, setContextOpen] = useState(false);
@@ -254,6 +257,7 @@ export function ChatPane({
   const submit = useCallback(async () => {
     const prompt = draft.trim();
     if (!prompt || runPhase || runInProgress) return;
+    if (constraints.no_files && includedContext.some((item) => item.fileContentIncluded)) return;
 
     if (onSendMessage && isLiveThread) {
       setDraft('');
@@ -265,7 +269,7 @@ export function ChatPane({
         await onSendMessage(
           prompt,
           includedContext.map((item) => item.nodeId).filter((id): id is string => Boolean(id)),
-          undefined,
+          Object.keys(constraints).length ? constraints : undefined,
           includedContext.filter((item) => item.fileContentIncluded).map((item) => item.nodeId).filter((id): id is string => Boolean(id)),
           selectedModel,
           selectedReasoning,
@@ -327,7 +331,7 @@ export function ChatPane({
         timersRef.current = [];
       }, 1550),
     ];
-  }, [contextTokens, draft, includedContext, isLiveThread, onContextPanelOpenChange, onMessagesChange, onSendMessage, runInProgress, runPhase, selectedModel, selectedReasoning]);
+  }, [constraints, contextTokens, draft, includedContext, isLiveThread, onContextPanelOpenChange, onMessagesChange, onSendMessage, runInProgress, runPhase, selectedModel, selectedReasoning]);
 
 
   return (
@@ -362,7 +366,7 @@ export function ChatPane({
               <button
                 className="demo-start-live-button"
                 type="button"
-                onClick={() => { void onStartLiveChat(draft.trim(), [], undefined, undefined, selectedModel, selectedReasoning); }}
+                onClick={() => { void onStartLiveChat(draft.trim(), [], constraints, undefined, selectedModel, selectedReasoning); }}
               >
                 Start live chat
               </button>
@@ -550,6 +554,7 @@ export function ChatPane({
               </button>
             </div>
             <div className="composer-actions">
+              {isLiveThread ? <ExecutionLimits value={constraints} onChange={setConstraints} /> : null}
               {!availableModels.length && onConnectProvider ? <button className="composer-connect-provider" type="button" onClick={onConnectProvider}>Connect provider</button> : null}
               <div className="composer-ai-controls">
                 <CustomSelect
@@ -571,11 +576,14 @@ export function ChatPane({
                   title={reasoningUnavailable ? 'Choose a model with reasoning controls to set an effort.' : 'Choose reasoning effort for this conversation'}
                 />
               </div>
-              <button className="send-button" type="button" onClick={submit} aria-label="Send" disabled={!draft.trim() || Boolean(runPhase || runInProgress)}>
+              <button className="send-button" type="button" onClick={submit} aria-label="Send" disabled={!draft.trim() || Boolean(runPhase || runInProgress) || Boolean(constraints.no_files && includedContext.some((item) => item.fileContentIncluded))}>
                 <ArrowUp size={17} />
               </button>
             </div>
           </div>
+          {constraints.no_files && includedContext.some((item) => item.fileContentIncluded) ? (
+            <p role="status">Remove the selected file text to send with file access blocked.</p>
+          ) : null}
         </div>
       </div>
 

@@ -4,6 +4,14 @@ export type WorkspaceMode = 'chat' | 'board' | 'split';
 export type AuraWorkMode = 'auto' | 'research' | 'code' | 'write';
 export type ContextScope = 'branch' | 'project' | 'selection' | 'library';
 export type NodeDensity = 'collapsed' | 'compact' | 'full';
+
+export interface ExecutionConstraints {
+  local_only?: boolean;
+  no_files?: boolean;
+  no_code_changes?: boolean;
+  approval_required?: boolean;
+}
+
 export type AuraNodeKind =
   | 'user'
   | 'answer'

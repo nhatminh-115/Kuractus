@@ -41,6 +41,9 @@ where = ["."]
 include = ["app*"]
 exclude = ["docker*", "workspace*", "migrations*", "tests*", "docs*", "scripts*"]
 
+[tool.setuptools.package-data]
+"app.orchestrator" = ["skills/*.md"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

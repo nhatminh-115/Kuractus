@@ -5,6 +5,7 @@ import {
   RoutingConfirmationDecisionResponse,
   ChatResponse,
   ChatContextAttachment,
+  ExecutionConstraints,
   MemoryItem,
   ModelCatalog,
   ModelProbeResponse,
@@ -802,7 +803,7 @@ export const api = {
     modelOverride?: string | null,
     reasoningOverride?: ReasoningSelection | null,
     contextObjectIds: string[] = [],
-    taskType?: 'research' | 'coding' | 'writing' | null,
+    constraints: ExecutionConstraints = {},
     contextAttachments: ChatContextAttachment[] = [],
     clientTurnId?: string,
   ): Promise<ChatResponse> {
@@ -811,6 +812,7 @@ export const api = {
       session_id: sessionId,
       client_turn_id: turnId,
       message,
+      execution_constraints: constraints,
     };
     if (projectName) {
       payload.project_name = projectName;
@@ -822,7 +824,6 @@ export const api = {
     if (reasoningOverride && (reasoningOverride !== 'auto' || modelOverride)) payload.reasoning_override = reasoningOverride;
     if (contextObjectIds.length > 0) payload.context_object_ids = [...new Set(contextObjectIds)];
     if (contextAttachments.length > 0) payload.context_attachments = contextAttachments;
-    if (taskType) payload.task_type = taskType;
 
     const request = {
       method: 'POST',

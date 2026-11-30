@@ -30,11 +30,35 @@ React/Vite workspace
     → execution, trace events, and persisted workspace objects
 ```
 
-The API creates or loads the session, attaches an explicitly named project,
-resolves the routing profile and scope, persists a run snapshot, and invokes
-the graph. Specialist runtimes run as children of the root run; they do not
-form a peer-agent swarm. The Coding Specialist and Research Specialist receive
-separate capability scopes, and specialists cannot recursively delegate.
+Home and Chat send the prompt, selected model and reasoning, and per-turn
+execution constraints. The API creates or loads the session, resolves project
+scope and the routing profile, and persists the effective controls before
+invoking the graph. API clients opt in with `execution_constraints: {}`
+or set `local_only`, `no_files`, `no_code_changes`, or `approval_required`.
+Earlier API clients and checkpoints continue to accept the legacy contract.
+
+```mermaid
+flowchart LR
+    Input[Prompt and run limits] --> Context[Compile scoped context and privacy]
+    Context --> Root[Root model and skill metadata]
+    Root -->|Direct answer| Store[Persist outcome]
+    Root -->|Prepare task or request tool| Guard[Validate scope, schema and permission]
+    Guard -->|Approval required| Approval[Durable approval]
+    Guard -->|Allowed| Tool[Load skill or execute scoped tool]
+    Approval --> Tool
+    Tool --> Observe[Record observation and plan progress]
+    Observe --> Root
+    Root -->|Final answer after checks| Store
+```
+
+Simple requests can finish in one model call. The root initially sees skill
+metadata and a task preparation tool. Preparation loads selected coding,
+research, or writing instructions and resolves tool schemas using the
+capability registry. Dependent work uses an ordered plan in the checkpoint.
+A tool-backed step requires a successful observation from the run before it
+can be recorded as verified. A run with pending or blocked steps is reported
+as incomplete. Coding and research specialists remain available for complex
+work. They inherit their parent run's limits and cannot delegate further.
 
 ## Persistence boundaries
 

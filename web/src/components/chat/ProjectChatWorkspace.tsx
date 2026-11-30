@@ -1,7 +1,7 @@
 import { Check, MessageSquarePlus, Pin, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { projectArtifacts, type ChatThreadRecord, type LibraryItem, type ProjectRecord, type WorkspaceNote } from '../../data/workspaceData';
-import type { AIContextItem, ApprovalDetail, ChatMessage, ModelCatalog, ReasoningSelection, WorkspaceObject } from '../../types';
+import type { AIContextItem, ApprovalDetail, ChatMessage, ExecutionConstraints, ModelCatalog, ReasoningSelection, WorkspaceObject } from '../../types';
 import { api } from '../../services/api';
 import { getLocalFile } from '../../lib/localFiles';
 import { MAX_LOCAL_DOCX_BYTES } from '../../lib/docxText';
@@ -94,9 +94,9 @@ export interface ProjectChatWorkspaceProps {
   onBranchFromMessage?: (message: ChatMessage) => void;
   onContextObjectFocus?: (nodeId: string) => void;
   onAttachRequest?: () => void;
-  onSendMessage?: (text: string, contextObjectIds?: string[], taskType?: 'research' | 'coding' | 'writing', contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
+  onSendMessage?: (text: string, contextObjectIds?: string[], constraints?: ExecutionConstraints, contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
   onCancelRun?: () => Promise<boolean>;
-  onStartLiveChat?: (text: string, contextObjectIds?: string[], taskType?: 'research' | 'coding' | 'writing', contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
+  onStartLiveChat?: (text: string, contextObjectIds?: string[], constraints?: ExecutionConstraints, contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => Promise<void>;
   modelCatalog?: ModelCatalog;
   selectedModel?: string | null;
   selectedReasoning?: ReasoningSelection | null;
