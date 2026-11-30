@@ -31,7 +31,8 @@ def test_backup_archive_accepts_supported_database_and_workspace(tmp_path):
     "workspace/../../outside.txt",
     "C:/Windows/win.ini",
     "\\\\server\\share\\file.txt",
-    "config/mcp_servers.json",
+    "config/provider-key.json",
+    "library-blobs/unexpected.txt",
     "database/unexpected.sql",
 ])
 def test_backup_archive_rejects_unsafe_or_unrecognized_entries(tmp_path, name):

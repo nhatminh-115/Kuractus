@@ -8,7 +8,9 @@ from app.memory.embeddings.base import (
     EmbeddingProvider,
     EmbeddingRequest,
     EmbeddingResult,
+    EmbeddingUnavailableError,
 )
+from app.memory.embeddings.local_provider import LocalEmbeddingProvider
 from app.memory.embeddings.mock_provider import MockEmbeddingProvider
 from app.memory.embeddings.openai_provider import OpenAIEmbeddingProvider
 
@@ -42,13 +44,15 @@ class EmbeddingRouter:
                 self.register_provider(name, provider)
         else:
             # Default initialization from settings
-            self.register_provider(
-                "mock",
-                MockEmbeddingProvider(
-                    dimension=settings.EMBEDDING_DIMENSION,
-                    model_name=settings.EMBEDDING_MODEL_NAME,
-                ),
-            )
+            self.register_provider("local", LocalEmbeddingProvider(settings.LOCAL_EMBEDDING_MODEL_DIR))
+            if self._default_provider == "mock":
+                self.register_provider(
+                    "mock",
+                    MockEmbeddingProvider(
+                        dimension=settings.EMBEDDING_DIMENSION,
+                        model_name=settings.EMBEDDING_MODEL_NAME,
+                    ),
+                )
             self.register_provider(
                 "openai",
                 OpenAIEmbeddingProvider(
@@ -68,6 +72,8 @@ class EmbeddingRouter:
 
     def get_provider(self, name: Optional[str] = None) -> EmbeddingProvider:
         provider_name = name or self._default_provider
+        if provider_name == "disabled":
+            raise EmbeddingUnavailableError("Semantic embeddings are disabled.")
         if provider_name not in self._providers:
             raise AURAError(f"Embedding provider '{provider_name}' is not registered.")
         return self._providers[provider_name]
@@ -78,7 +84,7 @@ class EmbeddingRouter:
 
     @property
     def current_model_name(self) -> str:
-        return self.get_provider().model_name
+        return self.get_provider().storage_identity
 
     @property
     def current_dimension(self) -> int:
@@ -96,11 +102,19 @@ class EmbeddingRouter:
         result = await provider.embed(EmbeddingRequest(texts=texts))
 
         # Validate that the returned dimension strictly matches expectations
-        if result.dimension != provider.dimension:
+        if (
+            result.model != provider.model_name or result.dimension != provider.dimension
+            or len(result.embeddings) != len(texts)
+            or any(len(vector) != provider.dimension for vector in result.embeddings)
+        ):
             raise EmbeddingModelMismatchError(
                 f"Embedding dimension mismatch: expected {provider.dimension}, got {result.dimension}"
             )
         return result
+
+    async def embed_document(self, text: str, privacy_requirement: Optional[str] = None) -> List[float]:
+        """Index a stored passage using the selected model's document path."""
+        return (await self.embed([text], privacy_requirement=privacy_requirement)).embeddings[0]
 
     async def embed_query(
         self,
@@ -138,7 +152,7 @@ class EmbeddingRouter:
             raise EmbeddingModelMismatchError(
                 f"Vector dimension {len(vector)} does not match active embedding model dimension {provider.dimension}"
             )
-        if model_name and model_name != provider.model_name:
+        if model_name and model_name != provider.storage_identity:
             raise EmbeddingModelMismatchError(
                 f"Vector model '{model_name}' does not match active model '{provider.model_name}'. Re-embedding required."
             )

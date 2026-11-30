@@ -243,6 +243,12 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
         connection.close()
     (workspace / "note.md").write_text("backup version", encoding="utf-8")
     (configuration / "desktop-preferences.json").write_text('{"provider":"unconfigured"}', encoding="utf-8")
+    file_id = "c725577e-9052-4592-8b0e-a22f801ba972"
+    library = local_data / "library-blobs"
+    library.mkdir()
+    (library / file_id).write_bytes(b"imported binary\x00file")
+    mcp = b'{"mcpServers":{"project":{"command":"local-tool","enabled":true}}}'
+    (configuration / "mcp_servers.json").write_bytes(mcp)
 
     monkeypatch.setenv("DATABASE_URL", _sqlite_async_url(database))
     monkeypatch.setenv("AURA_DESKTOP_LOCAL_DATA_DIR", str(local_data))
@@ -252,13 +258,15 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     backup_path = tmp_path / "verified.aurabackup"
     result = create_backup(backup_path)
 
-    assert result["backup_format_version"] == 2
+    assert result["backup_format_version"] == 3
     with zipfile.ZipFile(backup_path) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["application_version"] == "0.2.0"
         assert manifest["database_schema_version"]
         assert "database/kuractus.sqlite3" in archive.namelist()
         assert "database/aura_checkpoints.db" in archive.namelist()
+        assert archive.read(f"library-blobs/{file_id}") == b"imported binary\x00file"
+        assert archive.read("config/mcp_servers.json") == mcp
 
     engine = create_engine(f"sqlite:///{database.resolve().as_posix()}")
     with Session(engine) as session:
@@ -289,6 +297,18 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     assert (workspace / "note.md").read_text(encoding="utf-8") == "backup version"
     assert json.loads((configuration / "desktop-preferences.json").read_text(encoding="utf-8"))["provider"] == "unconfigured"
     assert Path(restored["safety_backup"]).is_file()
+
+    other = tmp_path / "second-profile"
+    other_config = tmp_path / "second-profile-config"
+    monkeypatch.setenv("DATABASE_URL", _sqlite_async_url(other / "kuractus.sqlite3"))
+    monkeypatch.setenv("AURA_DESKTOP_LOCAL_DATA_DIR", str(other))
+    monkeypatch.setenv("AURA_WORKSPACE_ROOT", str(other / "workspace"))
+    monkeypatch.setenv("CHECKPOINT_DB_PATH", str(other / "checkpoints" / "aura_checkpoints.db"))
+    monkeypatch.setenv("AURA_DESKTOP_CONFIG_DIR", str(other_config))
+    assert restore_backup(backup_path)["restored"]
+    assert (other / "library-blobs" / file_id).read_bytes() == b"imported binary\x00file"
+    assert (other_config / "mcp_servers.restored.json").read_bytes() == mcp
+    assert not (other_config / "mcp_servers.json").exists()
 
 
 

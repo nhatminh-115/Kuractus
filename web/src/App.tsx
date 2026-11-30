@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ExecutionConstraints } from './types';
+import type { ExecutionConstraints, LibraryPrivacy } from './types';
 import { AuraCommandPalette } from './components/chat/AuraCommandPalette';
 import { ProjectChatWorkspace } from './components/chat/ProjectChatWorkspace';
 import { ApiAccessDialog } from './components/global/ApiAccessDialog';
@@ -30,7 +30,7 @@ import {
   type ProjectRecord,
   type WorkspaceNote,
 } from './data/workspaceData';
-import { deleteLocalFile, getLocalFile, putLocalFile } from './lib/localFiles';
+import { deleteLocalFile, getLocalFile, migrateDesktopLibrary, putLocalFile } from './lib/localFiles';
 import { extractDocxText, MAX_LOCAL_DOCX_BYTES } from './lib/docxText';
 import { extractXlsxText, MAX_LOCAL_XLSX_BYTES } from './lib/xlsxText';
 import { extractPdfText, MAX_CONTEXT_FILE_CHARS, MAX_LOCAL_PDF_BYTES } from './lib/pdfText';
@@ -274,7 +274,9 @@ function workspaceLibraryFromRecord(record: WorkspaceLibraryReferenceRecord, pro
     revision: record.revision,
     size: record.size ?? undefined,
     mimeType: record.mime_type ?? undefined,
-    blobKey: `local-${record.id}`,
+    blobKey: record.storage_status === 'requires_original' ? undefined : `local-${record.id}`,
+    privacyPolicy: record.privacy_policy,
+    storageStatus: record.storage_status,
   };
 }
 
@@ -288,6 +290,7 @@ function workspaceLibraryPayload(item: LibraryItem, projectCatalog: ProjectRecor
     project_names: (item.projectLinks ?? []).map((id) => projectCatalog.find((project) => project.id === id)?.name ?? id),
     size: item.size,
     mime_type: item.mimeType,
+    privacy_policy: item.privacyPolicy,
   };
 }
 
@@ -1210,16 +1213,34 @@ export default function App() {
     openOrActivateTab({ id: `file-${preview.id}`, title: preview.name, subtitle: preview.virtualPath, kind: 'file', surface: 'file-viewer', previewId: preview.id });
   }, [openOrActivateTab]);
 
+  useEffect(() => {
+    if (runtimePhase !== 'ready' || !isTauri()) return;
+    let active = true;
+    void migrateDesktopLibrary().then((migrated) => {
+      if (!active || !migrated.length) return;
+      const ids = new Set(migrated);
+      const promote = (items: LibraryItem[]) => items.map((item) => ids.has(item.id)
+        ? { ...item, blobKey: `local-${item.id}`, storageStatus: 'desktop' as const }
+        : item);
+      setLibraryItems(promote);
+      setLibrarySearch((current) => ({ ...current, items: promote(current.items) }));
+    }).catch(() => {
+      // The original browser copy stays available. Backup will retry migration.
+    });
+    return () => { active = false; };
+  }, [runtimePhase]);
+
   const handleLibraryItem = useCallback(async (item: LibraryItem) => {
-    if (item.blobKey) {
+    const blobKey = item.blobKey ?? (item.storageStatus === 'requires_original' ? `local-${item.id}` : undefined);
+    if (blobKey) {
       try {
-        const blob = await getLocalFile(item.blobKey);
+        const blob = await getLocalFile(blobKey);
         if (!blob) throw new Error('Local file blob was not found');
         const url = URL.createObjectURL(blob);
         openFilePreview({ id: item.id, name: item.name, url, mimeType: item.mimeType || blob.type || 'application/octet-stream', virtualPath: `Library / ${item.collection} / ${item.name}` });
         return;
       } catch {
-        pushToast('Could not open local file', 'The metadata exists, but the browser-local blob is unavailable. Re-import the file.');
+        pushToast('Could not open local file', 'Reconnect the original file from the Library file actions.');
         return;
       }
     }
@@ -1301,9 +1322,11 @@ export default function App() {
           size: file.size,
           mimeType: file.type || undefined,
           blobKey,
+          privacyPolicy: 'local_only',
+          storageStatus: isTauri() ? 'desktop' : 'browser_local',
         });
       } catch {
-        pushToast('Import failed', `Could not store ${file.name} in browser-local storage.`);
+        pushToast('Import failed', `Could not store ${file.name} in the local Library.`);
       }
     }
     if (imported.length) {
@@ -1315,13 +1338,46 @@ export default function App() {
           savedCount += 1;
           setLibraryItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, revision: saved.revision, syncState: 'synced' } : entry));
         } catch (error) {
-          pushToast('File stays on this browser', `${item.name} could not sync its reference: ${executionErrorText(error)}`);
+          pushToast('File saved locally', `${item.name} could not sync its reference: ${executionErrorText(error)}`);
         }
       }
-      pushToast(`${imported.length} file${imported.length === 1 ? '' : 's'} added`, `${savedCount} reference${savedCount === 1 ? '' : 's'} saved to the workspace graph; file contents remain in this browser.`);
+      pushToast(`${imported.length} file${imported.length === 1 ? '' : 's'} added`, `${savedCount} reference${savedCount === 1 ? '' : 's'} saved to the workspace graph. File contents stay in the local Library.`);
     }
     return imported;
   }, [projectCatalog, pushToast]);
+
+  const changeLibraryPrivacy = useCallback(async (item: LibraryItem, privacyPolicy: LibraryPrivacy) => {
+    if (item.revision === undefined) return;
+    try {
+      const saved = await api.updateWorkspaceLibraryReference(
+        item.id, workspaceLibraryPayload({ ...item, privacyPolicy }, projectCatalog), item.revision,
+      );
+      const refreshed = workspaceLibraryFromRecord(saved, projectCatalog);
+      const replace = (current: LibraryItem[]) => current.map((entry) => entry.id === item.id ? refreshed : entry);
+      setLibraryItems(replace);
+      setLibrarySearch((current) => ({ ...current, items: replace(current.items) }));
+    } catch (error) {
+      pushToast('File privacy was not saved', executionErrorText(error));
+    }
+  }, [projectCatalog, pushToast]);
+
+  const reconnectLibraryFile = useCallback(async (item: LibraryItem, file: File) => {
+    if (item.size !== undefined && file.size !== item.size) {
+      pushToast('Choose the original file', 'The selected file size differs from the saved reference.');
+      return;
+    }
+    try {
+      const key = `local-${item.id}`;
+      await putLocalFile(key, file);
+      const replace = (current: LibraryItem[]) => current.map((entry) => entry.id === item.id
+        ? { ...entry, blobKey: key, storageStatus: 'desktop' as const }
+        : entry);
+      setLibraryItems(replace);
+      setLibrarySearch((current) => ({ ...current, items: replace(current.items) }));
+    } catch (error) {
+      pushToast('Could not reconnect file', executionErrorText(error));
+    }
+  }, [pushToast]);
 
   const toggleProjectLink = useCallback(async (itemId: string, projectId: string, candidate?: LibraryItem) => {
     const item = libraryItems.find((entry) => entry.id === itemId) ?? candidate;
@@ -1777,6 +1833,10 @@ export default function App() {
         ...contextFileContentIds,
         ...(currentThread?.initialContextFileContentIds ?? []),
       ])];
+      if (constraints?.no_files && uniqueContextFileIds.length) {
+        pushToast('File access is blocked', 'Remove the selected file text before sending.');
+        return;
+      }
       try {
         contextAttachments.push(...await buildContextAttachments(uniqueContextFileIds, libraryItems));
       } catch (error) {
@@ -1951,6 +2011,10 @@ export default function App() {
       if (!activeProjectId || !activeProject) return;
       const promptText = text.trim();
       const uniqueContextFileIds = [...new Set(contextFileContentIds)];
+      if (constraints?.no_files && uniqueContextFileIds.length) {
+        pushToast('File access is blocked', 'Remove the selected file text before sending.');
+        return;
+      }
       let contextAttachments: ChatContextAttachment[] = [];
       try {
         contextAttachments = await buildContextAttachments(uniqueContextFileIds, libraryItems);
@@ -3452,6 +3516,8 @@ export default function App() {
             onImportFiles={(files) => void importFiles(files)}
             onToggleProjectLink={toggleProjectLink}
             onRemoveItem={(item) => void removeLibraryItem(item)}
+            onChangePrivacy={(item, privacy) => void changeLibraryPrivacy(item, privacy)}
+            onReconnectFile={(item, file) => void reconnectLibraryFile(item, file)}
             onConnectFolder={() => void connectFolder()}
             onOpenConnection={openConnection}
             onDisconnectConnection={(connection) => void disconnectConnection(connection)}

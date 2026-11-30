@@ -192,7 +192,8 @@ export function ChatPane({
     description: `${provider.kind === 'local' ? 'On this device' : 'Cloud model'}${model.context_window ? ` · ${Math.round(model.context_window / 1000)}k context` : ''}`,
     disabled: false,
   })));
-  const [selectedProviderId, selectedModelId] = selectedModel?.split(':') ?? [];
+  const [selectedProviderId, ...modelParts] = selectedModel?.split(':') ?? [];
+  const selectedModelId = modelParts.join(':');
   const selectedModelInfo = selectedProviderId && selectedModelId
     ? modelProviders.find((provider) => provider.id === selectedProviderId)?.models?.find((model) => model.id === selectedModelId)
     : undefined;

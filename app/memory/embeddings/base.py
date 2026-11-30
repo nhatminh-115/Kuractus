@@ -3,6 +3,11 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional
 from pydantic import BaseModel, Field
+from app.core.errors import AuraError
+
+
+class EmbeddingUnavailableError(AuraError):
+    """The configured embedding runtime cannot supply a real vector."""
 
 
 class EmbeddingRequest(BaseModel):
@@ -45,6 +50,11 @@ class EmbeddingProvider(ABC):
     def privacy_status(self) -> str:
         """Data boundary for this provider: local, airgap, cloud, or unknown."""
         return "unknown"
+
+    @property
+    def storage_identity(self) -> str:
+        """Persisted identity used for vector comparison."""
+        return self.model_name
 
     @abstractmethod
     async def embed(self, request: EmbeddingRequest) -> EmbeddingResult:

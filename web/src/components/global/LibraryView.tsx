@@ -23,6 +23,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryItem, ProjectRecord } from '../../data/workspaceData';
 import type { DirectoryConnection } from '../../lib/folderConnections';
+import type { LibraryPrivacy } from '../../types';
 import { ResearchRadarPanel } from './ResearchRadarPanel';
 
 type LibraryViewMode = 'list' | 'grid';
@@ -37,6 +38,8 @@ interface LibraryViewProps {
   onImportFiles: (files: File[]) => void;
   onToggleProjectLink: (itemId: string, projectId: string) => void;
   onRemoveItem: (item: LibraryItem) => void;
+  onChangePrivacy?: (item: LibraryItem, privacy: LibraryPrivacy) => void;
+  onReconnectFile?: (item: LibraryItem, file: File) => void;
   onConnectFolder: () => void;
   onOpenConnection: (connection: DirectoryConnection) => void;
   onDisconnectConnection: (connection: DirectoryConnection) => void;
@@ -83,6 +86,8 @@ export function LibraryView({
   onImportFiles,
   onToggleProjectLink,
   onRemoveItem,
+  onChangePrivacy,
+  onReconnectFile,
   onConnectFolder,
   onOpenConnection,
   onDisconnectConnection,
@@ -141,7 +146,7 @@ export function LibraryView({
         <div>
           <span className="eyebrow">PERSONAL LIBRARY</span>
           <h1>Your files can stay where they already live.</h1>
-          <p>Connect real folders from anywhere on your computer, or import individual files into Kuractus's browser-local index. Projects and collections only reference them.</p>
+          <p>Connect a folder or import files into your local Library. Link files to projects to use them as context.</p>
         </div>
         <div className="library-header-actions">
           <input
@@ -225,7 +230,7 @@ export function LibraryView({
                   <span className="library-item__copy">
                     <strong>{item.name}</strong>
                     <small>{item.detail}</small>
-                    <span>{item.collection} · {item.updated}{formatSize(item.size) ? ` · ${formatSize(item.size)}` : ''}</span>
+                    <span>{item.collection} · {item.updated}{formatSize(item.size) ? ` · ${formatSize(item.size)}` : ''}{item.privacyPolicy === 'local_only' ? ' · Local only' : ''}{item.storageStatus === 'requires_original' ? ' · Original file needed' : ''}</span>
                   </span>
                 </button>
 
@@ -239,6 +244,20 @@ export function LibraryView({
 
                 {menuId === item.id ? (
                   <div className="library-action-popover">
+                    {item.syncState === 'synced' && onChangePrivacy ? (
+                      <label>File privacy <select aria-label={`Privacy for ${item.name}`} value={item.privacyPolicy ?? 'internal'} onChange={(event) => onChangePrivacy(item, event.target.value as LibraryPrivacy)}>
+                        <option value="local_only">Local only</option>
+                        <option value="confidential">Confidential</option>
+                        <option value="internal">Internal</option>
+                        <option value="public">Public</option>
+                      </select></label>
+                    ) : null}
+                    {item.storageStatus === 'requires_original' && onReconnectFile ? (
+                      <label>Reconnect original <input type="file" onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        if (file) onReconnectFile(item, file);
+                      }} /></label>
+                    ) : null}
                     <button type="button" onClick={() => { onOpenItem(item); setMenuId(null); }}><ExternalLink size={15} /><span><strong>Open</strong><small>Open this file or artifact</small></span></button>
                     <button type="button" className="is-danger" onClick={() => { onRemoveItem(item); setMenuId(null); }}><Trash2 size={15} /><span><strong>Remove from Library</strong><small>{item.source === 'imported' ? 'Delete Kuractus’s indexed copy, not an external folder' : 'Remove this reference from the prototype'}</small></span></button>
                   </div>

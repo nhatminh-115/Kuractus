@@ -36,6 +36,7 @@
     "longDescription": "A durable personal AI workspace that runs on your Windows PC.",
     "resources": {
       "binaries/kuractus-api.exe": "kuractus-api.exe",
+      "binaries/embedding/": "embedding/",
       "../runtime/compose.yaml": "runtime/compose.yaml"
     },
     "windows": {

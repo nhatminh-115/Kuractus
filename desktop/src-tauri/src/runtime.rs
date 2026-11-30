@@ -41,6 +41,7 @@ pub struct RuntimeSnapshot {
     pub close_to_tray: bool,
     pub autostart: bool,
     pub notifications: bool,
+    pub research_mode: String,
     pub has_provider_key: bool,
     pub provider_connections: Vec<ProviderConnectionStatus>,
     pub active_provider_connection_id: Option<String>,
@@ -82,6 +83,7 @@ pub struct DesktopPreferences {
     pub close_to_tray: bool,
     pub autostart: bool,
     pub notifications: bool,
+    pub research_mode: String,
     pub global_shortcut: String,
     #[serde(default)]
     pub provider_connections: Vec<ProviderConnection>,
@@ -98,6 +100,7 @@ impl Default for DesktopPreferences {
             close_to_tray: true,
             autostart: false,
             notifications: false,
+            research_mode: "offline".into(),
             global_shortcut: "CommandOrControl+Alt+A".into(),
             provider_connections: Vec::new(),
             active_provider_connection_id: None,
@@ -327,6 +330,7 @@ impl DesktopRuntime {
             close_to_tray: preferences.close_to_tray,
             autostart: preferences.autostart,
             notifications: preferences.notifications,
+            research_mode: preferences.research_mode.clone(),
             has_provider_key: active_provider_connection_id
                 .as_deref()
                 .and_then(|id| {
@@ -613,6 +617,11 @@ impl DesktopRuntime {
             return Err(message);
         }
         let sidecar_env = |command: &mut Command| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000000);
+            }
             command
                 .env("DESKTOP_MODE", "true")
                 .env("AURA_API_TOKEN", api_token.as_str())
@@ -629,27 +638,38 @@ impl DesktopRuntime {
                     "CORS_ALLOWED_ORIGINS",
                     "http://tauri.localhost,https://tauri.localhost,tauri://localhost",
                 )
-                .env("EMBEDDING_PROVIDER", "mock")
+                .env("EMBEDDING_PROVIDER", "local")
+                .env("LOCAL_EMBEDDING_MODEL_DIR", resource_dir.join("embedding"))
                 .env("MODEL_PROVIDER", &settings.provider)
-                .env("OPENAI_BASE_URL", &settings.base_url)
-                .env("OPENAI_MODEL_NAME", &settings.model)
                 .env(
-                    "OPENAI_API_KEY",
-                    if settings.provider == "anthropic" {
-                        ""
+                    "RESEARCH_PROVIDER_MODE",
+                    if settings.research_mode == "live" {
+                        "live"
                     } else {
-                        provider_key.as_str()
+                        "offline"
                     },
-                )
-                .env(
-                    "ANTHROPIC_API_KEY",
-                    if settings.provider == "anthropic" {
-                        provider_key.as_str()
-                    } else {
-                        ""
-                    },
-                )
-                .env("ANTHROPIC_BASE_URL", &settings.base_url);
+                );
+            for prefix in ["OPENAI", "ANTHROPIC", "GEMINI", "LOCAL_MODEL"] {
+                command.env(format!("{prefix}_API_KEY"), "");
+            }
+            let prefix = match settings.provider.as_str() {
+                "openai" => Some("OPENAI"),
+                "anthropic" => Some("ANTHROPIC"),
+                "gemini" => Some("GEMINI"),
+                "local" => Some("LOCAL_MODEL"),
+                _ => None,
+            };
+            if let Some(prefix) = prefix {
+                let model_key = if prefix == "LOCAL_MODEL" {
+                    "LOCAL_MODEL_NAME".to_owned()
+                } else {
+                    format!("{prefix}_MODEL_NAME")
+                };
+                command
+                    .env(format!("{prefix}_API_KEY"), provider_key.as_str())
+                    .env(format!("{prefix}_BASE_URL"), &settings.base_url)
+                    .env(model_key, &settings.model);
+            }
         };
         let migration = Command::new(&sidecar);
         let mut migration = migration;
@@ -680,11 +700,6 @@ impl DesktopRuntime {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            process.creation_flags(0x08000000);
-        }
         let mut child = process
             .spawn()
             .map_err(|error| format!("Could not start the Kuractus runtime: {error}"))?;
@@ -765,7 +780,7 @@ impl DesktopRuntime {
                 "CORS_ALLOWED_ORIGINS",
                 "http://tauri.localhost,https://tauri.localhost,tauri://localhost",
             )
-            .env("EMBEDDING_PROVIDER", "mock")
+            .env("EMBEDDING_PROVIDER", "disabled")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1405,6 +1420,7 @@ pub async fn desktop_save_windows_preferences(
     autostart: bool,
     notifications: bool,
     global_shortcut: String,
+    research_mode: Option<String>,
     runtime: State<'_, DesktopRuntime>,
     app: AppHandle,
 ) -> Result<RuntimeSnapshot, String> {
@@ -1413,12 +1429,23 @@ pub async fn desktop_save_windows_preferences(
     }
     let runtime = runtime.inner().clone();
     let mut preferences = runtime.settings();
+    let research_mode = research_mode.unwrap_or_else(|| preferences.research_mode.clone());
+    if !matches!(research_mode.as_str(), "offline" | "live") {
+        return Err("Choose offline or live research.".into());
+    }
+    let research_changed = preferences.research_mode != research_mode;
+    preferences.research_mode = research_mode;
     preferences.close_to_tray = close_to_tray;
     preferences.autostart = autostart;
     preferences.notifications = notifications;
     preferences.global_shortcut = global_shortcut;
     DesktopRuntime::save_preferences(&app, &preferences)?;
     runtime.apply_preferences(preferences);
+    if research_changed && matches!(runtime.snapshot().phase, RuntimePhase::Ready) {
+        return tauri::async_runtime::spawn_blocking(move || runtime.restart(&app))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     Ok(runtime.snapshot())
 }
 

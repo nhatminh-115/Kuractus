@@ -9,6 +9,7 @@ import { Activity, Archive, CircleAlert, Cog, Database, FolderSync, Power, Refre
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { toDesktopDroppedFile, type DesktopDroppedFilePayload } from '../../lib/desktopDrop';
+import { migrateDesktopLibrary } from '../../lib/localFiles';
 import { api, setApiToken } from '../../services/api';
 import type { ModelCatalog } from '../../types';
 import { friendlyModelName } from '../../lib/modelName';
@@ -28,6 +29,7 @@ interface RuntimeSnapshot {
   closeToTray: boolean;
   autostart: boolean;
   notifications: boolean;
+  researchMode?: 'offline' | 'live';
   globalShortcut: string;
   hasProviderKey: boolean;
   providerConnections?: ApiConnection[];
@@ -81,6 +83,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const [settingsSection, setSettingsSection] = useState<'provider' | 'desktop'>('desktop');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [memoryIndexStatus, setMemoryIndexStatus] = useState('');
   const [provider, setProvider] = useState<ProviderType>('unconfigured');
   const [connectionId, setConnectionId] = useState('__new__');
   const [providerName, setProviderName] = useState('');
@@ -93,6 +96,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const [closeToTray, setCloseToTray] = useState(true);
   const [autostart, setAutostart] = useState(false);
   const [notifications, setNotifications] = useState(false);
+  const [researchMode, setResearchMode] = useState<'offline' | 'live'>('offline');
   const [globalShortcut, setGlobalShortcut] = useState('CommandOrControl+Alt+A');
   const previousReady = useRef(false);
   const previousRunEvents = useRef(new Map<string, { status: string; approvalPending: boolean }>());
@@ -129,6 +133,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       setCloseToTray(next.closeToTray);
       setAutostart(next.autostart);
       setNotifications(next.notifications);
+      setResearchMode(next.researchMode ?? 'offline');
       setGlobalShortcut(next.globalShortcut ?? 'CommandOrControl+Alt+A');
       settingsHydrated.current = true;
     }
@@ -277,11 +282,34 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     finally { setBusy(false); }
   };
 
+  const reindexMemories = async () => {
+    setBusy(true);
+    setError(null);
+    setMemoryIndexStatus('Reindexing with the local model…');
+    try {
+      let updated = 0;
+      let remaining: number;
+      do {
+        const result = await api.reindexLocalMemories();
+        updated += result.updated;
+        remaining = result.remaining;
+        setMemoryIndexStatus(`Updated ${updated} memories. ${remaining} remaining.`);
+        if (!result.updated) break;
+      } while (remaining > 0);
+    } catch (failure) {
+      setMemoryIndexStatus('');
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const createBackup = async () => {
     setBusy(true);
     setError(null);
     window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
     try {
+      await migrateDesktopLibrary();
       setSnapshot(await invoke<RuntimeSnapshot>('desktop_create_backup'));
     } catch (cause) {
       window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
@@ -292,7 +320,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
 
   const restoreBackup = async () => {
     const accepted = await confirm(
-      'Restoring replaces the Kuractus database, workspace files and checkpoints with the selected backup. Kuractus creates a safety backup when the current databases are readable; if they are damaged or missing, remaining local files are preserved in a recovery folder. Continue?',
+      'Restoring replaces the Kuractus database, workspace files, imported Library copies, and checkpoints. Kuractus saves a safety backup or keeps the previous files in a recovery folder. Continue?',
       { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
     );
     if (!accepted) return;
@@ -324,6 +352,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
         autostart,
         notifications,
         globalShortcut,
+        researchMode,
       });
       setSnapshot(next);
       if (notifications) {
@@ -523,10 +552,12 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
             </div>
             <div className="desktop-backup-actions">
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void createBackup()}><Archive size={14} /> Create local backup</button>
-              <button className="secondary-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
+              <button className="secondary-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping'} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
+              <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void reindexMemories()}><Database size={14} /> Reindex semantic memory</button>
               <small>Includes the SQLite database, checkpoints, workspace files and settings. Windows Credential Manager secrets are excluded.</small>
             </div>
             {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>Import the legacy PostgreSQL database into SQLite. This one-time import uses Docker and preserves the old volume.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button></div> : null}
+            {memoryIndexStatus ? <p role="status">{memoryIndexStatus}</p> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
             </> : null}
             <form className="desktop-settings-form" onSubmit={(event) => { if (settingsSection === 'provider') event.preventDefault(); else void saveSettings(event); }}>
@@ -566,6 +597,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
                 <label><span><strong>Start with Windows</strong><small>Disabled by default.</small></span><input type="checkbox" checked={autostart} onChange={(event) => setAutostart(event.target.checked)} /></label>
                 <label><span><strong>Desktop notifications</strong><small>Uses generic text; no chat content is included.</small></span><input type="checkbox" checked={notifications} onChange={(event) => setNotifications(event.target.checked)} /></label>
                 <label><span><strong>Global shortcut</strong><small>Show the Kuractus window.</small></span><select value={globalShortcut} onChange={(event) => setGlobalShortcut(event.target.value)}><option value="CommandOrControl+Alt+A">Ctrl + Alt + A</option><option value="CommandOrControl+Shift+A">Ctrl + Shift + A</option><option value="none">Disabled</option></select></label>
+                <label><span><strong>Research sources</strong><small>Live research sends allowed queries to Semantic Scholar, arXiv and Crossref.</small></span><select aria-label="Research sources" value={researchMode} onChange={(event) => setResearchMode(event.target.value === 'live' ? 'live' : 'offline')}><option value="offline">Offline workspace context</option><option value="live">Live scholarly search</option></select></label>
               </div>
               <footer className="desktop-panel__footer"><span><Cog size={14} /> PostgreSQL data stays in its existing Docker volume.</span><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save desktop settings'}</button></footer>
               </>}

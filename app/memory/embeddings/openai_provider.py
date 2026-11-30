@@ -1,6 +1,7 @@
 """OpenAI-compatible embedding provider for production vector generation."""
 
 from typing import List, Optional
+import hashlib
 import httpx
 from app.core.errors import AURAError
 from app.memory.embeddings.base import (
@@ -40,6 +41,13 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
     @property
     def model_name(self) -> str:
         return self._model_name
+
+    @property
+    def storage_identity(self) -> str:
+        # Older rows can carry an identical bare model name from a mock
+        # provider. Also distinguish compatible endpoints behind that name.
+        identity = hashlib.sha256(f"{self._base_url}\n{self.model_name}".encode()).hexdigest()
+        return f"openai:{identity[:32]}"
 
     @property
     def dimension(self) -> int:

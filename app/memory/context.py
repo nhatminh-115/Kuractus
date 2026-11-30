@@ -11,6 +11,7 @@ from app.memory.base import MemoryService, MemoryType
 from app.memory.context_compiler import PRIVACY_REQUIREMENT_ORDER, stricter_privacy_requirement
 from app.memory.context_engineering import ContextItem, GRAPH_RELATION_RELEVANCE
 from app.memory.embeddings.router import EmbeddingPrivacyBoundaryError
+from app.memory.embeddings.base import EmbeddingUnavailableError
 
 
 MAX_PROFILE_MEMORY_ITEMS = 48
@@ -311,7 +312,7 @@ class ContextAssembler:
                         user_message,
                         privacy_requirement=context.privacy_requirement,
                     )
-                except EmbeddingPrivacyBoundaryError:
+                except (EmbeddingPrivacyBoundaryError, EmbeddingUnavailableError):
                     query_vec = None
                 search_types = [MemoryType.SEMANTIC.value]
                 matches = await store.search(

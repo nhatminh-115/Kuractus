@@ -471,6 +471,9 @@ export interface StudyCardRecord {
 
 export type StudyCardRating = 'again' | 'remembered' | 'easy';
 
+export type LibraryPrivacy = 'public' | 'internal' | 'confidential' | 'local_only';
+export type LibraryStorageStatus = 'desktop' | 'requires_original' | 'browser_local';
+
 export interface WorkspaceLibraryReferenceRecord {
   id: string;
   name: string;
@@ -481,6 +484,8 @@ export interface WorkspaceLibraryReferenceRecord {
   project_names: string[];
   size?: number | null;
   mime_type?: string | null;
+  privacy_policy?: LibraryPrivacy;
+  storage_status?: LibraryStorageStatus;
   revision: number;
   created_at: string;
   updated_at: string;

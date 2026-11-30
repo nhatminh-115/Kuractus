@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { chatMessages, codingExecution } from './mockData';
-import type { ChatMessage } from '../types';
+import type { ChatMessage, LibraryPrivacy, LibraryStorageStatus } from '../types';
 
 export type ProjectStatus = 'active' | 'quiet' | 'warning';
 
@@ -125,6 +125,8 @@ export interface LibraryItem {
   size?: number;
   mimeType?: string;
   blobKey?: string;
+  privacyPolicy?: LibraryPrivacy;
+  storageStatus?: LibraryStorageStatus;
 }
 
 export const initialLibraryItems: LibraryItem[] = [

@@ -12,6 +12,7 @@ from app.api.schemas import MemoryActivationUpdate, MemoryItemResponse, ProjectM
 from app.db.models import MemoryModel
 from app.db.session import get_db
 from app.memory.embeddings.router import EmbeddingPrivacyBoundaryError
+from app.memory.embeddings.base import EmbeddingUnavailableError
 from app.memory.locks import lock_memory_key, project_memory_lock_key
 from app.memory.service import SQLMemoryService
 
@@ -192,13 +193,13 @@ async def edit_project_memory(
     embedding_dim = None
     try:
         memory_service.embedding_router.validate_privacy_requirement(privacy_requirement)
-        embedding = await memory_service.embedding_router.embed_query(
+        embedding = await memory_service.embedding_router.embed_document(
             body.content,
             privacy_requirement=privacy_requirement,
         )
         embedding_model = memory_service.embedding_router.current_model_name
         embedding_dim = len(embedding)
-    except EmbeddingPrivacyBoundaryError:
+    except (EmbeddingPrivacyBoundaryError, EmbeddingUnavailableError):
         # Preserve the edit without sending private text to a disallowed embedder.
         embedding = None
 

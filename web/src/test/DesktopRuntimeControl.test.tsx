@@ -83,7 +83,7 @@ describe('DesktopRuntimeControl settings', () => {
       throw new Error(`Unexpected desktop command: ${command}`);
     });
     render(<DesktopRuntimeControl settingsRequest={1} />);
-    await screen.findByText(/Existing PostgreSQL data is waiting to be imported/);
+    await screen.findByRole('button', { name: 'Import existing data' });
     fireEvent.click(screen.getByRole('button', { name: 'Import existing data' }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_import_legacy_postgres'));

@@ -9,6 +9,8 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+os.environ.setdefault("EMBEDDING_PROVIDER", "mock")
+
 from app.api.server import app
 from app.core.settings import settings
 from app.db.base import Base

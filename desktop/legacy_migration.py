@@ -232,8 +232,12 @@ def import_legacy_database(
         command.upgrade(config, "head")
         report = asyncio.run(_copy_database(source_url, stage_database))
         _sqlite_integrity(stage_database)
-        # A hard-link publish is atomic and fails if another process created the target.
-        os.link(stage_database, target_path)
+        # Publish atomically without overwriting a database created concurrently.
+        # Windows rename fails if its destination exists. POSIX rename replaces it.
+        if os.name == "nt":
+            os.rename(stage_database, target_path)
+        else:
+            os.link(stage_database, target_path)
         report.update({
             "format": "kuractus-legacy-import-report",
             "format_version": 1,

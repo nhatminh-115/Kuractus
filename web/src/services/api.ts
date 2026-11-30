@@ -796,6 +796,37 @@ export const api = {
     }));
   },
 
+  async uploadDesktopLibraryBlob(id: string, blob: Blob): Promise<void> {
+    const response = await apiFetch(`${BASE_URL}/v1/internal/desktop/library/${encodeURIComponent(id)}/blob`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: blob,
+    });
+    await handleResponse(response);
+  },
+
+  async hasDesktopLibraryBlob(id: string): Promise<boolean> {
+    const response = await apiFetch(`${BASE_URL}/v1/internal/desktop/library/${encodeURIComponent(id)}/blob`, { method: 'HEAD' });
+    if (response.status === 404) return false;
+    await handleResponse(response);
+    return true;
+  },
+
+  async readDesktopLibraryBlob(id: string): Promise<Blob | null> {
+    const response = await apiFetch(`${BASE_URL}/v1/internal/desktop/library/${encodeURIComponent(id)}/blob`);
+    if (response.status === 404) return null;
+    if (!response.ok) await handleResponse(response);
+    return response.blob();
+  },
+
+  async deleteDesktopLibraryBlob(id: string): Promise<void> {
+    await handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/library/${encodeURIComponent(id)}/blob`, { method: 'DELETE' }));
+  },
+
+  async reindexLocalMemories(): Promise<{ model: string; updated: number; remaining: number }> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/memory/reembed`, { method: 'POST' }));
+  },
+
   async sendChat(
     sessionId: string,
     message: string,

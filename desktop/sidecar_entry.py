@@ -21,6 +21,12 @@ def resource_root() -> Path:
     return Path(bundle) if bundle else Path(__file__).resolve().parents[1]
 
 
+def embedding_model_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "embedding"
+    return Path(__file__).resolve().parent / "src-tauri" / "binaries" / "embedding"
+
+
 def desktop_shutdown_route_registered(app: Any) -> bool:
     operations = app.openapi().get("paths", {}).get("/v1/internal/desktop/shutdown", {})
     return isinstance(operations, dict) and "post" in operations
@@ -49,6 +55,8 @@ def desktop_runtime_self_test(root: Path) -> None:
             "DESKTOP_MODE": "true",
             "AURA_API_TOKEN": "kuractus-self-test-token-0123456789",
             "MODEL_PROVIDER": "unconfigured",
+            "EMBEDDING_PROVIDER": "local",
+            "LOCAL_EMBEDDING_MODEL_DIR": str(embedding_model_path()),
         })
 
         from desktop.sqlite_migrations import run_desktop_migrations
@@ -73,6 +81,7 @@ def desktop_runtime_self_test(root: Path) -> None:
             from app.db.models import MemoryModel
             from app.db.session import close_db, get_engine, init_db
             from app.memory.stores.sqlite_store import SqliteSemanticStore
+            from app.memory.embeddings.router import embedding_router
             from app.orchestrator.graph import (
                 close_checkpointer,
                 init_checkpointer,
@@ -85,21 +94,20 @@ def desktop_runtime_self_test(root: Path) -> None:
                 factory = async_sessionmaker(engine, expire_on_commit=False)
                 async with factory() as session:
                     store = SqliteSemanticStore(session)
-                    await store.store(MemoryModel(
-                        memory_type="semantic",
-                        content="Packaged SQLite semantic memory self-test.",
-                        embedding=[1.0, 0.0, 0.0],
-                        embedding_model="self-test",
-                        embedding_dim=3,
-                        is_active=True,
-                    ))
-                    matches = await store.search(
-                        query_vector=[1.0, 0.0, 0.0],
-                        embedding_model="self-test",
-                        embedding_dim=3,
-                        limit=1,
+                    passages = ["A backup lets people recover important files.", "Ripe mangoes have yellow flesh."]
+                    results = await embedding_router.embed(passages, privacy_requirement="local_only")
+                    for passage, vector in zip(passages, results.embeddings, strict=True):
+                        await store.store(MemoryModel(
+                            memory_type="semantic", content=passage, embedding=vector,
+                            embedding_model=results.model, embedding_dim=results.dimension, is_active=True,
+                        ))
+                    query = await embedding_router.embed_query(
+                        "Làm sao khôi phục tệp từ bản sao lưu?", privacy_requirement="local_only",
                     )
-                    if len(matches) != 1 or matches[0][1] != 1.0:
+                    matches = await store.search(
+                        query_vector=query, embedding_model=results.model, embedding_dim=results.dimension, limit=2,
+                    )
+                    if len(matches) != 2 or matches[0][0].content != passages[0] or matches[0][1] <= matches[1][1]:
                         raise RuntimeError("Packaged SQLite semantic retrieval failed.")
             finally:
                 await engine.dispose()
@@ -124,7 +132,7 @@ def desktop_runtime_self_test(root: Path) -> None:
             "status": "ok",
             "application_database": "sqlite",
             "alembic_schema_version": migration["database_schema_version"],
-            "semantic_memory": "stored-and-retrieved",
+            "semantic_memory": "local-multilingual-e5-stored-and-retrieved",
             "checkpoint_storage": "created-and-reopened",
             "docker_required": False,
         }))
@@ -151,6 +159,10 @@ def migrate() -> int:
 
 
 async def serve(host: str, port: int) -> None:
+    os.environ["EMBEDDING_PROVIDER"] = "local"
+    os.environ.setdefault("LOCAL_EMBEDDING_MODEL_DIR", str(embedding_model_path()))
+    if os.environ.get("RESEARCH_PROVIDER_MODE") != "live":
+        os.environ["RESEARCH_PROVIDER_MODE"] = "offline"
     import uvicorn
     from app.api.server import app
 

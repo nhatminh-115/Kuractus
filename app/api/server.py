@@ -122,7 +122,7 @@ def create_app() -> FastAPI:
         for origin in settings.CORS_ALLOWED_ORIGINS.split(",")
         if origin.strip()
     ]
-    app.add_middleware(RequestBodyLimitMiddleware)
+    app.add_middleware(RequestBodyLimitMiddleware, desktop_mode=settings.DESKTOP_MODE)
     app.add_middleware(
         ApiTokenAuthenticationMiddleware,
         token_getter=lambda: settings.AURA_API_TOKEN,

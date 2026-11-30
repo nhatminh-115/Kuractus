@@ -88,7 +88,8 @@ export function GlobalHome({
       : []),
   ], [modelCatalog]);
   const selectedModelInfo = useMemo(() => {
-    const [providerId, modelId] = model.split(':');
+    const [providerId, ...modelParts] = model.split(':');
+    const modelId = modelParts.join(':');
     return modelCatalog.providers.find((provider) => provider.id === providerId)?.models.find((item) => item.id === modelId);
   }, [model, modelCatalog]);
   const reasoningCeiling = selectedModelInfo?.reasoning_support;
