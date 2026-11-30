@@ -6,6 +6,7 @@ from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.base import ChatMessage, ModelRequest
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.wire_capabilities import local_endpoint, openai_compatible_settings
+from app.tools.registry import ToolRegistry
 
 
 def intercept(monkeypatch, module, data):
@@ -100,6 +101,34 @@ def test_non_local_endpoint_and_model_configuration_are_separate(monkeypatch):
     assert openai_compatible_settings("openai")[2] == "openai-only"
     assert local_endpoint("http://[::1]:1234/v1")
     assert not local_endpoint("https://localhost.example.com/v1")
+
+
+@pytest.mark.parametrize("provider,model", [
+    ("openai", "gpt-4o-mini"), ("gemini", "gemini-2.5-flash"),
+    ("ollama", "qwen3"), ("anthropic", "claude-sonnet-4-6"),
+])
+async def test_search_uses_shared_tool_contract_across_model_providers(monkeypatch, provider, model):
+    registry = ToolRegistry()
+    req = request(model, "auto")
+    req.tools = [registry.get(name).to_tool_definition() for name in ("web_search", "web_fetch")]
+    arguments = {"query": "Python asyncio", "limit": 2}
+    if provider == "anthropic":
+        requests = intercept(monkeypatch, "app.models.anthropic_provider", {
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "search", "name": "web_search", "input": arguments}],
+        })
+        result = await AnthropicModelProvider(api_key="placeholder").generate(req)
+        tools = requests[0][2]["tools"]
+    else:
+        requests = intercept(monkeypatch, "app.models.openai_provider", {
+            "choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [
+                {"id": "search", "function": {"name": "web_search", "arguments": '{"query":"Python asyncio","limit":2}'}},
+            ]}}],
+        })
+        result = await OpenAICompatibleProvider(provider_name=provider).generate(req)
+        tools = [entry["function"] for entry in requests[0][2]["tools"]]
+    assert [tool["name"] for tool in tools] == ["web_search", "web_fetch"]
+    assert result.tool_calls[0].name == "web_search" and result.tool_calls[0].arguments == arguments
 
 
 async def test_offline_research_discloses_unavailable_search_instead_of_returning_fixtures():

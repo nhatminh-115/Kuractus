@@ -116,6 +116,10 @@ class Settings(BaseSettings):
     RESEARCH_MAX_EXTRACTED_CHARS: int = 500_000
     ARXIV_MIN_REQUEST_INTERVAL_SECONDS: float = 3.0
 
+    # General Internet search is separate from academic Research.
+    WEB_SEARCH_PROVIDER: Literal["disabled", "tavily"] = "disabled"
+    TAVILY_API_KEY: SecretStr | None = None
+
 
 # Singleton global settings instance
 settings = Settings()

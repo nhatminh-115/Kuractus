@@ -1,6 +1,7 @@
 """Sessions inspection endpoint: GET /v1/sessions."""
 
 from typing import List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import and_, or_, select
@@ -17,6 +18,8 @@ from app.api.schemas import (
 )
 from app.db.models import ApprovalModel, MessageModel, RunEventModel, RunModel, RunStatus, SessionModel
 from app.db.session import get_db
+from app.artifacts import ArtifactRecord, artifact_ref, content_digest, owned_artifact
+from app.conversation_content import RichContent
 
 router = APIRouter(prefix="/v1/sessions", tags=["Sessions"])
 
@@ -33,6 +36,22 @@ async def create_session(
     await db.commit()
     await db.refresh(session)
     return SessionSummaryResponse.model_validate(session, from_attributes=True)
+
+
+@router.get("/{session_id}/artifacts/{artifact_id}", response_model=ArtifactRecord)
+async def get_artifact(
+    session_id: str, artifact_id: UUID, response: Response, db: AsyncSession = Depends(get_db),
+) -> ArtifactRecord:
+    session = await db.get(SessionModel, session_id)
+    row = await owned_artifact(db, str(artifact_id), session) if session else None
+    if row is None:
+        raise HTTPException(status_code=404, detail="Artifact was not found in this workspace.")
+    ref = artifact_ref(row)
+    if content_digest(row.content) != ref.sha256:
+        raise HTTPException(status_code=409, detail="The artifact failed its content integrity check.")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return ArtifactRecord(**ref.model_dump(), content=row.content, sources=row.metadata_json.get("sources", []))
 
 
 @router.patch("/{session_id}", response_model=SessionSummaryResponse)
@@ -287,6 +306,7 @@ async def get_session_details(
                 run_id=run_id_by_message.get(m.id),
                 context_manifest=manifest_by_run.get(run_id_by_message.get(m.id, "")),
                 routing_provenance=routing_by_run.get(run_id_by_message.get(m.id, "")),
+                rich_content=RichContent.from_metadata(m.metadata_json) if m.role == "assistant" else None,
             )
             for m in messages
         ],

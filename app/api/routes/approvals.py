@@ -29,6 +29,7 @@ from app.core.errors import (
     ProviderError,
 )
 from app.core.logging import logger
+from app.conversation_content import completed_run_content
 from app.db.models import DelegationModel, RunModel, RunStatus
 from app.db.session import get_db
 from app.memory.base import MemoryService
@@ -185,6 +186,7 @@ async def submit_approval_decision(
                     run_id=run_record.id,
                     execution_status=run_record.status,
                     final_response=run_record.final_response,
+                    rich_content=await completed_run_content(db, run_record),
                 )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -237,6 +239,7 @@ async def submit_approval_decision(
                     run_id=run_record.id,
                     execution_status=run_record.status,
                     final_response=run_record.final_response,
+                    rich_content=await completed_run_content(db, run_record),
                 )
             else:
                 raise HTTPException(
@@ -489,6 +492,7 @@ async def submit_approval_decision(
             run_id=run_record.id,
             execution_status=exec_status,
             final_response=final_response,
+            rich_content=final_state.get("rich_content") if exec_status == RunStatus.COMPLETED.value else None,
         )
 
 

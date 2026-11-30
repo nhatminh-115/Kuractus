@@ -8,6 +8,7 @@ from app.models.base import ToolDefinition
 from app.orchestrator.state import AgentState
 from app.orchestrator.task_policy import ExecutionConstraints
 from app.tools.registry import ToolRegistry
+from app.web_search.sources import WEB_TOOLS
 
 
 SKILLS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -19,6 +20,14 @@ SKILLS: dict[str, tuple[str, tuple[str, ...]]] = {
     "research": (
         "Find scholarly sources, inspect evidence, and substantiate claims.",
         ("research.search", "research.sources.read", "research.evidence.extract", "research.claims.write"),
+    ),
+    "web_research": (
+        "Verify current public information using Internet search and readable web pages.",
+        ("web.search", "web.fetch"),
+    ),
+    "artifacts": (
+        "Create or revise a standalone report, document, dashboard, or interactive HTML deliverable.",
+        ("workspace.artifacts",),
     ),
     "writing": (
         "Draft or revise content for a specific audience and deliverable.",
@@ -142,6 +151,7 @@ def prepare_task(state: AgentState, args: dict[str, Any], registry: ToolRegistry
     available = sorted(
         name for name in scoped_tool_names({**state, "task_assessment": assessment}, registry)
         if (tool := registry.get(name)) is not None and not constraints.blocks(tool)
+        and not (name in WEB_TOOLS and (constraints.local_only or state.get("public_web_tainted")))
     )
     instructions = [
         (Path(__file__).parent / "skills" / f"{name}.md").read_text(encoding="utf-8").strip()

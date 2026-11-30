@@ -44,6 +44,10 @@ class AgentState(TypedDict, total=False):
     execution_constraints: Dict[str, bool]
     task_assessment: Dict[str, Any]
     successful_observations: List[str]
+    web_sources: List[Dict[str, Any]]
+    presented_artifacts: List[Dict[str, Any]]
+    public_web_tainted: bool
+    rich_content: Dict[str, Any]
 
 
 def create_initial_agent_state(
