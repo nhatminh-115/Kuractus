@@ -1,6 +1,6 @@
 [package]
 name = "kuractus-desktop"
-version = "0.2.0"
+version = "0.3.0"
 description = "Kuractus Personal Windows desktop workspace"
 authors = ["Kuractus"]
 edition = "2021"

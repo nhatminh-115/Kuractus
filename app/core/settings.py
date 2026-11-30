@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "Kuractus — Personal Intelligence"
-    APP_VERSION: str = "0.2.0"
+    APP_VERSION: str = "0.3.0"
     DEBUG: bool = False
     DESKTOP_MODE: bool = False
     AURA_DESKTOP_LOCAL_DATA_DIR: Path | None = None

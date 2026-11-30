@@ -82,8 +82,11 @@ Pop-Location
 
 The per-user NSIS package installs the app under `%LOCALAPPDATA%\Kuractus` and
 uses Kuractus for its executable, Start Menu/Search shortcuts, and Installed
-Apps entry. Existing data stays under the established `%LOCALAPPDATA%\AURA` and
-`%APPDATA%\AURA` paths. The bundle identifier, Compose project, and volume
+Apps entry. User data moves once into `%LOCALAPPDATA%\Kuractus` and
+`%APPDATA%\Kuractus`; original AURA files are retained. Identical files can be
+resumed after interruption, and conflicts stop the migration without
+overwriting either copy. Executables and uninstallers are not copied. The
+bundle identifier, Credential Manager service, Compose project, and volume
 identifiers remain unchanged for compatibility. The installer checks for both
 the previous AURA executable and the Kuractus executable and exits without
 terminating either process. The icon generator derives the native Windows icon
@@ -96,15 +99,15 @@ updates are manual.
 
 ## Data, files, and credentials
 
-- Application database: `%LOCALAPPDATA%\AURA\kuractus.sqlite3`.
-- LangGraph checkpoints: `%LOCALAPPDATA%\AURA\checkpoints\aura_checkpoints.db`.
+- Application database: `%LOCALAPPDATA%\Kuractus\kuractus.sqlite3`.
+- LangGraph checkpoints: `%LOCALAPPDATA%\Kuractus\checkpoints\aura_checkpoints.db`.
 - Legacy PostgreSQL volume, preserved for explicit import:
   `aura_desktop_postgres_data`.
 - App installation: `%LOCALAPPDATA%\Kuractus`.
-- Workspace: `%LOCALAPPDATA%\AURA\workspace`.
-- Imported Library files are stored under `%LOCALAPPDATA%\AURA\library-blobs`.
+- Workspace: `%LOCALAPPDATA%\Kuractus\workspace`.
+- Imported Library files are stored under `%LOCALAPPDATA%\Kuractus\library-blobs`.
 - Preferences and connected-folder references:
-  `%APPDATA%\AURA` (with Tauri's app-config directory as fallback).
+  `%APPDATA%\Kuractus` (with Tauri's app-config directory as fallback).
 - API token, legacy Postgres password, and optional provider key: Windows Credential
   Manager. The backup archive excludes these credentials.
 

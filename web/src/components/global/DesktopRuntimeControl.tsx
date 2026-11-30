@@ -23,6 +23,7 @@ interface RuntimeSnapshot {
   message: string;
   apiUrl: string;
   legacyDataDetected: boolean;
+  legacyImportCompleted: boolean;
   provider: ProviderType;
   baseUrl: string;
   model: string;
@@ -83,6 +84,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const [settingsSection, setSettingsSection] = useState<'provider' | 'desktop'>('desktop');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [memoryIndexStatus, setMemoryIndexStatus] = useState('');
   const [provider, setProvider] = useState<ProviderType>('unconfigured');
   const [connectionId, setConnectionId] = useState('__new__');
@@ -271,6 +273,17 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the migration error visible. */ }
+    } finally { setBusy(false); }
+  };
+
+  const stopLegacyPostgres = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      setNotice(await invoke<string>('desktop_stop_legacy_postgres'));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setBusy(false); }
   };
 
@@ -542,13 +555,14 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <button type="button" role="tab" aria-selected={settingsSection === 'desktop'} className={settingsSection === 'desktop' ? 'is-active' : ''} onClick={() => setSettingsSection('desktop')}>Desktop</button>
             </nav>
             {error ? <div className="desktop-panel-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div> : null}
+            {notice ? <p role="status">{notice}</p> : null}
             {settingsSection === 'desktop' ? <>
             <div className={`desktop-runtime-summary desktop-runtime-summary--${phase}`}>
               <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
             </div>
             <div className="desktop-runtime-actions">
               <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
-              <button className="secondary-button" type="button" disabled={busy || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
+              <button className="secondary-button" type="button" disabled={busy || snapshot?.legacyDataDetected || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
             </div>
             <div className="desktop-backup-actions">
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void createBackup()}><Archive size={14} /> Create local backup</button>
@@ -556,7 +570,8 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void reindexMemories()}><Database size={14} /> Reindex semantic memory</button>
               <small>Includes the SQLite database, checkpoints, workspace files and settings. Windows Credential Manager secrets are excluded.</small>
             </div>
-            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>Import the legacy PostgreSQL database into SQLite. This one-time import uses Docker and preserves the old volume.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button></div> : null}
+            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>{snapshot.message} Docker is needed for this one-time import only. The source volume, checkpoints, workspace, preferences, and AURA files remain available for recovery.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button></div> : null}
+            {snapshot?.legacyImportCompleted ? <div className="desktop-prerequisite"><p>SQLite import completed and verified. The original PostgreSQL volume is preserved. Once you have confirmed Kuractus starts from SQLite, you can stop its container.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void stopLegacyPostgres()}><Power size={14} /> Stop legacy PostgreSQL</button></div> : null}
             {memoryIndexStatus ? <p role="status">{memoryIndexStatus}</p> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
             </> : null}

@@ -2,6 +2,7 @@
 
 mod files;
 mod runtime;
+mod storage_migration;
 
 use runtime::DesktopRuntime;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +55,7 @@ fn main() {
             runtime::desktop_api_token,
             runtime::desktop_start,
             runtime::desktop_import_legacy_postgres,
+            runtime::desktop_stop_legacy_postgres,
             runtime::desktop_restart,
             runtime::desktop_stop,
             runtime::desktop_save_preferences,
@@ -76,6 +78,7 @@ fn main() {
         ])
         .setup(|app| {
             let runtime = app.state::<DesktopRuntime>().inner().clone();
+            let _ = runtime.initialize_storage_namespace(app.handle());
             runtime.apply_preferences(DesktopRuntime::load_preferences(app.handle()));
 
             if std::env::args().any(|argument| argument == "--background") {

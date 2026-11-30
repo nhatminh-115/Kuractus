@@ -93,7 +93,7 @@ def test_sqlite_backup_archive_validates_each_payload_checksum(tmp_path):
     manifest = {
         "format": "kuractus-desktop-backup",
         "backup_format_version": 2,
-        "application_version": "0.2.0",
+        "application_version": "0.3.0",
         "database_schema_version": "029_context_engineering",
         "checksums_sha256": {
             name: hashlib.sha256(value).hexdigest() for name, value in entries.items()
@@ -113,7 +113,7 @@ def test_sqlite_backup_archive_rejects_checksum_mismatch(tmp_path):
     manifest = {
         "format": "kuractus-desktop-backup",
         "backup_format_version": 2,
-        "application_version": "0.2.0",
+        "application_version": "0.3.0",
         "database_schema_version": "029_context_engineering",
         "checksums_sha256": {
             "database/kuractus.sqlite3": "0" * 64,

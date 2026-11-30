@@ -64,8 +64,8 @@ work. They inherit their parent run's limits and cannot delegate further.
 
 | State | Implementation |
 | --- | --- |
-| Sessions, messages, runs, approvals, routing profiles, traces, and workspace graph | SQLAlchemy database selected by `DATABASE_URL`; Windows Desktop uses `%LOCALAPPDATA%\AURA\kuractus.sqlite3`, while server deployments may use PostgreSQL. |
-| LangGraph execution checkpoints | `AsyncSqliteSaver` at `CHECKPOINT_DB_PATH`, separate from the SQLAlchemy database. Windows Desktop retains `%LOCALAPPDATA%\AURA\checkpoints\aura_checkpoints.db`; server deployments configure their own persistent path. |
+| Sessions, messages, runs, approvals, routing profiles, traces, and workspace graph | SQLAlchemy database selected by `DATABASE_URL`; Windows Desktop uses `%LOCALAPPDATA%\Kuractus\kuractus.sqlite3`, while server deployments may use PostgreSQL. |
+| LangGraph execution checkpoints | `AsyncSqliteSaver` at `CHECKPOINT_DB_PATH`, separate from the SQLAlchemy database. Windows Desktop uses `%LOCALAPPDATA%\Kuractus\checkpoints\aura_checkpoints.db`; server deployments configure their own persistent path. |
 | Board layout | Project workspace layout with revision checks; layout is user state rather than graph knowledge. |
 | User-created projects | Workspace project directory in the SQLAlchemy database; built-in sample projects remain clearly client-side demo data. |
 | Connected folders and imported files | Connected-folder indexes store metadata. Desktop stores imported bytes under its app-owned Library directory. Browser imports use IndexedDB. Library references and privacy classifications are stored as workspace objects. |

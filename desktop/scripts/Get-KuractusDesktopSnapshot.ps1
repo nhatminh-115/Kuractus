@@ -2,7 +2,7 @@
 param(
     [string]$ApiBaseUrl = "http://127.0.0.1:17890",
     [string]$AppExePath = (Join-Path $env:LOCALAPPDATA "Kuractus\kuractus-desktop.exe"),
-    [string]$DataDirectory = (Join-Path $env:LOCALAPPDATA "AURA"),
+    [string]$DataDirectory = (Join-Path $env:LOCALAPPDATA "Kuractus"),
     [string]$ArtifactZip,
     [string]$ExpectedArtifactSha256,
     [string]$BackupPath,

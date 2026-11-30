@@ -9,11 +9,14 @@ the renderer.
 
 - The Python sidecar and React UI run locally under the current Windows user.
 - The application database is SQLite at
-  `%LOCALAPPDATA%\AURA\kuractus.sqlite3`.
+  `%LOCALAPPDATA%\Kuractus\kuractus.sqlite3`.
 - LangGraph checkpoints remain in their separate SQLite database at
-  `%LOCALAPPDATA%\AURA\checkpoints\aura_checkpoints.db`.
-- Workspace files remain in `%LOCALAPPDATA%\AURA\workspace`.
-- Preferences and connected-folder references remain under `%APPDATA%\AURA`.
+  `%LOCALAPPDATA%\Kuractus\checkpoints\aura_checkpoints.db`.
+- Workspace files remain in `%LOCALAPPDATA%\Kuractus\workspace`.
+- Preferences and connected-folder references are stored under `%APPDATA%\Kuractus`.
+- The first launch copies and verifies AURA data into the Kuractus folders.
+  Original AURA files remain in place, and conflicts stop migration without
+  overwriting either copy.
 - SQLite uses Alembic migrations, WAL, foreign-key enforcement and a 5 second
   busy timeout. A pre-migration SQLite backup is retained when the schema must
   change.
@@ -40,9 +43,9 @@ integration tests. They are not part of the normal desktop lifecycle.
 
 When an existing AURA data directory or legacy PostgreSQL volume is found
 without the new SQLite database, desktop startup pauses instead of creating an
-empty database. An initialization marker lets a failed first Alembic migration
-retry safely without mistaking its own empty directories for legacy user data.
-The runtime
+empty database, and Preferences offers an explicit import action. An
+initialization marker lets a failed first Alembic migration retry safely
+without mistaking its own empty directories for legacy user data. The runtime
 offers a one-time import using the existing `aura_desktop_postgres_data` volume.
 The import reads the source in a repeatable read-only transaction, copies all
 application tables to a staged SQLite database, checks per-table row counts and
@@ -67,7 +70,7 @@ Manager secrets and external folder contents are excluded.
 
 These version numbers are separate:
 
-- **Application version:** Kuractus Desktop `0.2.0`.
+- **Application version:** Kuractus Desktop `0.3.0`.
 - **Database schema version:** Alembic revision in `alembic_version`.
 - **Backup format version:** `backup_format_version` in the archive manifest.
 
@@ -79,7 +82,8 @@ WebView2 and Visual Studio C++ Build Tools; Docker is not required to build or
 run the desktop application. See [`docs/windows-desktop.md`](../docs/windows-desktop.md)
 for the exact packaging commands and runtime behavior.
 
-The app installation is under `%LOCALAPPDATA%\Kuractus`. The AURA-named
-AppData paths, Tauri bundle identifier, Credential Manager names and legacy
-Docker volume remain compatibility identifiers. Stopping or uninstalling the
-app does not remove those data stores.
+The app and local data are under `%LOCALAPPDATA%\Kuractus`; roaming settings
+are under `%APPDATA%\Kuractus`. The Tauri
+bundle identifier, Credential Manager service and legacy Docker project and
+volume remain compatibility identifiers. Stopping or uninstalling the app
+does not remove those data stores.

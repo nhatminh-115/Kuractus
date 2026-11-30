@@ -39,7 +39,9 @@ def test_windows_branding_uses_kuractus_install_identity_and_preserves_legacy_da
 
     runtime_path = config_path.parent / "src" / "runtime.rs"
     runtime = runtime_path.read_text(encoding="utf-8")
-    assert '.join("AURA")' in runtime
+    assert 'if legacy { "AURA" } else { "Kuractus" }' in runtime
+    assert "pub fn kuractus_local_data_dir" in runtime
+    assert "fn legacy_local_data_dir" in runtime
     assert 'const COMPOSE_PROJECT: &str = "aura-desktop"' in runtime
 
     cargo_manifest = (config_path.parent / "Cargo.toml").read_text(encoding="utf-8")

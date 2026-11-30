@@ -38,6 +38,7 @@ const runtimeSnapshot = {
   message: 'Runtime ready',
   apiUrl: 'http://127.0.0.1:17890',
   legacyDataDetected: false,
+  legacyImportCompleted: false,
   provider: 'unconfigured',
   baseUrl: 'https://api.openai.com/v1',
   model: '',
@@ -88,6 +89,41 @@ describe('DesktopRuntimeControl settings', () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_import_legacy_postgres'));
     await waitFor(() => expect(screen.getByText(/Runtime ready/)).toBeInTheDocument());
+  });
+
+  it('keeps migration-required state actionable and disables runtime restart until import', async () => {
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return {
+        ...runtimeSnapshot,
+        phase: 'degraded',
+        legacyDataDetected: true,
+        message: 'The SQLite database is missing. Import existing data first.',
+      };
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+
+    const importButton = await screen.findByRole('button', { name: 'Import existing data' });
+    expect(importButton).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Start runtime' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Stop and preserve data' })).toBeDisabled();
+    expect(screen.getByText('The SQLite database is missing. Import existing data first.', { exact: true })).toBeInTheDocument();
+    expect(desktop.invoke).not.toHaveBeenCalledWith('desktop_restart');
+  });
+
+  it('offers an explicit stop action after the verified SQLite import', async () => {
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return { ...runtimeSnapshot, legacyImportCompleted: true };
+      if (command === 'desktop_stop_legacy_postgres') return 'Legacy PostgreSQL is stopped.';
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop legacy PostgreSQL' }));
+
+    await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_stop_legacy_postgres'));
+    expect(await screen.findByRole('status')).toHaveTextContent('Legacy PostgreSQL is stopped.');
   });
 
   it('saves unrelated settings without unregistering and registering the unchanged global shortcut', async () => {

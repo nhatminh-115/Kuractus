@@ -16,6 +16,7 @@ from sqlalchemy import func, insert, select
 from sqlalchemy.orm import Session
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.db.base import Base
 from app.db.models import MessageModel, SessionModel
 from app.db.session import get_engine
 from desktop.data_backup import create_backup, restore_backup
@@ -210,8 +211,27 @@ def test_legacy_import_is_read_only_verified_and_will_not_overwrite_sqlite(tmp_p
     assert report["foreign_key_violations"] == 0
     assert report["table_counts"]["sessions"] == {"source": 1, "imported": 1}
     assert report["table_counts"]["messages"] == {"source": 1, "imported": 1}
+    assert report["source_row_counts"] == {
+        table: counts["source"] for table, counts in report["table_counts"].items()
+    }
+    assert report["imported_row_counts"] == {
+        table: counts["imported"] for table, counts in report["table_counts"].items()
+    }
+    assert report["source_row_counts"]["alembic_version"] == 1
+    assert report["imported_row_counts"]["alembic_version"] == 0
+    assert "alembic_version" in report["skipped_objects"]
+    assert report["source_schema_version"]
+    assert report["target_schema_version"]
+    assert set(report["table_counts"]) == set(Base.metadata.tables) | {"alembic_version"}
+    assert len(report["schema_compatibility"]) == len(report["table_counts"]) - 1
+    assert report["schema_compatibility"]["sessions"]["source_types"] == report["schema_compatibility"]["sessions"]["target_types"]
     assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
-    assert json.loads(report_path.read_text(encoding="utf-8"))["original_postgresql_volume_preserved"] is True
+    saved_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert saved_report["status"] == "complete"
+    assert saved_report["application_version"] == "0.3.0"
+    assert saved_report["original_postgresql_volume_preserved"] is True
+    assert saved_report["sqlite_integrity"] == "ok"
+    assert saved_report["foreign_key_violations"] == 0
     with sqlite3.connect(target) as imported:
         assert imported.execute("SELECT content FROM messages WHERE id='legacy-message'").fetchone()[0] == "Preserve this message"
         assert imported.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -220,6 +240,38 @@ def test_legacy_import_is_read_only_verified_and_will_not_overwrite_sqlite(tmp_p
     with pytest.raises(RuntimeError, match="will not overwrite"):
         import_legacy_database(_sqlite_async_url(source), target, REPO_ROOT)
     assert hashlib.sha256(target.read_bytes()).hexdigest() == before_retry_hash
+
+
+def test_legacy_import_rejects_unmapped_columns_writes_report_and_retries(tmp_path):
+    source = tmp_path / "legacy-with-extra-column.sqlite3"
+    target = tmp_path / "kuractus.sqlite3"
+    report_path = tmp_path / "migration-reports" / "import.json"
+    _upgrade(source)
+    _seed_chat(source)
+    with sqlite3.connect(source) as connection:
+        connection.execute("ALTER TABLE sessions ADD COLUMN unmapped_payload TEXT")
+        connection.execute("UPDATE sessions SET unmapped_payload='meaningful data'")
+        connection.commit()
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    with pytest.raises(RuntimeError, match="unmapped source column"):
+        import_legacy_database(_sqlite_async_url(source), target, REPO_ROOT, report_path)
+
+    failure_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert failure_report["status"] == "failed"
+    assert failure_report["source_row_counts"]["sessions"] == 1
+    assert failure_report["imported_row_counts"]["sessions"] == 0
+    assert not target.exists()
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
+
+    with sqlite3.connect(source) as connection:
+        connection.execute("ALTER TABLE sessions DROP COLUMN unmapped_payload")
+        connection.commit()
+    repaired_source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    report = import_legacy_database(_sqlite_async_url(source), target, REPO_ROOT, report_path)
+    assert report["status"] == "complete"
+    assert report["table_counts"]["messages"] == {"source": 1, "imported": 1}
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == repaired_source_hash
 
 
 def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(tmp_path, monkeypatch):
@@ -261,7 +313,7 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     assert result["backup_format_version"] == 3
     with zipfile.ZipFile(backup_path) as archive:
         manifest = json.loads(archive.read("manifest.json"))
-        assert manifest["application_version"] == "0.2.0"
+        assert manifest["application_version"] == "0.3.0"
         assert manifest["database_schema_version"]
         assert "database/kuractus.sqlite3" in archive.namelist()
         assert "database/aura_checkpoints.db" in archive.namelist()
