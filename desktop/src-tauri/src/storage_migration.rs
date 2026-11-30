@@ -3,6 +3,9 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+// Tauri already installs these resources into the local Kuractus directory.
+const BUNDLED_LOCAL_PATHS: &[&str] = &["runtime/compose.yaml", "embedding"];
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct StorageMigrationReport {
     #[serde(default)]
@@ -38,8 +41,20 @@ pub fn migrate_legacy_storage(
         ..StorageMigrationReport::default()
     };
     write_report(&marker, &report)?;
-    copy_tree(legacy_local, kuractus_local, &mut report)?;
-    copy_tree(legacy_config, kuractus_config, &mut report)?;
+    copy_tree(
+        legacy_local,
+        kuractus_local,
+        Path::new(""),
+        BUNDLED_LOCAL_PATHS,
+        &mut report,
+    )?;
+    copy_tree(
+        legacy_config,
+        kuractus_config,
+        Path::new(""),
+        &[],
+        &mut report,
+    )?;
     report.status = "complete".into();
     write_report(&marker, &report)?;
     Ok(report)
@@ -48,6 +63,8 @@ pub fn migrate_legacy_storage(
 fn copy_tree(
     source: &Path,
     destination: &Path,
+    relative_dir: &Path,
+    excluded_paths: &[&str],
     report: &mut StorageMigrationReport,
 ) -> Result<(), String> {
     if !source.exists() {
@@ -95,14 +112,27 @@ fn copy_tree(
         let source_path = entry.path();
         let name = entry.file_name();
         let destination_path = destination.join(&name);
-        let relative = source_path.strip_prefix(source).unwrap_or(&source_path);
+        let relative = relative_dir.join(&name);
         let relative_text = relative.to_string_lossy().replace('\\', "/");
+        if excluded_paths
+            .iter()
+            .any(|path| relative_text.eq_ignore_ascii_case(path))
+        {
+            report.skipped_objects.push(relative_text);
+            continue;
+        }
         let metadata = fs::symlink_metadata(&source_path)
             .map_err(|error| format!("Could not inspect legacy item {relative_text}: {error}"))?;
         if metadata.file_type().is_symlink() {
             report.skipped_objects.push(relative_text);
         } else if metadata.is_dir() {
-            copy_tree(&source_path, &destination_path, report)?;
+            copy_tree(
+                &source_path,
+                &destination_path,
+                &relative,
+                excluded_paths,
+                report,
+            )?;
         } else if metadata.is_file() {
             if is_legacy_executable(&name) {
                 report.skipped_objects.push(relative_text);
@@ -345,6 +375,88 @@ mod tests {
             b"legacy"
         );
         assert_eq!(repeated.verified_files, report.verified_files);
+    }
+
+    #[test]
+    fn resumes_upgrade_with_the_installer_compose_already_in_place() {
+        let root = std::env::temp_dir().join(format!(
+            "kuractus-installer-upgrade-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let (legacy_local, local, legacy_config, config) = roots(&root);
+        for path in [
+            legacy_local.join("runtime"),
+            legacy_local.join("embedding"),
+            legacy_local.join("workspace/project/runtime"),
+            legacy_local.join("checkpoints"),
+            local.join("runtime"),
+            local.join("embedding"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::write(legacy_local.join("runtime/compose.yaml"), "old compose").unwrap();
+        let installed_compose = include_str!("../../runtime/compose.yaml");
+        fs::write(local.join("runtime/compose.yaml"), installed_compose).unwrap();
+        fs::write(legacy_local.join("embedding/tokenizer.json"), "old model").unwrap();
+        fs::write(local.join("embedding/tokenizer.json"), "installed model").unwrap();
+        fs::write(legacy_local.join("runtime/recovery.json"), "recovery data").unwrap();
+        fs::write(
+            legacy_local.join("workspace/project/runtime/compose.yaml"),
+            "user compose",
+        )
+        .unwrap();
+        fs::write(
+            legacy_local.join("checkpoints/aura_checkpoints.db"),
+            "checkpoint",
+        )
+        .unwrap();
+        fs::create_dir_all(local.join("checkpoints")).unwrap();
+        fs::write(local.join("checkpoints/aura_checkpoints.db"), "checkpoint").unwrap();
+        fs::create_dir_all(&legacy_config).unwrap();
+        fs::write(legacy_config.join("desktop-preferences.json"), "{}").unwrap();
+        fs::write(
+            local.join("aura-to-kuractus-migration.json"),
+            r#"{"status":"in_progress","copied_files":1,"verified_files":1,"skipped_objects":[]}"#,
+        )
+        .unwrap();
+
+        let report =
+            migrate_legacy_storage(&legacy_local, &local, &legacy_config, &config).unwrap();
+
+        assert_eq!(report.status, "complete");
+        assert!(report
+            .skipped_objects
+            .iter()
+            .any(|path| path == "runtime/compose.yaml"));
+        assert!(report
+            .skipped_objects
+            .iter()
+            .any(|path| path == "embedding"));
+        assert_eq!(
+            fs::read_to_string(local.join("runtime/compose.yaml")).unwrap(),
+            installed_compose
+        );
+        assert_eq!(
+            fs::read_to_string(legacy_local.join("runtime/compose.yaml")).unwrap(),
+            "old compose"
+        );
+        assert_eq!(
+            fs::read_to_string(local.join("embedding/tokenizer.json")).unwrap(),
+            "installed model"
+        );
+        assert_eq!(
+            fs::read_to_string(legacy_local.join("embedding/tokenizer.json")).unwrap(),
+            "old model"
+        );
+        assert_eq!(
+            fs::read_to_string(local.join("workspace/project/runtime/compose.yaml")).unwrap(),
+            "user compose"
+        );
+        assert_eq!(
+            fs::read_to_string(local.join("runtime/recovery.json")).unwrap(),
+            "recovery data"
+        );
+        assert!(config.join("desktop-preferences.json").is_file());
     }
 
     #[test]

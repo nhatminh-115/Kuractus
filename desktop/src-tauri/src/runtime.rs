@@ -358,7 +358,7 @@ impl DesktopRuntime {
         }
         if !report.skipped_objects.is_empty() {
             self.log(format!(
-                "Skipped {} legacy executable, link, or unsupported filesystem object(s) during storage migration.",
+                "Skipped {} legacy application resource(s), executable(s), or unsupported item(s) during storage migration.",
                 report.skipped_objects.len()
             ));
         }
