@@ -37,7 +37,6 @@ const runtimeSnapshot = {
   phase: 'ready',
   message: 'Runtime ready',
   apiUrl: 'http://127.0.0.1:17890',
-  dockerAvailable: true,
   legacyDataDetected: false,
   provider: 'unconfigured',
   baseUrl: 'https://api.openai.com/v1',

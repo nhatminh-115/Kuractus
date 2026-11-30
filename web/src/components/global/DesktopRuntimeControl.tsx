@@ -21,7 +21,6 @@ interface RuntimeSnapshot {
   phase: RuntimePhase;
   message: string;
   apiUrl: string;
-  dockerAvailable: boolean;
   legacyDataDetected: boolean;
   provider: ProviderType;
   baseUrl: string;
@@ -527,8 +526,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <button className="secondary-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
               <small>Includes the SQLite database, checkpoints, workspace files and settings. Windows Credential Manager secrets are excluded.</small>
             </div>
-            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>Existing PostgreSQL data is waiting to be imported. Import reads the legacy database into a new SQLite file and leaves the old Docker volume in place.</p><button className="secondary-button" type="button" disabled={busy || !snapshot.dockerAvailable} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button>{!snapshot.dockerAvailable ? <small>Start Docker Desktop for this one-time import. Normal Kuractus use does not require Docker.</small> : null}</div> : null}
-            {phase === 'ready' && !snapshot?.dockerAvailable ? <p className="desktop-prerequisite">Docker is optional. Kuractus works normally without it; only isolated code execution is unavailable.</p> : null}
+            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>Import the legacy PostgreSQL database into SQLite. This one-time import uses Docker and preserves the old volume.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button></div> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
             </> : null}
             <form className="desktop-settings-form" onSubmit={(event) => { if (settingsSection === 'provider') event.preventDefault(); else void saveSettings(event); }}>

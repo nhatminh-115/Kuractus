@@ -99,13 +99,19 @@ async def test_mock_sandbox_never_executes_pytest_on_the_host(tmp_path, monkeypa
     assert "real_pytest" not in result.metadata
 
 
-def test_default_sandbox_runtime_fails_closed_when_docker_is_unavailable(monkeypatch):
-    monkeypatch.setattr(DockerSandboxRuntime, "is_available", lambda self: False)
+def test_default_sandbox_runtime_probes_only_when_used(monkeypatch):
+    from unittest.mock import Mock
+    probe = Mock(return_value=False)
+    monkeypatch.setattr(DockerSandboxRuntime, "is_available", probe)
 
     runtime = _get_default_runtime()
 
-    assert isinstance(runtime, MockSandboxRuntime)
+    assert isinstance(runtime, DockerSandboxRuntime)
+    SandboxShellExecuteTool()
+    SandboxPythonExecuteTool()
+    probe.assert_not_called()
     assert runtime.is_available() is False
+    probe.assert_called_once()
 
 
 def test_docker_runtime_is_available_graceful():

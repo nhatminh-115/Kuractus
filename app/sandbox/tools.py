@@ -1,23 +1,17 @@
 """Sandbox execution tools exposing isolated container execution to the Kuractus agent."""
 
+import asyncio
 from typing import Any, Dict, List, Optional
 from app.approvals.capabilities import Capability
 from app.sandbox.base import SandboxRuntime
 from app.sandbox.docker_runtime import DockerSandboxRuntime
-from app.sandbox.mock_runtime import MockSandboxRuntime
 from app.sandbox.spec import SandboxConfig
 from app.tools.base import RiskLevel, Tool, ToolResult
 
 
 def _get_default_runtime() -> SandboxRuntime:
-    """Provide Docker when available; otherwise fail closed instead of simulating execution."""
-    try:
-        docker_rt = DockerSandboxRuntime()
-        if docker_rt.is_available():
-            return docker_rt
-    except Exception:
-        pass
-    return MockSandboxRuntime(available=False)
+    """Instantiate the optional backend without contacting a Docker engine."""
+    return DockerSandboxRuntime()
 
 
 class SandboxShellExecuteTool(Tool):
@@ -69,7 +63,7 @@ class SandboxShellExecuteTool(Tool):
                 metadata={"error_category": "validation_error"},
             )
 
-        if not self._runtime.is_available():
+        if not await asyncio.to_thread(self._runtime.is_available):
             return ToolResult(
                 success=False,
                 output="",
@@ -159,7 +153,7 @@ class SandboxPythonExecuteTool(Tool):
                 metadata={"error_category": "validation_error"},
             )
 
-        if not self._runtime.is_available():
+        if not await asyncio.to_thread(self._runtime.is_available):
             return ToolResult(
                 success=False,
                 output="",

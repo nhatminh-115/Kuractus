@@ -33,7 +33,6 @@ pub struct RuntimeSnapshot {
     pub phase: RuntimePhase,
     pub message: String,
     pub api_url: String,
-    pub docker_available: bool,
     pub legacy_data_detected: bool,
     pub provider: String,
     pub base_url: String,
@@ -109,7 +108,6 @@ impl Default for DesktopPreferences {
 struct RuntimeInner {
     phase: RuntimePhase,
     message: String,
-    docker_available: bool,
     legacy_data_detected: bool,
     child: Option<Child>,
     api_token: Option<String>,
@@ -127,7 +125,6 @@ impl Default for DesktopRuntime {
         Self(Arc::new(Mutex::new(RuntimeInner {
             phase: RuntimePhase::Stopped,
             message: "Kuractus Desktop is stopped.".into(),
-            docker_available: false,
             legacy_data_detected: false,
             child: None,
             api_token: None,
@@ -322,7 +319,6 @@ impl DesktopRuntime {
             phase: inner.phase.clone(),
             message: inner.message.clone(),
             api_url: format!("http://127.0.0.1:{API_PORT}"),
-            docker_available: inner.docker_available,
             legacy_data_detected: inner.legacy_data_detected,
             provider: preferences.provider.clone(),
             base_url: preferences.base_url.clone(),
@@ -370,14 +366,13 @@ impl DesktopRuntime {
         inner.logs.push_back(message);
     }
 
-    fn set_phase(&self, phase: RuntimePhase, message: impl Into<String>, docker_available: bool) {
+    fn set_phase(&self, phase: RuntimePhase, message: impl Into<String>) {
         let mut inner = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.phase = phase;
         inner.message = message.into();
-        inner.docker_available = docker_available;
     }
 
     fn set_legacy_data_detected(&self, detected: bool) {
@@ -430,14 +425,12 @@ impl DesktopRuntime {
                 self.set_phase(
                     RuntimePhase::Error,
                     "The Kuractus API process is no longer supervised. Restart the runtime to recover.",
-                    self.snapshot().docker_available,
                 );
                 self.log("The Kuractus API process handle was lost while the runtime was active.");
             }
             Some(Err(error)) => self.set_phase(
                 RuntimePhase::Degraded,
                 format!("Could not verify the Kuractus API process: {error}"),
-                self.snapshot().docker_available,
             ),
             Some(Ok(Some(exit))) => {
                 {
@@ -461,7 +454,6 @@ impl DesktopRuntime {
                 self.set_phase(
                     RuntimePhase::Error,
                     message.clone(),
-                    self.snapshot().docker_available,
                 );
                 self.log(message);
             }
@@ -469,17 +461,14 @@ impl DesktopRuntime {
                 Ok(true) => self.set_phase(
                     RuntimePhase::Ready,
                     "Kuractus is ready. Your data stays on this PC.",
-                    self.snapshot().docker_available,
                 ),
                 Ok(false) => self.set_phase(
                     RuntimePhase::Degraded,
                     "The Kuractus API is running, but its local SQLite database or checkpoint store is not ready. Check the runtime log, then restart.",
-                    self.snapshot().docker_available,
                 ),
                 Err(_) => self.set_phase(
                     RuntimePhase::Degraded,
                     "The Kuractus API is running, but the local readiness check failed. Check the runtime log, then restart if needed.",
-                    self.snapshot().docker_available,
                 ),
             },
         }
@@ -514,18 +503,13 @@ impl DesktopRuntime {
                 inner.child_job = None;
             }
         }
-        self.set_phase(
-            RuntimePhase::Starting,
-            "Preparing local SQLite storage…",
-            false,
-        );
+        self.set_phase(RuntimePhase::Starting, "Preparing local SQLite storage…");
         if let Err(message) = ensure_loopback_port_available(API_PORT, "Kuractus API") {
-            self.set_phase(RuntimePhase::Error, message.clone(), false);
+            self.set_phase(RuntimePhase::Error, message.clone());
             self.log(message.clone());
             return Err(message);
         }
         let api_token = self.api_token()?;
-        let docker_available = docker_engine_available();
 
         let resource_dir = app
             .path()
@@ -570,12 +554,12 @@ impl DesktopRuntime {
                 })?;
                 if marker.get("database").and_then(serde_json::Value::as_str) != Some("sqlite") {
                     let message = "A previous Kuractus database is missing. Refusing to create an empty database over its storage marker.";
-                    self.set_phase(RuntimePhase::Error, message, docker_available);
+                    self.set_phase(RuntimePhase::Error, message);
                     self.log(message);
                     return Err(message.into());
                 }
                 let message = "The Kuractus SQLite database is missing although this installation was initialized. Restore a backup before starting.";
-                self.set_phase(RuntimePhase::Error, message, docker_available);
+                self.set_phase(RuntimePhase::Error, message);
                 self.log(message);
                 return Err(message.into());
             }
@@ -589,17 +573,18 @@ impl DesktopRuntime {
                 let has_configuration_data = std::fs::read_dir(&configuration)
                     .ok()
                     .is_some_and(|mut entries| entries.next().is_some());
-                let has_legacy_postgres_volume =
-                    docker_available && legacy_postgres_volume_exists();
-                if local_data.exists()
-                    || has_workspace_data
+                // The legacy installer stored this credential even if the old
+                // database was the only data left in its Docker volume.
+                let has_legacy_credential =
+                    Self::read_secret("postgres_password")?.is_some_and(|value| !value.is_empty());
+                if has_workspace_data
                     || has_checkpoint_data
                     || has_configuration_data
-                    || has_legacy_postgres_volume
+                    || has_legacy_credential
                 {
                     self.set_legacy_data_detected(true);
                     let message = "Existing Kuractus data was found without its SQLite database. Import the legacy PostgreSQL data before starting so conversations and memories are not hidden.";
-                    self.set_phase(RuntimePhase::Degraded, message, docker_available);
+                    self.set_phase(RuntimePhase::Degraded, message);
                     self.log("Legacy PostgreSQL data was detected; normal startup is paused until the explicit import completes.");
                     return Err(message.into());
                 }
@@ -624,7 +609,7 @@ impl DesktopRuntime {
                 "The packaged Kuractus runtime is missing: {}",
                 sidecar.display()
             );
-            self.set_phase(RuntimePhase::Error, message.clone(), docker_available);
+            self.set_phase(RuntimePhase::Error, message.clone());
             return Err(message);
         }
         let sidecar_env = |command: &mut Command| {
@@ -680,7 +665,6 @@ impl DesktopRuntime {
             self.set_phase(
                 RuntimePhase::Error,
                 format!("Database migration failed: {message}"),
-                docker_available,
             );
             self.log(format!("Database migration failed: {message}"));
             return Err(message);
@@ -710,7 +694,7 @@ impl DesktopRuntime {
             Err(message) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                self.set_phase(RuntimePhase::Error, message.clone(), docker_available);
+                self.set_phase(RuntimePhase::Error, message.clone());
                 self.log(message.clone());
                 return Err(message);
             }
@@ -729,20 +713,18 @@ impl DesktopRuntime {
         self.set_phase(
             RuntimePhase::Starting,
             "Waiting for the Kuractus API to become ready…",
-            docker_available,
         );
         match wait_until_ready(&self.0) {
             Ok(()) => {
                 self.set_phase(
                     RuntimePhase::Ready,
                     "Kuractus is ready. Your data stays on this PC.",
-                    docker_available,
                 );
                 self.log("Kuractus API and durable runtime are ready on loopback port 17890.");
                 Ok(self.snapshot())
             }
             Err(message) => {
-                self.set_phase(RuntimePhase::Error, message.clone(), docker_available);
+                self.set_phase(RuntimePhase::Error, message.clone());
                 self.log(message.clone());
                 Err(message)
             }
@@ -964,11 +946,7 @@ impl DesktopRuntime {
         if matches!(phase, RuntimePhase::Stopped) {
             return Ok(self.snapshot());
         }
-        self.set_phase(
-            RuntimePhase::Stopping,
-            "Stopping the Kuractus API runtime…",
-            self.snapshot().docker_available,
-        );
+        self.set_phase(RuntimePhase::Stopping, "Stopping the Kuractus API runtime…");
         let token = Self::read_secret("api_token")
             .ok()
             .flatten()
@@ -1014,7 +992,6 @@ impl DesktopRuntime {
         self.set_phase(
             RuntimePhase::Stopped,
             "Kuractus is stopped. Local SQLite data is preserved.",
-            self.snapshot().docker_available,
         );
         self.log("Kuractus API stopped; SQLite data and local files were preserved.");
         Ok(self.snapshot())
@@ -1049,15 +1026,6 @@ fn sqlite_database_url(path: &Path) -> String {
 fn docker_engine_available() -> bool {
     Command::new("docker")
         .args(["info", "--format", "{{.ServerVersion}}"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-fn legacy_postgres_volume_exists() -> bool {
-    Command::new("docker")
-        .args(["volume", "inspect", "aura_desktop_postgres_data"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

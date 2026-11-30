@@ -33,7 +33,7 @@ class DockerSandboxRuntime(SandboxRuntime):
         if docker is None:
             raise AURAError("Docker SDK is not installed.")
         if self._client is None:
-            self._client = docker.from_env()
+            self._client = docker.from_env(timeout=5)
         return self._client
 
     def is_available(self) -> bool:
@@ -190,7 +190,7 @@ class DockerSandboxRuntime(SandboxRuntime):
     async def run_command(self, command: str, config: Optional[SandboxConfig] = None) -> ExecutionResult:
         """Execute shell command inside container."""
         cfg = config or SandboxConfig()
-        if not self.is_available():
+        if not await asyncio.to_thread(self.is_available):
             raise AURAError("Docker daemon is not available on this host.")
 
         command_args = ["sh", "-c", command]
@@ -199,7 +199,7 @@ class DockerSandboxRuntime(SandboxRuntime):
     async def run_python(self, code: str, config: Optional[SandboxConfig] = None) -> ExecutionResult:
         """Execute inline Python code inside container via mounted script file."""
         cfg = config or SandboxConfig()
-        if not self.is_available():
+        if not await asyncio.to_thread(self.is_available):
             raise AURAError("Docker daemon is not available on this host.")
 
         os.makedirs(cfg.workspace_dir, mode=0o700, exist_ok=True)
