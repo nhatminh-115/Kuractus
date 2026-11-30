@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { URL as NodeURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
-import tauriConfig from '../../../desktop/src-tauri/tauri.conf.json';
 import { RichMessage } from '../components/chat/rich/RichMessage';
 import { artifactRuntime, ARTIFACT_RUNTIME_HASH, buildArtifactDocument } from '../components/chat/rich/artifactDocument';
 import { parseChart } from '../components/chat/rich/ResponseChart';
@@ -124,6 +125,7 @@ it('includes only vetted HTML and a hash-pinned runtime in the sandbox document'
   expect(document.scripts[0].textContent).toBe(artifactRuntime);
   expect(document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toContain("connect-src 'none'");
   const hash = createHash('sha256').update(artifactRuntime).digest('base64');
+  const tauriConfig = JSON.parse(readFileSync(new NodeURL('../../../desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
   expect(ARTIFACT_RUNTIME_HASH).toBe(hash);
   expect(tauriConfig.app.security.csp).toContain(`'sha256-${hash}'`);
 });
