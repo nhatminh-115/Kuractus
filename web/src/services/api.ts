@@ -1,6 +1,7 @@
 import {
   ApprovalDecisionResponse,
   ApprovalDetail,
+  ArtifactRecord,
   RoutingConfirmationDetail,
   RoutingConfirmationDecisionResponse,
   ChatResponse,
@@ -288,6 +289,11 @@ export const api = {
     return handleResponse(await apiFetch(`${BASE_URL}/v1/sessions`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, project_name: projectName ?? null }),
     }));
+  },
+
+  async fetchArtifact(sessionId: string, artifactId: string, signal?: AbortSignal): Promise<ArtifactRecord> {
+    const res = await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`, { signal });
+    return handleResponse<ArtifactRecord>(res);
   },
 
   async fetchSession(sessionId: string, cursor?: string | null): Promise<SessionDetail> {

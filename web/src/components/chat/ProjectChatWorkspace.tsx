@@ -83,6 +83,7 @@ export interface ProjectChatWorkspaceProps {
   threads: ChatThreadRecord[];
   activeThreadId: string | null;
   libraryItems: LibraryItem[];
+  onOpenAttachment?: (item: LibraryItem) => void;
   notes: WorkspaceNote[];
   focusedMessageId?: string | null;
   onSelectThread: (id: string) => void;
@@ -129,6 +130,7 @@ export function ProjectChatWorkspace({
   threads,
   activeThreadId,
   libraryItems,
+  onOpenAttachment,
   notes,
   focusedMessageId,
   onSelectThread,
@@ -175,6 +177,7 @@ export function ProjectChatWorkspace({
   const [contextObjectsError, setContextObjectsError] = useState<string | null>(null);
   const [contextObjectsReloadKey, setContextObjectsReloadKey] = useState(0);
   const contextObjectsRequest = useRef(0);
+  const responseAttachments = useMemo(() => new Map(libraryItems.map((item) => [item.id, item])), [libraryItems]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return threads.filter((thread) => !q || `${thread.title} ${thread.summary}`.toLowerCase().includes(q));
@@ -363,6 +366,9 @@ export function ProjectChatWorkspace({
             standalone={!activeThread.projectId && !activeThread.projectName}
             projectName={projectName ?? activeThread.projectName ?? 'Standalone conversation'}
             threadTitle={activeThread.title}
+            sessionId={activeThread.sessionId}
+            responseAttachments={responseAttachments}
+            onOpenAttachment={onOpenAttachment}
             messages={activeThread.messages}
             messagesNextCursor={activeThread.messagesNextCursor}
             loadingOlderMessages={activeThread.loadingOlderMessages}

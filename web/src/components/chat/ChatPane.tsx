@@ -12,10 +12,11 @@ import {
   Sparkles,
   UserRound,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   AIContextItem,
   ApprovalDetail,
+  ArtifactRef,
   ChatMessage,
   ExecutionConstraints,
   ExecutionStep,
@@ -31,12 +32,19 @@ import { ResponseProvenance } from './ResponseProvenance';
 import { CustomSelect } from '../ui/CustomSelect';
 import { AnchoredPopover } from '../ui/AnchoredPopover';
 import { friendlyModelName } from '../../lib/modelName';
+import type { LibraryItem } from '../../data/workspaceData';
+import { RichMessage } from './rich/RichMessage';
+
+const ArtifactPreview = lazy(() => import('./rich/ArtifactPreview'));
 
 export interface ChatPaneProps {
   standalone?: boolean;
   compact?: boolean;
   projectName: string;
   threadTitle: string;
+  sessionId?: string | null;
+  responseAttachments?: ReadonlyMap<string, LibraryItem>;
+  onOpenAttachment?: (item: LibraryItem) => void;
   messages: ChatMessage[];
   messagesNextCursor?: string | null;
   loadingOlderMessages?: boolean;
@@ -108,6 +116,9 @@ export function ChatPane({
   compact = false,
   projectName,
   threadTitle,
+  sessionId,
+  responseAttachments,
+  onOpenAttachment,
   messages,
   messagesNextCursor,
   loadingOlderMessages = false,
@@ -148,6 +159,11 @@ export function ChatPane({
   onConnectProvider,
 }: ChatPaneProps) {
   const [openExecution, setOpenExecution] = useState<OpenExecution | null>(null);
+  const [openArtifact, setOpenArtifact] = useState<{ sessionId: string; artifact: ArtifactRef } | null>(null);
+  const inspectArtifact = useCallback((artifact: ArtifactRef) => {
+    if (sessionId) setOpenArtifact({ sessionId, artifact });
+  }, [sessionId]);
+  const closeArtifact = useCallback(() => setOpenArtifact(null), []);
   const [draft, setDraft] = useState('');
   const [constraints, setConstraints] = useState<ExecutionConstraints>({});
   const [contextItems, setContextItems] = useState<AIContextItem[]>(() => (suppliedContext ?? []).map((item) => ({ ...item })));
@@ -419,7 +435,19 @@ export function ChatPane({
                 </span>
               </div>
 
-              <div className="chat-message__bubble glow-surface"><p>{message.content}</p></div>
+              <div className="chat-message__bubble glow-surface">
+                {isUser ? <p>{message.content}</p> : (
+                  <RichMessage
+                    content={message.content}
+                    richContent={message.rich_content}
+                    streaming={message.status === 'Streaming'}
+                    attachments={responseAttachments}
+                    attachmentIds={message.rich_content?.attachment_ids ?? message.contextObjectIds}
+                    onOpenAttachment={onOpenAttachment}
+                    onOpenArtifact={sessionId ? inspectArtifact : undefined}
+                  />
+                )}
+              </div>
 
               {!isUser ? (
                 <ResponseProvenance
@@ -594,6 +622,11 @@ export function ChatPane({
       </div>
 
       {openExecution ? <ExecutionSidecar title={openExecution.title} steps={openExecution.steps} onClose={() => setOpenExecution(null)} /> : null}
+      {openArtifact && openArtifact.sessionId === sessionId ? (
+        <Suspense fallback={<aside className="artifact-preview" role="status"><p>Loading artifact…</p></aside>}>
+          <ArtifactPreview key={sessionId + '/' + openArtifact.artifact.id} requested={openArtifact.artifact} sessionId={sessionId} onClose={closeArtifact} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
