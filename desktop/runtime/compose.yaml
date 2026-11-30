@@ -18,3 +18,4 @@ services:
 volumes:
   aura_desktop_postgres_data:
     name: aura_desktop_postgres_data
+    external: true

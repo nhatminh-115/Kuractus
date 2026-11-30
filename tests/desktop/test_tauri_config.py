@@ -50,3 +50,4 @@ def test_windows_branding_uses_kuractus_install_identity_and_preserves_legacy_da
 
     compose = (config_path.parent.parent / "runtime" / "compose.yaml").read_text(encoding="utf-8")
     assert "name: aura_desktop_postgres_data" in compose
+    assert "external: true" in compose

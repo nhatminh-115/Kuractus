@@ -15,6 +15,8 @@ use uuid::Uuid;
 const SERVICE_NAME: &str = "com.aura.personal.desktop";
 const API_PORT: u16 = 17890;
 const COMPOSE_PROJECT: &str = "aura-desktop";
+const LEGACY_POSTGRES_VOLUME: &str = "aura_desktop_postgres_data";
+const LEGACY_POSTGRES_PASSWORD_ENV: &str = "AURA_DESKTOP_POSTGRES_PASSWORD";
 const APPLICATION_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_RUNTIME_LOG_BYTES: u64 = 1024 * 1024;
 const RUNTIME_LOG_BACKUPS: usize = 3;
@@ -1005,7 +1007,7 @@ impl DesktopRuntime {
             return Err("The packaged legacy database migration definition is missing.".into());
         }
         let volume = Command::new("docker")
-            .args(["volume", "inspect", "aura_desktop_postgres_data"])
+            .args(["volume", "inspect", LEGACY_POSTGRES_VOLUME])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -1021,33 +1023,17 @@ impl DesktopRuntime {
             std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
         }
 
-        let compose_args = ["compose", "--project-name", COMPOSE_PROJECT, "--file"];
-        let running = Command::new("docker")
-            .args(compose_args)
-            .arg(&compose_file)
-            .args(["ps", "--status", "running", "-q", "postgres"])
-            .output()
-            .map_err(|error| format!("Could not inspect the legacy database container: {error}"))?;
-        if !running.status.success() {
-            return Err("Could not inspect the legacy PostgreSQL container. The original volume remains untouched.".into());
-        }
-        let started_here = String::from_utf8_lossy(&running.stdout).trim().is_empty();
+        let started_here = !legacy_postgres_running(&compose_file, &password)?;
         if started_here {
-            let start = Command::new("docker")
-                .args(compose_args)
-                .arg(&compose_file)
+            let start = legacy_postgres_compose(&compose_file, &password)
                 .args(["up", "-d", "--no-recreate", "--wait", "postgres"])
-                .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
                 .output()
                 .map_err(|error| {
                     format!("Could not start the existing legacy database container: {error}")
                 })?;
             if !start.status.success() {
-                let stop = Command::new("docker")
-                    .args(compose_args)
-                    .arg(&compose_file)
+                let stop = legacy_postgres_compose(&compose_file, &password)
                     .args(["stop", "--timeout", "15", "postgres"])
-                    .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
                     .output();
                 let message = redact(&String::from_utf8_lossy(&start.stderr), &password);
                 let cleanup_note = match stop {
@@ -1091,18 +1077,11 @@ impl DesktopRuntime {
             .output()
             .map_err(|error| format!("Could not run the read-only legacy import: {error}"));
         if started_here {
-            let stop = Command::new("docker")
-                .args(compose_args)
-                .arg(&compose_file)
+            let stop = legacy_postgres_compose(&compose_file, &password)
                 .args(["stop", "--timeout", "15", "postgres"])
-                .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
                 .output();
-            if let Ok(output) = stop {
-                if !output.status.success() {
-                    self.log(
-                        "Legacy PostgreSQL import finished, but its container could not be paused.",
-                    );
-                }
+            if !stop.is_ok_and(|output| output.status.success()) {
+                self.log("Could not restore the legacy PostgreSQL container to its stopped state.");
             }
         }
         let import_output = import_output?;
@@ -1144,7 +1123,7 @@ impl DesktopRuntime {
             return Err("The packaged legacy database configuration is missing; no Docker resources were changed.".into());
         }
         let volume = Command::new("docker")
-            .args(["volume", "inspect", "aura_desktop_postgres_data"])
+            .args(["volume", "inspect", LEGACY_POSTGRES_VOLUME])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -1155,11 +1134,14 @@ impl DesktopRuntime {
                     .into(),
             );
         }
-        let output = Command::new("docker")
-            .args(["compose", "--project-name", COMPOSE_PROJECT, "--file"])
-            .arg(compose_file)
+        if !legacy_postgres_running(&compose_file, &password)? {
+            return Ok(
+                "The legacy PostgreSQL container is already stopped. Its volume is preserved."
+                    .into(),
+            );
+        }
+        let output = legacy_postgres_compose(&compose_file, &password)
             .args(["stop", "--timeout", "15", "postgres"])
-            .env("AURA_DESKTOP_POSTGRES_PASSWORD", &password)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
@@ -1344,6 +1326,68 @@ fn docker_engine_available() -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+fn legacy_postgres_compose(compose_file: &Path, password: &str) -> Command {
+    let mut command = Command::new("docker");
+    command
+        .args(["compose", "--project-name", COMPOSE_PROJECT, "--file"])
+        .arg(compose_file)
+        .env(LEGACY_POSTGRES_PASSWORD_ENV, password);
+    command
+}
+
+fn legacy_postgres_running(compose_file: &Path, password: &str) -> Result<bool, String> {
+    let listing = legacy_postgres_compose(compose_file, password)
+        .args(["ps", "--all", "--quiet", "postgres"])
+        .output()
+        .map_err(|error| format!("Could not inspect the legacy database container: {error}"))?;
+    if !listing.status.success() {
+        return Err(
+            "Could not list the legacy PostgreSQL service. Its volume remains untouched.".into(),
+        );
+    }
+    let container_ids = String::from_utf8_lossy(&listing.stdout);
+    let mut ids = container_ids
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let Some(id) = ids.next() else {
+        return Ok(false);
+    };
+    if ids.next().is_some() {
+        return Err(
+            "Multiple legacy PostgreSQL containers were found. No container was changed.".into(),
+        );
+    }
+    let inspection = Command::new("docker")
+        .args([
+            "container", "inspect", "--format",
+            r#"{{.State.Status}} {{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}"#,
+            id,
+        ])
+        .output()
+        .map_err(|error| format!("Could not verify the legacy PostgreSQL storage mount: {error}"))?;
+    if !inspection.status.success() {
+        return Err(
+            "Could not verify the legacy PostgreSQL storage mount. No container was changed."
+                .into(),
+        );
+    }
+    parse_legacy_postgres_status(&String::from_utf8_lossy(&inspection.stdout))
+}
+
+fn parse_legacy_postgres_status(inspection: &str) -> Result<bool, String> {
+    let mut fields = inspection.split_whitespace();
+    let state = fields.next();
+    if fields.next() != Some(LEGACY_POSTGRES_VOLUME) || fields.next().is_some() {
+        return Err("The legacy PostgreSQL container does not mount the original data volume. No container was changed.".into());
+    }
+    match state {
+        Some("running") => Ok(true),
+        Some("exited" | "created") => Ok(false),
+        _ => Err("The legacy PostgreSQL container is neither running nor stopped. No container was changed.".into()),
+    }
 }
 
 fn write_initialization_marker(path: &Path) -> Result<(), String> {
@@ -2279,5 +2323,37 @@ mod tests {
             command.args(["-c", "sleep 30"]);
             command
         }
+    }
+
+    #[test]
+    fn legacy_compose_uses_the_existing_project_and_passes_interpolation_credentials() {
+        let command = super::legacy_postgres_compose(
+            std::path::Path::new("legacy-compose.yaml"),
+            "test-password",
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "compose",
+                "--project-name",
+                "aura-desktop",
+                "--file",
+                "legacy-compose.yaml"
+            ]
+        );
+        assert!(command.get_envs().any(|(name, value)| {
+            name == super::LEGACY_POSTGRES_PASSWORD_ENV
+                && value.is_some_and(|secret| secret == "test-password")
+        }));
+    }
+
+    #[test]
+    fn legacy_postgres_inspection_rejects_wrong_mounts_and_transitional_states() {
+        use super::parse_legacy_postgres_status;
+
+        assert!(parse_legacy_postgres_status("running aura_desktop_postgres_data").unwrap());
+        assert!(!parse_legacy_postgres_status("exited aura_desktop_postgres_data").unwrap());
+        assert!(parse_legacy_postgres_status("running dogfood_data").is_err());
+        assert!(parse_legacy_postgres_status("paused aura_desktop_postgres_data").is_err());
     }
 }

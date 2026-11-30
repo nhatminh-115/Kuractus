@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import sqlite3
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,12 +14,13 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.base import Base
-from app.db.models import MessageModel, SessionModel
+from app.db.models import MemoryModel, MessageModel, SessionModel
 from app.db.session import get_engine
 from desktop.data_backup import create_backup, restore_backup
 from desktop.legacy_migration import import_legacy_database
@@ -75,6 +78,87 @@ def _seed_initial_chat(path: Path) -> None:
             "INSERT INTO messages (id, session_id, role, content, token_count, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             ("legacy-message", "legacy-session", "user", "Preserve this message", None, now),
         )
+
+
+def test_import_from_postgres_preserves_source_and_round_trips_vector_and_json(tmp_path):
+    configured_url = os.environ.get("AURA_POSTGRES_TEST_URL") or os.environ.get("POSTGRES_TEST_URL")
+    if not configured_url:
+        pytest.skip("Dedicated PostgreSQL test service is not configured.")
+
+    admin_url = make_url(configured_url)
+    database = f"kuractus_import_test_{uuid.uuid4().hex}"
+    source_url = admin_url.set(database=database)
+    session_id, memory_id = str(uuid.uuid4()), str(uuid.uuid4())
+    when = datetime(2026, 1, 12, 8, 30, 45, 123456, tzinfo=timezone.utc)
+    embedding = [0.25, -0.5] + [0.0] * 1534
+
+    async def manage_test_database(create: bool) -> None:
+        engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as connection:
+                if create:
+                    await connection.execute(text(f'CREATE DATABASE "{database}"'))
+                else:
+                    await connection.execute(text(f'DROP DATABASE "{database}"'))
+        finally:
+            await engine.dispose()
+
+    async def snapshot_source(seed: bool = False):
+        engine = create_async_engine(source_url)
+        try:
+            async with engine.begin() as connection:
+                if seed:
+                    await connection.execute(insert(SessionModel).values(
+                        id=session_id, title="Legacy PostgreSQL conversation",
+                        metadata_json="legacy scalar JSON", created_at=when, updated_at=when,
+                    ))
+                    await connection.execute(insert(MemoryModel).values(
+                        id=memory_id, session_id=session_id, memory_type="semantic",
+                        content="Keep the embedding", embedding=embedding, embedding_dim=1536,
+                        metadata_json={"tags": ["retained", 1]}, created_at=when, updated_at=when,
+                    ))
+                tables = set(Base.metadata.tables) | {"alembic_version"}
+                return {
+                    name: (await connection.execute(
+                        text(f'SELECT row_to_json(source_row)::text FROM "{name}" AS source_row ORDER BY 1')
+                    )).scalars().all()
+                    for name in sorted(tables)
+                }
+        finally:
+            await engine.dispose()
+
+    asyncio.run(manage_test_database(create=True))
+    try:
+        config = Config(str(REPO_ROOT / "alembic.ini"))
+        config.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+        password_url = source_url.render_as_string(hide_password=False)
+        config.set_main_option("sqlalchemy.url", password_url.replace("%", "%%"))
+        command.upgrade(config, "026_chat_turn_idempotency")
+        before = asyncio.run(snapshot_source(seed=True))
+        target = tmp_path / "kuractus.sqlite3"
+        report = import_legacy_database(password_url, target, REPO_ROOT)
+        assert len(before) == 18
+        assert report["source_row_counts"] == {name: len(rows) for name, rows in before.items()}
+        assert report["imported_row_counts"] == {
+            name: len(rows) if name != "alembic_version" else 0 for name, rows in before.items()
+        }
+        assert asyncio.run(snapshot_source()) == before
+        with sqlite3.connect(target) as connection:
+            metadata, created = connection.execute(
+                "SELECT metadata_json, created_at FROM sessions WHERE id = ?", (session_id,),
+            ).fetchone()
+            assert json.loads(metadata) == "legacy scalar JSON"
+            assert datetime.fromisoformat(created).replace(tzinfo=timezone.utc) == when
+            linked_session, vector, metadata = connection.execute(
+                "SELECT session_id, embedding, metadata_json FROM memories WHERE id = ?", (memory_id,),
+            ).fetchone()
+            assert linked_session == session_id
+            assert json.loads(vector) == embedding
+            assert json.loads(metadata) == {"tags": ["retained", 1]}
+            assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        asyncio.run(manage_test_database(create=False))
 
 
 @pytest.mark.asyncio

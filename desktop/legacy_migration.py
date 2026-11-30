@@ -86,9 +86,14 @@ def _source_schema_version(connection: Any, dialect: str) -> str | None:
 def _compatible_missing_columns(table: Any, source_columns: set[str]) -> list[str]:
     missing_required = []
     for column in table.columns:
-        if column.name in source_columns or column.nullable or column.primary_key:
+        if column.name in source_columns:
             continue
-        if column.default is None and column.server_default is None and column.computed is None:
+        if column.primary_key or (
+            not column.nullable
+            and column.default is None
+            and column.server_default is None
+            and column.computed is None
+        ):
             missing_required.append(column.name)
     return missing_required
 
@@ -161,7 +166,7 @@ async def _copy_database(
                             continue
                         table_names = inspector.get_table_names(schema=schema)
                         for name in table_names:
-                            qualified = f"{schema}.{name}" if schema not in (None, "public", "main") else name
+                            qualified = f"{schema}.{name}" if schema not in (None, "public") else name
                             quoted_table = preparer.quote(name) if schema is None else f"{preparer.quote(schema)}.{preparer.quote(name)}"
                             row_counts[qualified] = int(connection.execute(
                                 text(f"SELECT COUNT(*) FROM {quoted_table}")
@@ -176,7 +181,7 @@ async def _copy_database(
                             columns[name] = {column["name"] for column in metadata}
                             column_types[name] = {column["name"]: column["type"] for column in metadata}
                         for view in inspector.get_view_names(schema=schema):
-                            qualified = f"{schema}.{view}" if schema not in (None, "public", "main") else view
+                            qualified = f"{schema}.{view}" if schema not in (None, "public") else view
                             skipped_objects.append(f"view:{qualified}")
                     return tables, columns, column_types, unsupported_schema_tables, _source_schema_version(connection, source.dialect.name), row_counts
 
@@ -241,7 +246,7 @@ async def _copy_database(
                         target_column_types = target_schema_columns[table_name]
                         model_columns = {column.name: column for column in table.columns}
                         target_column_names = set(target_column_types)
-                        unmapped = sorted(source_column_names - target_column_names)
+                        unmapped = sorted(source_column_names - (target_column_names & model_columns.keys()))
                         if unmapped:
                             raise RuntimeError(
                                 f"Legacy table {table_name} has unmapped source column(s): " + ", ".join(unmapped)
@@ -326,11 +331,13 @@ async def _copy_database(
                                         )
                                     values["embedding"] = [float(component) for component in vector]
                                 for column_name, value in tuple(values.items()):
-                                    if isinstance(value, uuid.UUID):
+                                    column_type = target_columns[column_name].type
+                                    if isinstance(value, uuid.UUID) and not (
+                                        isinstance(column_type, Uuid) and column_type.as_uuid
+                                    ):
                                         values[column_name] = str(value)
                                         continue
-                                    column_type = target_columns[column_name].type
-                                    if isinstance(column_type, JSON) and isinstance(value, str):
+                                    if source.dialect.name == "sqlite" and isinstance(column_type, JSON) and isinstance(value, str):
                                         try:
                                             values[column_name] = json.loads(value)
                                         except json.JSONDecodeError as error:
