@@ -39,6 +39,7 @@ async def test_tavily_basic_search_normalizes_and_deduplicates():
         assert body["search_depth"] == "basic"
         assert body["time_range"] == "month"
         assert body["include_domains"] == ["python.org"]
+        assert body["include_domains_mode"] == "restrict"
         assert body["max_results"] == 3 and body["include_answer"] is False
         assert body["include_published_date"] is True
         return httpx.Response(200, json={"results": [
@@ -58,6 +59,18 @@ async def test_tavily_basic_search_normalizes_and_deduplicates():
     assert first.published_date.isoformat() == "2026-01-02" and first.publication_source == "provider_estimate"
     assert first.retrieved_at.utcoffset().total_seconds() == 0
     assert second.published_date is None
+
+
+async def test_tavily_unrestricted_search_omits_domain_filter_mode():
+    def handler(request):
+        body = json.loads(request.content)
+        assert body["query"] == "NASA Voyager mission"
+        assert "include_domains" not in body
+        assert "include_domains_mode" not in body
+        return httpx.Response(200, json={"results": []})
+
+    adapter = TavilySearch("placeholder", transport=httpx.MockTransport(handler))
+    assert await adapter.search(SearchQuery(query="NASA Voyager mission", limit=1)) == []
 
 
 @pytest.mark.parametrize(("status", "code"), [
