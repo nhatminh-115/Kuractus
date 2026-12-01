@@ -72,7 +72,12 @@ describe('Conversation Hub', () => {
     const state = backend();
     render(<App />);
     hub();
-    fireEvent.click(within(screen.getByRole('region', { name: 'Conversations' })).getByRole('button', { name: 'New conversation' }));
+    const conversations = within(screen.getByRole('region', { name: 'Conversations' }));
+    const create = conversations.getByRole('button', { name: 'New conversation' });
+    expect(create).toHaveAttribute('title', 'New conversation');
+    expect(create).toHaveTextContent(/^$/);
+    expect(conversations.queryByRole('button', { name: /conversation notes/i })).not.toBeInTheDocument();
+    fireEvent.click(create);
     const opened = await screen.findByRole('button', { name: 'Open New conversation in Standalone' });
     expect(opened).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('Start a conversation')).toBeVisible();

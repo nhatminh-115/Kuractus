@@ -155,8 +155,12 @@ try {
   assert.equal(await read(() => {
     const list = document.querySelector('.conversation-v16__all-projects').getBoundingClientRect();
     const pane = document.querySelector('.project-chat-workspace').getBoundingClientRect();
-    const label = document.querySelector('.conversation-v16__new span');
-    return list.right <= pane.left + 1 && Math.abs(list.top - pane.top) < 2 && Math.abs(list.height - pane.height) < 2 && getComputedStyle(label).whiteSpace === 'nowrap';
+    const heading = document.querySelector('.conversation-v16__all-heading-copy').getBoundingClientRect();
+    const create = document.querySelector('.conversation-v16__new');
+    return list.right <= pane.left + 1 && Math.abs(list.top - pane.top) < 2 && Math.abs(list.height - pane.height) < 2 &&
+      heading.right <= create.getBoundingClientRect().left && create.getBoundingClientRect().width <= 36 &&
+      create.textContent.trim() === '' && create.title === 'New conversation' &&
+      !document.querySelector('.conversation-v16__notes-toggle');
   }), true, 'Desktop master and detail must be aligned side by side.');
   await shot('conversation-master-detail-1440x900');
   await viewport(980, 680);
@@ -166,7 +170,7 @@ try {
   assert.equal(await visible('.project-chat-workspace'), false);
   assert.equal(await visible('.conversation-v16__all-projects'), true);
   await viewport(650, 680);
-  assert.equal(await visible('.conversation-v16__new span'), false);
+  assert.equal(await read(() => document.querySelector('.conversation-v16__new').textContent.trim()), '');
   assert.equal(await visible('.conversation-v16__new'), true);
   await viewport(980, 680);
   await click(projectRow, '.conversation-v16');

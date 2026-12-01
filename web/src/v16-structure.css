@@ -572,15 +572,15 @@ html, body, #root { background: #101113; }
 .conversation-v16__views { flex: none; }
 .conversation-v16__context { flex: none; }
 .conversation-v16__all-heading { min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 7px; margin-bottom: 11px; }
-.conversation-v16__all-heading-copy { min-width: 0; }
-.conversation-v16__all-heading h2 { font-family: var(--font-sans); font-size: 17px; font-weight: 600; letter-spacing: -.025em; }
+.conversation-v16__all-heading-copy { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-v16__all-heading h2 { margin: 0; font-family: var(--font-sans); font-size: 17px; font-weight: 600; letter-spacing: -.025em; }
 .conversation-v16__all-heading-actions { display: flex; align-items: center; gap: 3px; }
-.conversation-v16__new { flex: none; font-weight: 600; }
-.conversation-v16__new svg { flex: none; }
+.conversation-v16__new { width: 34px; flex: none; padding: 0; }
+.conversation-v16__new:hover:not(:disabled) { color: #f2f0eb; background: rgba(212, 208, 204, .15); }
 .conversation-v16__back { display: none; }
 .workspace--conversation-all .conversation-v16__thread-time { display: none; }
-.conversation-v16__list-collapse,.conversation-v16__notes-toggle,.conversation-v16__thread-edit { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border: 1px solid transparent; border-radius: 8px; color: #85827c; background: transparent; cursor: pointer; }
-.conversation-v16__list-collapse:hover,.conversation-v16__notes-toggle:hover,.conversation-v16__thread-edit:hover { border-color: rgba(242, 240, 235, .08); color: #e2dfd8; background: rgba(255, 255, 255, .045); }
+.conversation-v16__list-collapse,.conversation-v16__thread-edit { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border: 1px solid transparent; border-radius: 8px; color: #85827c; background: transparent; cursor: pointer; }
+.conversation-v16__list-collapse:hover,.conversation-v16__thread-edit:hover { border-color: rgba(242, 240, 235, .08); color: #e2dfd8; background: rgba(255, 255, 255, .045); }
 .conversation-v16__all-list { gap: 4px; border-top: 0; }
 .conversation-v16__thread { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) 26px; align-items: center; gap: 2px; padding: 3px; border-bottom: 0; border-radius: 10px; }
 .conversation-v16__thread:hover { background: rgba(255, 255, 255, .035); }
@@ -607,7 +607,7 @@ html, body, #root { background: #101113; }
   .workspace--conversation-all .conversation-v16__all-projects.is-collapsed { padding: 10px 6px; }
   .conversation-v16__all-projects.is-collapsed .conversation-v16__all-heading { justify-content: center; }
   .conversation-v16__all-projects.is-collapsed .conversation-v16__all-heading-actions { flex-direction: column; }
-  .conversation-v16__all-projects.is-collapsed :is(.conversation-v16__all-heading-copy, .conversation-v16__new span, .conversation-v16__notes-toggle, .conversation-v16__thread-copy, .conversation-v16__thread-open > svg, .conversation-v16__thread-edit) { display: none; }
+  .conversation-v16__all-projects.is-collapsed :is(.conversation-v16__all-heading-copy, .conversation-v16__thread-copy, .conversation-v16__thread-open > svg, .conversation-v16__thread-edit) { display: none; }
   .conversation-v16__all-projects.is-collapsed :is(.conversation-v16__thread, .conversation-v16__thread-open) { grid-template-columns: minmax(0,1fr); }
   .conversation-v16__all-projects.is-collapsed .conversation-v16__thread-open { justify-items: center; }
 }
@@ -674,8 +674,6 @@ html, body, #root { background: #101113; }
 .home-overview-columns--recent { margin-top: -8px; }
 
 @media (max-width: 680px) {
-  .workspace--conversation-all .conversation-v16__new { width: 34px; padding: 0; }
-  .workspace--conversation-all .conversation-v16__new span { display: none; }
   .workspace--conversation-all .conversation-v16__controls .conversation-v16__scope { min-width: 145px; }
   .conversation-v16__thread-open { grid-template-columns: 28px minmax(0,1fr) 14px; }
   .conversation-v16__thread-open > svg:last-child { display: none; }

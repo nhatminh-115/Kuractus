@@ -1,15 +1,13 @@
 import {
   ArrowLeft,
   ArrowRight,
-  Eye,
-  EyeOff,
-  MessageSquarePlus,
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  Plus,
   Save,
   X,
 } from 'lucide-react';
@@ -78,7 +76,6 @@ export function ConversationView({
   const [listCollapsed, setListCollapsed] = useState(() => {
     try { return window.localStorage.getItem('kuractus-conversation-list-collapsed-v1') === 'true'; } catch { return false; }
   });
-  const [notesVisible, setNotesVisible] = useState(true);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const project = projectId ? projects.find((item) => item.id === projectId) ?? null : null;
@@ -139,13 +136,10 @@ export function ConversationView({
               <h2 className="conversation-v16__all-heading-copy">Conversations</h2>
               <div className="conversation-v16__all-heading-actions">
                 <button className="conversation-v16__new" type="button" onClick={onNewConversation} disabled={creatingConversation} aria-label="New conversation" title="New conversation">
-                  <MessageSquarePlus size={15} /><span>New conversation</span>
+                  <Plus size={17} />
                 </button>
                 <button className="conversation-v16__list-collapse" type="button" onClick={toggleListCollapsed} aria-label={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'} aria-expanded={!listCollapsed} title={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'}>
                   {listCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-                </button>
-                <button className="conversation-v16__notes-toggle" type="button" onClick={() => setNotesVisible((value) => !value)} aria-label={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'} aria-pressed={notesVisible} title={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'}>
-                  {notesVisible ? <EyeOff size={14} /> : <Eye size={14} />}
                 </button>
               </div>
             </div>
@@ -178,7 +172,7 @@ export function ConversationView({
                     <div className={`conversation-v16__thread ${selected ? 'is-active' : ''}`} key={thread.id} onContextMenu={(event) => actions.openMenu(event, thread.id)}>
                       <button type="button" className="conversation-v16__thread-open" aria-current={selected ? 'page' : undefined} aria-label={`Open ${thread.title} in ${projectName}`} title={`${thread.title} · ${projectName}`} onClick={() => onOpenConversation(thread.id)}>
                         <span className="conversation-v16__thread-icon"><MessageSquareText size={16} /></span>
-                        <span className="conversation-v16__thread-copy"><strong>{thread.title}</strong>{notesVisible ? <small><span>{projectName}</span>{thread.summary ? <span className="conversation-v16__thread-note">{thread.summary}</span> : null}</small> : null}</span>
+                        <span className="conversation-v16__thread-copy"><strong>{thread.title}</strong><small><span>{projectName}</span>{thread.summary ? <span className="conversation-v16__thread-note">{thread.summary}</span> : null}</small></span>
                         <span className="conversation-v16__thread-time">{thread.updated}</span><ArrowRight size={14} />
                       </button>
                       <button className="conversation-v16__thread-edit" type="button" onClick={() => beginNoteEdit(thread.id, thread.summary)} aria-label={`Edit note for ${thread.title}`} title="Edit note"><Pencil size={13} /></button>
