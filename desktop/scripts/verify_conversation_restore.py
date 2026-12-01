@@ -71,9 +71,11 @@ def runtime(sidecar, env, log_path):
                 break
             else:
                 raise RuntimeError("Packaged sidecar failed to become ready.")
-            yield base
-            request(base, "/v1/internal/desktop/shutdown", "POST")
-            assert process.wait(timeout=30) == 0, "Packaged sidecar did not shut down cleanly."
+            try:
+                yield base
+            finally:
+                request(base, "/v1/internal/desktop/shutdown", "POST")
+                assert process.wait(timeout=30) == 0, "Packaged sidecar did not shut down cleanly."
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -198,7 +200,8 @@ def verify(sidecar: Path, root: Path):
                 "session_id": "packaged-deepseek-fixture", "message": "Reply with a short sentence.",
                 "model_override": "deepseek:deepseek-flash", "reasoning_override": "instant",
             })
-            assert response["final_response"] == "Packaged DeepSeek mock reply."
+            assert response["status"] == "completed", response
+            assert response["response"] == "Packaged DeepSeek mock reply.", response
     print("Packaged DeepSeek model discovery and Instant inference verified with deterministic HTTP.")
     print("Packaged restore verified: 3 snapshot sessions, 10 removed sessions, all pages, 2 clean restarts, safety backup retained.")
 
