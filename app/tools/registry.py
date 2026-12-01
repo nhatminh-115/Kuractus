@@ -13,6 +13,8 @@ from app.capabilities.registry import (
 )
 from app.models.base import ToolDefinition
 from app.tools.base import Tool
+from app.tools.artifacts import CreateArtifactTool, ReadArtifactTool
+from app.web_search.tools import WebFetchTool, WebSearchTool
 from app.research.tools import (
     ExtractEvidenceTool,
     ReadDocumentSectionTool,
@@ -42,6 +44,10 @@ class ToolRegistry:
         self.register(SandboxShellExecuteTool())
         self.register(SandboxPythonExecuteTool())
         self.register(DelegateTaskTool())
+        self.register(CreateArtifactTool())
+        self.register(ReadArtifactTool())
+        self.register(WebSearchTool())
+        self.register(WebFetchTool())
         # Register research tools
         self.register(ResearchSearchTool())
         self.register(ReadDocumentSectionTool())
@@ -49,6 +55,32 @@ class ToolRegistry:
         self.register(RecordResearchClaimTool())
         self.register(SaveResearchFindingTool())
 
+        self.register_capability_provider(
+            CapabilityProviderMetadata(
+                provider_id="aura.artifacts",
+                name="Kuractus Conversation Artifacts",
+                capabilities=["workspace.artifacts"],
+                privacy_boundary=PrivacyBoundary.LOCAL,
+                network_requirement=NetworkRequirement.NONE,
+                data_touched=["workspace_objects"],
+                permissions=[ProviderPermission.READ, ProviderPermission.WRITE],
+                approval_requirement=ProviderApprovalRequirement.PER_TOOL_POLICY,
+            ),
+            {"workspace.artifacts": ["create_artifact", "read_artifact"]},
+        )
+        self.register_capability_provider(
+            CapabilityProviderMetadata(
+                provider_id="aura.public_web",
+                name="Public Web Search and Fetch",
+                capabilities=["web.search", "web.fetch"],
+                privacy_boundary=PrivacyBoundary.CLOUD,
+                network_requirement=NetworkRequirement.INTERNET,
+                data_touched=["public_queries", "public_web_pages"],
+                permissions=[ProviderPermission.READ],
+                approval_requirement=ProviderApprovalRequirement.PER_TOOL_POLICY,
+            ),
+            {"web.search": ["web_search"], "web.fetch": ["web_fetch"]},
+        )
         self.register_capability_provider(
             CapabilityProviderMetadata(
                 provider_id="aura.workspace",

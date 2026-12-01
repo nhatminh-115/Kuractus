@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, codex/kuractus-autonomous-desktop ]
 
 jobs:
   test:
@@ -209,3 +209,4 @@ jobs:
           npm ci
           npm test -- --maxWorkers=2
           npm run build
+          npm run test:rich-browser

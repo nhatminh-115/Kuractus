@@ -33,6 +33,7 @@ from app.db.models import (
     WorkspaceObjectProjectLinkModel,
     utc_now,
 )
+from app.conversation_content import RichContent
 from app.db.session import get_db
 from app.memory.base import MemoryService
 from app.models.router import ModelRouter
@@ -85,12 +86,14 @@ async def _existing_chat_response(
         )
 
     message_result = await db.execute(
-        select(MessageModel.role, MessageModel.id).where(
+        select(MessageModel.role, MessageModel.id, MessageModel.metadata_json).where(
             MessageModel.session_id == run.session_id,
             MessageModel.metadata_json["run_id"].as_string() == run.id,
         )
     )
-    message_ids = {role: message_id for role, message_id in message_result.all()}
+    messages_by_role = {role: (message_id, metadata) for role, message_id, metadata in message_result.all()}
+    user_message_id, _ = messages_by_role.get("user", (None, None))
+    assistant_message_id, assistant_metadata = messages_by_role.get("assistant", (None, None))
 
     approval_id = None
     if run.status == RunStatus.WAITING_FOR_APPROVAL.value:
@@ -128,8 +131,9 @@ async def _existing_chat_response(
         routing_confirmation_id=confirmation.id if confirmation else None,
         proposed_provider=confirmation.proposed_provider if confirmation else None,
         proposed_model=confirmation.proposed_model if confirmation else None,
-        user_message_id=message_ids.get("user"),
-        assistant_message_id=message_ids.get("assistant"),
+        user_message_id=user_message_id,
+        assistant_message_id=assistant_message_id,
+        rich_content=RichContent.from_metadata(assistant_metadata) if run.status == RunStatus.COMPLETED.value else None,
         # Tool results remain available from persisted run details; replays do
         # not reconstruct or execute tool calls.
         tool_results=[],
@@ -560,6 +564,7 @@ async def chat_endpoint(
             response_details = {
                 "user_message_id": result_state.get("persisted_user_message_id"),
                 "assistant_message_id": result_state.get("persisted_assistant_message_id"),
+                "rich_content": result_state.get("rich_content") if next_status == RunStatus.COMPLETED.value else None,
                 "tool_results": result_state.get("tool_results", []),
             }
 

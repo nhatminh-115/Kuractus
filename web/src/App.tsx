@@ -1523,6 +1523,7 @@ export default function App() {
 
           const merged: ChatMessage[] = [...t.messages];
           let appended = false;
+          let richContentHydrated = false;
 
           for (const bm of hydratedMessages) {
             const key: OccKey = `${bm.role}::${bm.content}`;
@@ -1533,9 +1534,11 @@ export default function App() {
             if (localMatch) {
               // Adopt the backend canonical ID on the existing local message
               const existing = merged[localMatch._localIdx];
+              richContentHydrated ||= Boolean(bm.rich_content && !existing.rich_content);
               merged[localMatch._localIdx] = {
                 ...existing,
                 id: bm.id ?? existing.id,
+                rich_content: existing.rich_content ?? bm.rich_content,
                 provenance: existing.provenance?.length ? existing.provenance : bm.provenance,
                 contextTokens: existing.contextTokens ?? bm.contextTokens,
                 contextObjectIds: existing.contextObjectIds?.length ? existing.contextObjectIds : bm.contextObjectIds,
@@ -1554,7 +1557,7 @@ export default function App() {
           const contextIds = t.initialContextObjectIds ?? restoredContextObjectIds;
           const contextSelectionChanged = contextIds !== t.initialContextObjectIds;
           const title = generation === sessionCatalogChange.current ? detail.title ?? t.title : t.title;
-          if (!appended && !idChanged && !contextSelectionChanged && t.title === title && t.messagesNextCursor === (detail.messages_next_cursor ?? null)) return t;
+          if (!appended && !idChanged && !richContentHydrated && !contextSelectionChanged && t.title === title && t.messagesNextCursor === (detail.messages_next_cursor ?? null)) return t;
           return {
             ...t,
             title,
@@ -2028,6 +2031,7 @@ export default function App() {
               branch: 'Root',
               nodeId: `live-assistant-node-${nonce}`,
               content: resp.response,
+              rich_content: resp.rich_content,
               timestamp: 'just now',
               created_at: new Date().toISOString(),
               status: 'Completed',
@@ -2190,7 +2194,7 @@ export default function App() {
                   patchThreadLive(originatingThreadId, { runDetail: rDetail });
                 } catch {}
               }
-              const assistantMsg: ChatMessage = { id: resp.assistant_message_id || `live-assistant-${nonce}`, role: 'assistant', runId: resp.run_id, branch: 'Root', nodeId: `live-assistant-node-${nonce}`, content: resp.response, timestamp: 'just now', created_at: new Date().toISOString(), status: 'Completed', executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined, execution: steps.length > 0 ? steps : undefined, provenance, contextTokens, contextObjectIds: selectedObjectIds, ...routingSummary };
+              const assistantMsg: ChatMessage = { id: resp.assistant_message_id || `live-assistant-${nonce}`, role: 'assistant', runId: resp.run_id, branch: 'Root', nodeId: `live-assistant-node-${nonce}`, content: resp.response, rich_content: resp.rich_content, timestamp: 'just now', created_at: new Date().toISOString(), status: 'Completed', executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined, execution: steps.length > 0 ? steps : undefined, provenance, contextTokens, contextObjectIds: selectedObjectIds, ...routingSummary };
               updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);
             }
           }
@@ -2929,6 +2933,7 @@ export default function App() {
               branch: 'Root',
               nodeId: `live-approval-assistant-node-${nonce}`,
               content: decisionResp.final_response,
+              rich_content: decisionResp.rich_content,
               timestamp: 'just now',
               created_at: new Date().toISOString(),
               status: 'Completed',
@@ -3000,6 +3005,7 @@ export default function App() {
           role: 'assistant',
           branch: 'Root',
           content: result.final_response,
+          rich_content: result.rich_content,
           timestamp: 'just now',
           created_at: new Date().toISOString(),
           status: result.execution_status === 'completed' ? 'Completed' : 'Cancelled',
@@ -3727,6 +3733,7 @@ export default function App() {
             onBranchFromMessage={handleBranchFromChat}
             onContextObjectFocus={handleChatContextObjectFocus}
             onAttachRequest={openProjectFiles}
+            onOpenAttachment={handleLibraryItem}
             onSendMessage={handleSendMessage}
             onCancelRun={activeThreadLive.clientTurnId ? handleCancelActiveRun : undefined}
             onStartLiveChat={handleStartLiveChat}
@@ -3794,6 +3801,7 @@ export default function App() {
                 onBranchFromMessage={handleBranchFromChat}
                 onContextObjectFocus={handleChatContextObjectFocus}
                 onAttachRequest={openProjectFiles}
+                onOpenAttachment={handleLibraryItem}
                 onSendMessage={handleSendMessage}
                 onCancelRun={activeThreadLive.clientTurnId ? handleCancelActiveRun : undefined}
                 onStartLiveChat={handleStartLiveChat}

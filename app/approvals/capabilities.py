@@ -8,6 +8,7 @@ class Capability(str, Enum):
 
     FILESYSTEM_READ = "filesystem.read"
     FILESYSTEM_WRITE = "filesystem.write"
+    WORKSPACE_ARTIFACT_WRITE = "workspace.artifact.write"
     SHELL_EXECUTE = "shell.execute"
     NETWORK_ACCESS = "network.access"
     EMAIL_READ = "email.read"

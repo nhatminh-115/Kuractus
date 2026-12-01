@@ -125,11 +125,55 @@ export interface AIProvenanceItem {
   nodeId?: string;
 }
 
+export interface WebSource {
+  source_id: string;
+  title: string;
+  url: string;
+  domain: string;
+  snippet?: string;
+  published_date?: string;
+  retrieved_at: string;
+  relevance?: number;
+  provider: string;
+  evidence: 'snippet' | 'fetched';
+  requested_url?: string;
+  text_length?: number;
+  truncated?: boolean;
+  alternate_ids?: string[];
+  publication_source?: 'provider_estimate' | 'page_metadata';
+  discovery_provider?: string;
+  discovered_at?: string;
+}
+
+export interface ArtifactRef {
+  id: string;
+  kind: 'mini_app' | 'dashboard' | 'report' | 'document' | 'visualization';
+  format: 'html' | 'markdown';
+  title: string;
+  project_name: string | null;
+  revision: number;
+  sha256: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ArtifactRecord extends ArtifactRef {
+  content: string;
+  sources: WebSource[];
+}
+
+export interface RichContent {
+  sources: WebSource[];
+  artifacts: ArtifactRef[];
+  attachment_ids?: string[];
+}
+
 export interface ChatMessage {
   id?: string;
   runId?: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
+  rich_content?: RichContent | null;
   branch?: 'Root' | 'A' | 'B' | 'C';
   nodeId?: string;
   executionLabel?: string;
@@ -375,6 +419,7 @@ export interface ChatResponse {
   proposed_model?: string;
   user_message_id?: string;
   assistant_message_id?: string;
+  rich_content?: RichContent | null;
   tool_results: any[];
 }
 
@@ -397,6 +442,7 @@ export interface RoutingConfirmationDecisionResponse {
   run_id: string;
   execution_status: string;
   final_response?: string | null;
+  rich_content?: RichContent | null;
   next_routing_confirmation_id?: string | null;
   approval_id?: string | null;
 }
@@ -421,6 +467,7 @@ export interface ApprovalDecisionResponse {
   run_id: string;
   execution_status: string;
   final_response?: string;
+  rich_content?: RichContent | null;
 }
 
 export interface RunEvent {

@@ -2,7 +2,7 @@ name: Windows Desktop
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/kuractus-autonomous-desktop]
   workflow_dispatch:
 
 permissions:
@@ -67,7 +67,7 @@ jobs:
         env:
           DESKTOP_MODE: "true"
           LANGGRAPH_STRICT_MSGPACK: "true"
-        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop tests/integration/test_autonomous_chat.py tests/unit/test_provider_wire.py
+        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop tests/integration/test_autonomous_chat.py tests/integration/test_rich_conversation.py tests/unit/test_provider_wire.py tests/unit/test_web_search.py
 
       - name: Benchmark isolated SQLite semantic retrieval
         env:

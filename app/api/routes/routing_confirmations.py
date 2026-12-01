@@ -33,6 +33,7 @@ from app.core.errors import (
     ProviderError,
 )
 from app.core.logging import logger
+from app.conversation_content import completed_run_content
 from app.db.models import RunModel, RunStatus, RoutingConfirmationModel
 from app.db.session import get_db
 from app.memory.base import MemoryService
@@ -165,6 +166,7 @@ async def decide_routing_confirmation(
                     run_id=item.root_run_id,
                     execution_status=root_run.status,
                     final_response=root_run.final_response,
+                    rich_content=await completed_run_content(db, root_run),
                 )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -203,6 +205,7 @@ async def decide_routing_confirmation(
                     run_id=item.root_run_id,
                     execution_status=root_run.status,
                     final_response=root_run.final_response,
+                    rich_content=await completed_run_content(db, root_run),
                 )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -320,5 +323,6 @@ async def decide_routing_confirmation(
             run_id=root_run.id,
             execution_status=root_run.status,
             final_response=root_run.final_response,
+            rich_content=final_state.get("rich_content") if root_run.status == RunStatus.COMPLETED.value else None,
         )
 

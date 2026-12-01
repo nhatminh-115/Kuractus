@@ -27,6 +27,7 @@ class PermissionPolicy:
         # Capabilities that explicitly demand human verification before execution
         self._approval_required_capabilities: Set[str] = {
             Capability.FILESYSTEM_WRITE.value,
+            Capability.WORKSPACE_ARTIFACT_WRITE.value,
             Capability.SHELL_EXECUTE.value,
             Capability.NETWORK_ACCESS.value,
             Capability.EMAIL_SEND.value,

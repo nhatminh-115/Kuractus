@@ -367,6 +367,7 @@ Kuractus enforces `LANGGRAPH_STRICT_MSGPACK=true` in `app/core/settings.py`. Thi
 
 ## Architecture Decision Records (ADRs)
 - [Current Runtime Architecture](docs/architecture/current-runtime.md)
+- [Rich responses, artifacts, and Web Search](docs/rich-responses-and-web-search.md)
 - [Phase 0/1 System Architecture Baseline](docs/architecture/system.md)
 - [ADR-001: LangGraph Orchestration Runtime](docs/architecture/adr/ADR-001-langgraph-orchestration.md)
 - [ADR-002: PostgreSQL + pgvector for Long-Term Memory](docs/architecture/adr/ADR-002-postgresql-pgvector-memory.md)

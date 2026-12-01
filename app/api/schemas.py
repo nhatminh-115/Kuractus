@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
 from app.capabilities.registry import CapabilityProviderMetadata
+from app.conversation_content import RichContent
 from app.events.automation_schedule import AutomationSchedule
 from app.orchestrator.task_policy import ExecutionConstraints
 
@@ -98,6 +99,7 @@ class ChatResponse(BaseModel):
     proposed_model: Optional[str] = None
     user_message_id: Optional[str] = None
     assistant_message_id: Optional[str] = None
+    rich_content: RichContent | None = None
     tool_results: List[Dict[str, Any]] = Field(default_factory=list)
 
 
@@ -137,6 +139,7 @@ class RoutingConfirmationDecisionResponse(BaseModel):
     run_id: str
     execution_status: str
     final_response: Optional[str] = None
+    rich_content: RichContent | None = None
     next_routing_confirmation_id: Optional[str] = None
     approval_id: Optional[str] = None
 
@@ -175,6 +178,7 @@ class ApprovalDecisionResponse(BaseModel):
     run_id: str
     execution_status: str
     final_response: Optional[str] = None
+    rich_content: RichContent | None = None
 
 
 # --- Session & Message Schemas ---
@@ -186,6 +190,7 @@ class MessageResponse(BaseModel):
     run_id: Optional[str] = None
     context_manifest: Optional[Dict[str, Any]] = None
     routing_provenance: Optional[Dict[str, Any]] = None
+    rich_content: RichContent | None = None
 
 
 class SessionDetailResponse(BaseModel):
