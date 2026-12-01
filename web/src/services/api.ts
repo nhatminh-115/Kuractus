@@ -853,6 +853,10 @@ export const api = {
     await handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/library/${encodeURIComponent(id)}/blob`, { method: 'DELETE' }));
   },
 
+  async testDesktopWebSearch(): Promise<{ success: boolean; result_count: number }> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/web-search/test`, { method: 'POST' }));
+  },
+
   async reindexLocalMemories(): Promise<{ model: string; updated: number; remaining: number }> {
     return handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/memory/reembed`, { method: 'POST' }));
   },

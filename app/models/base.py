@@ -2,7 +2,7 @@
 
 from enum import Enum
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
 class ModelRole(str, Enum):
@@ -58,6 +58,7 @@ class ChatMessage(BaseModel):
     name: str | None = None
     tool_call_id: str | None = None
     tool_calls: list[ToolCallRequest] | None = None
+    reasoning_content: SecretStr | None = Field(default=None, exclude=True, repr=False)
 
 
 class ToolDefinition(BaseModel):
@@ -133,3 +134,4 @@ class ModelResponse(BaseModel):
     usage: ModelUsage = Field(default_factory=ModelUsage)
     finish_reason: Literal["stop", "tool_calls", "length", "error"] = "stop"
     applied_reasoning: str | None = None
+    reasoning_content: SecretStr | None = Field(default=None, exclude=True, repr=False)

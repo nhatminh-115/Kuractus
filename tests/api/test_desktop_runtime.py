@@ -1,3 +1,7 @@
+import json
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
@@ -110,3 +114,58 @@ async def test_desktop_memory_reindex_keeps_old_data_on_failure_and_resumes_in_b
         assert record.metadata_json["privacy_policy"] == "local_only"
         assert len(record.embedding) == 384
         assert (await client.post(path)).json()["updated"] == 0
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [(200, 200), (401, 502), (429, 429), ("malformed", 502), ("timeout", 504)])
+def test_desktop_tavily_connection_is_authenticated_and_sanitized(monkeypatch, outcome, expected):
+    from app.web_search.provider import TavilySearch
+    from app.api.routes import desktop
+
+    token = "desktop-only-test-token-0123456789"
+    secret = "mock-tavily-secret"
+    endpoint = "/v1/internal/desktop/web-search/test"
+    calls = []
+
+    async def public_search(request):
+        calls.append(request)
+        assert str(request.url) == "https://api.tavily.com/search"
+        assert request.headers["authorization"] == f"Bearer {secret}"
+        payload = json.loads(request.content)
+        assert payload["query"] == "NASA Voyager mission"
+        assert payload["max_results"] == 1
+        assert not payload["include_raw_content"]
+        if outcome == "timeout":
+            raise httpx.ReadTimeout(secret, request=request)
+        if outcome == "malformed":
+            return httpx.Response(200, text=secret)
+        if outcome != 200:
+            return httpx.Response(outcome, text=secret)
+        return httpx.Response(200, json={"results": [
+            {"url": "https://science.nasa.gov/mission/voyager/", "title": secret, "content": secret},
+        ]})
+
+    def configured(config):
+        if config.WEB_SEARCH_PROVIDER == "tavily" and config.TAVILY_API_KEY:
+            return TavilySearch(config.TAVILY_API_KEY.get_secret_value(), transport=httpx.MockTransport(public_search))
+        return None
+
+    monkeypatch.setattr(desktop, "configured_search_provider", configured)
+    monkeypatch.setattr(settings, "DESKTOP_MODE", False)
+    monkeypatch.setattr(settings, "AURA_API_TOKEN", None)
+    assert TestClient(create_app()).post(endpoint).status_code == 404
+    monkeypatch.setattr(settings, "DESKTOP_MODE", True)
+    assert TestClient(create_app()).post(endpoint).status_code == 404
+    monkeypatch.setattr(settings, "AURA_API_TOKEN", SecretStr(token))
+    monkeypatch.setattr(settings, "WEB_SEARCH_PROVIDER", "disabled")
+    monkeypatch.setattr(settings, "TAVILY_API_KEY", SecretStr(secret))
+    client = TestClient(create_app())
+    bearer = {"Authorization": f"Bearer {token}"}
+    assert client.post(endpoint).status_code == 401
+    assert client.post(endpoint, headers=bearer).status_code == 409
+    assert not calls
+    monkeypatch.setattr(settings, "WEB_SEARCH_PROVIDER", "tavily")
+    response = client.post(endpoint, headers=bearer)
+    assert response.status_code == expected
+    assert secret not in response.text and len(calls) == 1
+    if expected == 200:
+        assert response.json() == {"success": True, "result_count": 1}

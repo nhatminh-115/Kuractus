@@ -9,7 +9,7 @@ from desktop.data_backup import APPLICATION_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RELEASE_VERSION = "0.3.0"
+RELEASE_VERSION = "0.4.0"
 
 
 def test_api_desktop_installer_backup_and_web_versions_agree():

@@ -67,7 +67,7 @@ jobs:
         env:
           DESKTOP_MODE: "true"
           LANGGRAPH_STRICT_MSGPACK: "true"
-        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop tests/integration/test_autonomous_chat.py tests/integration/test_rich_conversation.py tests/unit/test_provider_wire.py tests/unit/test_web_search.py
+        run: python -m pytest -q tests/api/test_desktop_runtime.py tests/desktop tests/integration/test_autonomous_chat.py tests/integration/test_rich_conversation.py tests/unit/test_provider_wire.py tests/unit/test_deepseek_provider.py tests/unit/test_web_search.py
 
       - name: Benchmark isolated SQLite semantic retrieval
         env:
@@ -115,7 +115,9 @@ jobs:
           $Installer = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           if (-not $Installer) { throw 'Tauri did not produce the NSIS installer.' }
           $Hash = Get-FileHash -LiteralPath $Installer.FullName -Algorithm SHA256
-          "$($Hash.Hash)  $($Installer.Name)" | Set-Content -Encoding ascii "$($Installer.FullName).sha256"
+          $Checksum = "$($Hash.Hash)  $($Installer.Name)"
+          $Checksum | Set-Content -Encoding ascii "$($Installer.FullName).sha256"
+          Write-Host $Checksum
 
       - name: Upload unsigned installer for review and dogfood
         uses: actions/upload-artifact@v6

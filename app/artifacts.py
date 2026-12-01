@@ -20,7 +20,7 @@ class ArtifactRef(BaseModel):
     kind: ArtifactKind
     format: ArtifactFormat
     title: str
-    project_name: str | None
+    project_name: str | None = None
     revision: int = Field(ge=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     created_at: datetime

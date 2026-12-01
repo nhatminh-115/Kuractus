@@ -1,3 +1,6 @@
+import json
+
+import httpx
 from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid5
 
@@ -179,3 +182,83 @@ async def test_artifact_reopens_after_new_database_connection_and_versions_confl
         hidden = await ReadArtifactTool().execute({"artifact_id": first["id"]}, {**context, "session_id": "elsewhere"})
         assert not hidden.success and "# Updated" not in hidden.output
     await engine.dispose()
+
+
+async def test_deepseek_thinking_resumes_from_sqlite_between_approved_tool_rounds(
+    async_client, public_search, monkeypatch, tmp_path,
+):
+    from app.models.openai_provider import OpenAICompatibleProvider
+    from app.models.routing_policy import ProviderMetadata
+    from app.orchestrator.graph import close_checkpointer, init_checkpointer
+
+    marker = "private chain of thought fixture"
+    final = f"# Async design\n\n[Python docs](cite:{SOURCE_ID})"
+    requests = []
+    tools = [
+        ("prepare_task", {"intent": "Check public evidence", "complexity": "simple", "skills": ["web_research", "artifacts"]}),
+        ("web_search", {"query": "Python asyncio official reference"}),
+        ("web_fetch", {"url": TARGET}),
+        ("create_artifact", {"title": "DeepSeek report", "kind": "report", "format": "html", "content": REPORT}),
+    ]
+
+    async def completion(request):
+        payload = json.loads(request.content)
+        index = len(requests)
+        requests.append(payload)
+        assert payload["model"] == "deepseek-v4-pro"
+        assert payload["reasoning_effort"] == "max"
+        assistant = [item for item in payload["messages"] if item.get("tool_calls")]
+        assert [item["reasoning_content"] for item in assistant] == [f"{marker} {i}" for i in range(index)]
+        results = [item for item in payload["messages"] if item["role"] == "tool"]
+        assert [item["tool_call_id"] for item in results] == [f"deepseek-call-{i}" for i in range(index)]
+        assert all("reasoning_content" not in item for item in results)
+        message = {"reasoning_content": f"{marker} {index}", "content": None}
+        if index < len(tools):
+            name, arguments = tools[index]
+            message["tool_calls"] = [{
+                "id": f"deepseek-call-{index}", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }]
+        else:
+            message["content"] = final
+        return httpx.Response(200, json={"choices": [{
+            "message": message, "finish_reason": "tool_calls" if index < len(tools) else "stop",
+        }]})
+
+    adapter = OpenAICompatibleProvider(provider_name="deepseek", api_key="mock-key", transport=httpx.MockTransport(completion))
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek", privacy_status="cloud", default_model="deepseek-v4-pro",
+        reasoning_support={"deepseek-v4-pro": "max"}, tool_support={"deepseek-v4-pro": "supported"},
+    ))
+    path = tmp_path / "durable.db"
+    try:
+        await init_checkpointer(path)
+        response = await async_client.post("/v1/chat", json={
+            "session_id": "deepseek-durable", "message": "Check current Python docs and create a report.",
+            "model_override": "deepseek:deepseek-v4-pro", "reasoning_override": "max", "execution_constraints": {},
+        })
+        assert response.status_code == 200, response.text
+        turn = response.json()
+        run_id = turn["run_id"]
+        for tool_name in ("web_search", "web_fetch", "create_artifact"):
+            assert marker not in json.dumps(turn)
+            assert turn.get("execution_status", turn.get("status")) == "waiting_for_approval"
+            approval = (await async_client.get(f"/v1/approvals/{turn['approval_id']}")).json()
+            assert approval["tool_name"] == tool_name
+            await close_checkpointer()
+            await init_checkpointer(path)
+            approved = await async_client.post(f"/v1/approvals/{turn['approval_id']}/decision", json={"decision": "approved"})
+            assert approved.status_code == 200, approved.text
+            turn = approved.json()
+        assert len(requests) == 5
+        assert turn["final_response"] == final
+        assert turn["execution_status"] == "completed"
+        artifact, = turn["rich_content"]["artifacts"]
+        for url in ("/v1/sessions/deepseek-durable", f"/v1/runs/{run_id}", f"/v1/sessions/deepseek-durable/artifacts/{artifact['id']}"):
+            response = await async_client.get(url)
+            assert response.status_code == 200, response.text
+            assert marker not in response.text and "reasoning_content" not in response.text
+        assert marker not in json.dumps(turn)
+    finally:
+        await close_checkpointer()

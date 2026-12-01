@@ -312,7 +312,7 @@ def test_legacy_import_is_read_only_verified_and_will_not_overwrite_sqlite(tmp_p
     assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
     saved_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert saved_report["status"] == "complete"
-    assert saved_report["application_version"] == "0.3.0"
+    assert saved_report["application_version"] == "0.4.0"
     assert saved_report["original_postgresql_volume_preserved"] is True
     assert saved_report["sqlite_integrity"] == "ok"
     assert saved_report["foreign_key_violations"] == 0
@@ -378,7 +378,9 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     finally:
         connection.close()
     (workspace / "note.md").write_text("backup version", encoding="utf-8")
-    (configuration / "desktop-preferences.json").write_text('{"provider":"unconfigured"}', encoding="utf-8")
+    (configuration / "desktop-preferences.json").write_text(
+        '{"provider":"unconfigured","web_search_enabled":true}', encoding="utf-8",
+    )
     file_id = "c725577e-9052-4592-8b0e-a22f801ba972"
     library = local_data / "library-blobs"
     library.mkdir()
@@ -391,18 +393,21 @@ def test_sqlite_backup_restore_checksums_and_restores_files_and_both_databases(t
     monkeypatch.setenv("AURA_WORKSPACE_ROOT", str(workspace))
     monkeypatch.setenv("CHECKPOINT_DB_PATH", str(checkpoints))
     monkeypatch.setenv("AURA_DESKTOP_CONFIG_DIR", str(configuration))
+    monkeypatch.setenv("TAVILY_API_KEY", "synthetic-credential-must-not-enter-backup")
     backup_path = tmp_path / "verified.aurabackup"
     result = create_backup(backup_path)
 
     assert result["backup_format_version"] == 3
     with zipfile.ZipFile(backup_path) as archive:
         manifest = json.loads(archive.read("manifest.json"))
-        assert manifest["application_version"] == "0.3.0"
+        assert manifest["application_version"] == "0.4.0"
         assert manifest["database_schema_version"]
         assert "database/kuractus.sqlite3" in archive.namelist()
         assert "database/aura_checkpoints.db" in archive.namelist()
         assert archive.read(f"library-blobs/{file_id}") == b"imported binary\x00file"
         assert archive.read("config/mcp_servers.json") == mcp
+        assert json.loads(archive.read("config/desktop-preferences.json"))["web_search_enabled"] is True
+        assert all(b"synthetic-credential-must-not-enter-backup" not in archive.read(name) for name in archive.namelist())
 
     engine = create_engine(f"sqlite:///{database.resolve().as_posix()}")
     with Session(engine) as session:

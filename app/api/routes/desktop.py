@@ -18,6 +18,8 @@ from app.desktop_storage import library_blob_path
 from app.memory.embeddings.base import EmbeddingUnavailableError
 from app.memory.base import MemoryType
 from app.memory.service import SQLMemoryService
+from app.web_search.provider import SearchQuery, configured_search_provider
+from app.web_search.sources import WebError
 
 router = APIRouter(prefix="/v1/internal/desktop", tags=["Desktop runtime"])
 
@@ -121,6 +123,26 @@ async def reembed_local_memories(
     await db.commit()
     remaining = await db.scalar(select(func.count()).select_from(MemoryModel).where(*stale))
     return {"model": model, "updated": updated, "remaining": remaining or 0}
+
+
+@router.post("/web-search/test", response_model=None)
+async def check_web_search_connection() -> dict[str, bool | int]:
+    # The application middleware validates the configured desktop bearer token.
+    # Fail closed if a desktop process was started without one.
+    if not settings.DESKTOP_MODE or not settings.AURA_API_TOKEN:
+        raise HTTPException(status_code=404, detail="Not Found")
+    provider = configured_search_provider(settings)
+    if provider is None:
+        raise HTTPException(status_code=409, detail="Enable Web Search and save a Tavily key first.")
+    try:
+        sources = await provider.search(SearchQuery(query="NASA Voyager mission", limit=1))
+    except WebError as error:
+        status_by_code = {"rate_limited": 429, "timeout": 504}
+        raise HTTPException(
+            status_code=status_by_code.get(error.code, 502),
+            detail=str(error),
+        ) from None
+    return {"success": True, "result_count": len(sources)}
 
 
 @router.post("/shutdown", status_code=status.HTTP_202_ACCEPTED)

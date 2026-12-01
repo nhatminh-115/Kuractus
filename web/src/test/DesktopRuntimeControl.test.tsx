@@ -65,6 +65,56 @@ describe('DesktopRuntimeControl settings', () => {
     });
   });
 
+  it('offers the DeepSeek endpoint and credential field', async () => {
+    render(<DesktopRuntimeControl providerSettingsRequest={1} />);
+    await screen.findByRole('dialog', { name: 'AI Provider' });
+    fireEvent.change(screen.getByLabelText('Provider type'), { target: { value: 'deepseek' } });
+    expect(screen.getByLabelText('API endpoint')).toHaveValue('https://api.deepseek.com');
+    expect(screen.getByPlaceholderText('Paste your DeepSeek API key')).toHaveAttribute('type', 'password');
+  });
+
+  it('saves, tests, disables and removes Tavily credentials using status booleans', async () => {
+    const testConnection = vi.spyOn(api, 'testDesktopWebSearch').mockResolvedValue({ success: true, result_count: 1 });
+    let state = { ...runtimeSnapshot, webSearchEnabled: false, hasTavilyKey: false };
+    desktop.invoke.mockImplementation(async (command: string, args) => {
+      if (command === 'desktop_status') return state;
+      if (command === 'desktop_api_token') return 'test-token';
+      if (command === 'desktop_configure_web_search') {
+        state = { ...state, webSearchEnabled: args.enabled, hasTavilyKey: !args.removeKey && (!!args.apiKey || state.hasTavilyKey) };
+        return state;
+      }
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Web Search' }));
+    const toggle = screen.getByRole('checkbox', { name: /Enable Tavily Web Search/ });
+    const key = screen.getByLabelText('Tavily API key');
+    const save = screen.getByRole('button', { name: 'Save Web Search settings' });
+    const test = screen.getByRole('button', { name: 'Test Connection' });
+    fireEvent.click(toggle);
+    expect(save).toBeDisabled();
+    fireEvent.change(key, { target: { value: 'mock-key' } });
+    fireEvent.click(save);
+    await screen.findByText('Key saved in Windows Credential Manager.');
+    expect(desktop.invoke).toHaveBeenCalledWith('desktop_configure_web_search', { enabled: true, apiKey: 'mock-key', removeKey: false });
+    expect(key).toHaveValue('');
+    fireEvent.click(test);
+    await screen.findByText('Tavily connected. 1 public search result returned.');
+    expect(testConnection).toHaveBeenCalledOnce();
+
+    fireEvent.click(toggle);
+    fireEvent.click(save);
+    await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_configure_web_search', { enabled: false, apiKey: null, removeKey: false }));
+    await waitFor(() => expect(save).toBeDisabled());
+    expect(test).toBeDisabled();
+    expect(screen.getByText('Key saved in Windows Credential Manager.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Key' }));
+    await screen.findByText('No Tavily key saved.');
+    expect(desktop.invoke).toHaveBeenCalledWith('desktop_configure_web_search', { enabled: false, apiKey: null, removeKey: true });
+    expect(key).toHaveValue('');
+  });
+
   it('uses the restart command when the runtime is already ready', async () => {
     render(<DesktopRuntimeControl settingsRequest={1} />);
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_status'));
