@@ -54,13 +54,17 @@ class TavilySearch:
             "topic": "general",
             "search_depth": "basic",
             "max_results": request.limit,
-            "include_domains": request.domains,
-            "include_domains_mode": "restrict",
             "include_published_date": True,
             "include_answer": False,
             "include_raw_content": False,
             "auto_parameters": False,
         }
+        # Tavily returns HTTP 400 when include_domains_mode is supplied without
+        # a non-empty include_domains filter. Do not send either field for a
+        # normal unrestricted public search.
+        if request.domains:
+            body["include_domains"] = request.domains
+            body["include_domains_mode"] = "restrict"
         if request.recency:
             body["time_range"] = request.recency
         try:
