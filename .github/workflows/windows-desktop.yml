@@ -91,6 +91,9 @@ jobs:
           & ./desktop/src-tauri/binaries/kuractus-api.exe --desktop-self-test
           if ($LASTEXITCODE -ne 0) { throw "Packaged sidecar self-test failed ($LASTEXITCODE)." }
 
+      - name: Verify session restore against the packaged API
+        run: python desktop/scripts/verify_conversation_restore.py desktop/src-tauri/binaries/kuractus-api.exe
+
       - name: Set up stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:

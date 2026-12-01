@@ -109,7 +109,7 @@ describe('Session Hydration', () => {
     await act(async () => { fireEvent.click(chatsBtn); });
 
     // Click the live thread
-    const liveThreadBtn = screen.getByText('Live thread');
+    const liveThreadBtn = screen.getByText('Live', { selector: '.chat-thread-item strong' });
     await act(async () => { fireEvent.click(liveThreadBtn); });
 
     expect(await screen.findByRole('button', { name: /Research source.*hydrated-research-source/i })).toBeInTheDocument();
@@ -149,7 +149,7 @@ describe('Session Hydration', () => {
     await act(async () => { fireEvent.click(projectButton); });
     const chatsButton = (await screen.findByText(/Open project chats/i)).closest('button')!;
     await act(async () => { fireEvent.click(chatsButton); });
-    await act(async () => { fireEvent.click(screen.getByText('Empty context thread')); });
+    await act(async () => { fireEvent.click(screen.getByText('Live', { selector: '.chat-thread-item strong' })); });
 
     await screen.findByRole('button', { name: /Research source.*hydrated-research-source/i });
     fireEvent.click(screen.getByRole('button', { name: /Context.*Project objects/ }));

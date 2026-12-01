@@ -133,6 +133,7 @@ async function handleResponse<T>(res: Response): Promise<T> {
 
 async function fetchAllCursorPages<T>(path: string, pageSize = 100): Promise<T[]> {
   const items: T[] = [];
+  const seenCursors = new Set<string>();
   let cursor: string | null = null;
   do {
     const params = new URLSearchParams();
@@ -141,9 +142,12 @@ async function fetchAllCursorPages<T>(path: string, pageSize = 100): Promise<T[]
       params.set('cursor', cursor);
     }
     const query = params.toString();
-    const response = await apiFetch(`${BASE_URL}${path}${query ? `?${query}` : ''}`);
+    const separator = path.includes('?') ? '&' : '?';
+    const response = await apiFetch(`${BASE_URL}${path}${query ? `${separator}${query}` : ''}`);
     items.push(...await handleResponse<T[]>(response));
     cursor = response.headers?.get('X-Next-Cursor') ?? null;
+    if (cursor && seenCursors.has(cursor)) throw new Error('The server returned a repeated page.');
+    if (cursor) seenCursors.add(cursor);
   } while (cursor);
   return items;
 }
@@ -257,13 +261,33 @@ export const api = {
     }));
   },
 
-  async fetchSessions(projectName?: string, cursor?: string | null): Promise<{ items: SessionSummary[]; nextCursor: string | null }> {
-    const params = new URLSearchParams({ page_size: '25' });
+  async fetchSessions(projectName?: string, cursor?: string | null, pageSize = 25): Promise<{ items: SessionSummary[]; nextCursor: string | null }> {
+    const params = new URLSearchParams({ page_size: String(pageSize) });
     if (projectName) params.set('project_name', projectName);
     if (cursor) params.set('cursor', cursor);
     const res = await apiFetch(`${BASE_URL}/v1/sessions?${params.toString()}`);
     const items = await handleResponse<SessionSummary[]>(res);
     return { items, nextCursor: res.headers?.get('X-Next-Cursor') ?? null };
+  },
+
+  async fetchAllSessions(): Promise<SessionSummary[]> {
+    const sessions = new Map<string, SessionSummary>();
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page = await api.fetchSessions(undefined, cursor, 100);
+      for (const session of page.items) sessions.set(session.id, session);
+      cursor = page.nextCursor;
+      if (cursor && seenCursors.has(cursor)) throw new Error('The conversation list returned a repeated page.');
+      if (cursor) seenCursors.add(cursor);
+    } while (cursor);
+    return [...sessions.values()];
+  },
+
+  async createSession(title: string, projectName?: string): Promise<SessionSummary> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/sessions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, project_name: projectName ?? null }),
+    }));
   },
 
   async fetchSession(sessionId: string, cursor?: string | null): Promise<SessionDetail> {
@@ -274,9 +298,9 @@ export const api = {
     return handleResponse<SessionDetail>(res);
   },
 
-  async renameSession(sessionId: string, title: string, projectName?: string): Promise<SessionSummary> {
+  async renameSession(sessionId: string, title: string): Promise<SessionSummary> {
     return handleResponse<SessionSummary>(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, project_name: projectName ?? null }),
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }),
     }));
   },
 

@@ -65,6 +65,7 @@ interface DesktopRuntimeControlProps {
   providerSettingsRequest?: number;
   onModelsChanged?: (catalog: ModelCatalog) => void;
   onRuntimePhaseChange?: (phase: RuntimePhase | null) => void;
+  onBackupRestored?: () => void;
   onDroppedFiles?: (files: File[]) => void | Promise<void>;
   onDropError?: (message: string) => void;
 }
@@ -78,7 +79,7 @@ const providerPresets: Record<Exclude<ProviderType, 'unconfigured' | 'mock'>, { 
   local: { label: 'Local model', name: 'Local model', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-default' },
 };
 
-export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
+export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onBackupRestored, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
   const [open, setOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'provider' | 'desktop'>('desktop');
@@ -342,11 +343,11 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
         { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
       );
       if (!accepted) return;
-      window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
-      setSnapshot(await invoke<RuntimeSnapshot>('desktop_restore_backup'));
-      setApiToken(await invoke<string>('desktop_api_token'));
+      const restored = await invoke<RuntimeSnapshot | null>('desktop_restore_backup');
+      if (!restored) return;
+      setSnapshot(restored);
+      onBackupRestored?.();
     } catch (cause) {
-      window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the restore error visible. */ }
     } finally { setBusy(false); }

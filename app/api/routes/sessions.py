@@ -21,6 +21,20 @@ from app.db.session import get_db
 router = APIRouter(prefix="/v1/sessions", tags=["Sessions"])
 
 
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=SessionSummaryResponse)
+async def create_session(
+    body: SessionTitleUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+) -> SessionSummaryResponse:
+    """Persist an empty conversation with a server-assigned ID."""
+    project_name = body.project_name.strip() if body.project_name else None
+    session = SessionModel(title=body.title, project_name=project_name or None)
+    db.add(session)
+    await db.commit()
+    await db.refresh(session)
+    return SessionSummaryResponse.model_validate(session, from_attributes=True)
+
+
 @router.patch("/{session_id}", response_model=SessionSummaryResponse)
 async def rename_session(
     session_id: str,
@@ -35,13 +49,7 @@ async def rename_session(
     session.title = body.title
     await db.commit()
     await db.refresh(session)
-    return SessionSummaryResponse(
-        id=session.id,
-        title=session.title,
-        project_name=session.project_name,
-        created_at=session.created_at,
-        updated_at=session.updated_at,
-    )
+    return SessionSummaryResponse.model_validate(session, from_attributes=True)
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

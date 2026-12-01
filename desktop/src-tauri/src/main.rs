@@ -74,6 +74,7 @@ fn main() {
             files::desktop_search_folder_indexes,
             files::desktop_list_folder_entries,
             files::desktop_read_folder_file,
+            files::desktop_open_folder_file,
             files::desktop_consume_dropped_files,
         ])
         .setup(|app| {

@@ -7,11 +7,12 @@
  * Invariant: clicking "Start live chat" from demo banner creates a brand-new
  *            thread with source: 'live'.
  * Invariant: CTA with draft text sends that exact text; CTA with empty draft
- *            creates thread only without backend call.
+ *            persists a session without sending a chat turn.
  */
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import App from '../App';
+import { CREATED_TEST_SESSION_ID, mockSessionCreate } from './sessionFixtures';
 
 describe('Demo / Live Separation', () => {
   let postCalls: { url: string; body: string }[];
@@ -22,6 +23,8 @@ describe('Demo / Live Separation', () => {
     postCalls = [];
 
     global.fetch = vi.fn().mockImplementation((url: string, options?: RequestInit) => {
+      const created = mockSessionCreate(url, options);
+      if (created) return Promise.resolve(created);
       if (options?.method === 'POST' && url.includes('/v1/chat')) {
         postCalls.push({ url, body: typeof options.body === 'string' ? options.body : '' });
         return Promise.resolve({
@@ -86,6 +89,8 @@ describe('Demo / Live Separation', () => {
   it('shows live progress and supports cancellation when Start live chat launches the first turn', async () => {
     let completeChat: (() => void) | null = null;
     const fetchMock = vi.fn().mockImplementation((url: string, options?: RequestInit) => {
+      const created = mockSessionCreate(url, options);
+      if (created) return Promise.resolve(created);
       if (options?.method === 'POST' && url.includes('/v1/chat')) {
         postCalls.push({ url, body: typeof options.body === 'string' ? options.body : '' });
         return new Promise((resolve) => {
@@ -168,7 +173,7 @@ describe('Demo / Live Separation', () => {
     const payload = JSON.parse(postCalls[0].body);
     expect(payload.message).toBe(draftText);
     expect(payload.message).not.toBe('Start live chat');
-    expect(payload.session_id).toMatch(/^sess-/);
+    expect(payload.session_id).toBe(CREATED_TEST_SESSION_ID);
     expect(payload.client_turn_id).toEqual(expect.any(String));
     expect(payload.model_override).toBe('test-provider:test-model');
     expect(payload.reasoning_override).toBe('high');
@@ -177,7 +182,7 @@ describe('Demo / Live Separation', () => {
     expect(await screen.findByText('Reply')).toBeInTheDocument();
   });
 
-  it('CTA with empty draft creates live thread WITHOUT calling backend', async () => {
+  it('CTA with empty draft creates live thread without sending a chat turn', async () => {
     await openStatefulChats();
 
     // Ensure textarea is empty
@@ -193,7 +198,7 @@ describe('Demo / Live Separation', () => {
     // Wait for any potential async
     await act(async () => { await new Promise((r) => window.setTimeout(r, 100)); });
 
-    // No backend call — thread was created only
+    // No chat turn was submitted
     expect(postCalls).toHaveLength(0);
 
     // Demo banner is gone — we switched to the new live thread

@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import App from '../App';
+import { mockSessionCreate } from './sessionFixtures';
 import { api } from '../services/api';
 
 describe('Live Chat and Backend Integration in v9.1 Shell', () => {
@@ -11,7 +12,9 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
 
   it('requests durable cancellation for an active live turn and keeps the composer locked until completion', async () => {
     let completeChat: (() => void) | null = null;
-    const fetchMock = vi.fn().mockImplementation((url: string) => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const created = mockSessionCreate(url, init);
+      if (created) return Promise.resolve(created);
       if (url.includes('/v1/chat')) {
         return new Promise((resolve) => {
           completeChat = () => resolve({
@@ -74,6 +77,8 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     });
 
     global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const created = mockSessionCreate(url, init);
+      if (created) return Promise.resolve(created);
       if (url.includes('/v1/workspace/projects/') && url.includes('/graph')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve({ objects: [{
           id: 'workspace-note-1', object_type: 'manual_note', title: 'Shared project constraint',
@@ -261,6 +266,8 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     let decisionSubmitted = false;
 
     global.fetch = vi.fn().mockImplementation((url: string, _init?: RequestInit) => {
+      const created = mockSessionCreate(url, _init);
+      if (created) return Promise.resolve(created);
       if (url.includes('/v1/models')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve({ providers: [] }) });
       }
@@ -381,7 +388,9 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
   });
 
   it('shows concise model guidance for a structured privacy boundary error', async () => {
-    global.fetch = vi.fn().mockImplementation((url: string) => {
+    global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const created = mockSessionCreate(url, init);
+      if (created) return Promise.resolve(created);
       if (url.includes('/v1/models')) return Promise.resolve({ ok: true, json: () => Promise.resolve({ providers: [] }) });
       if (url.includes('/v1/sessions')) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
       if (url.includes('/v1/memory')) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
@@ -391,7 +400,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     await act(async () => { render(<App />); });
     fireEvent.click(screen.getAllByText(/Stateful Architecture/i)[0]);
     fireEvent.click(await screen.findByRole('button', { name: 'Conversations' }));
-    fireEvent.click(screen.getByTitle('New chat'));
+    await act(async () => { fireEvent.click(screen.getByTitle('New chat')); });
     fireEvent.change(screen.getByPlaceholderText(/Ask Kuractus in this chat…/i), { target: { value: 'Keep this local' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send/i })); });
     expect(await screen.findByText(/No local model is eligible\. This conversation cannot send its current context/i)).toBeInTheDocument();
@@ -431,6 +440,8 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     };
 
     global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const created = mockSessionCreate(url, init);
+      if (created) return Promise.resolve(created);
       if (url.includes('/v1/workspace/projects/') && url.includes('/graph')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(graph) });
       }

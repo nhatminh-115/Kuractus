@@ -141,6 +141,27 @@ describe('DesktopRuntimeControl settings', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Legacy PostgreSQL is stopped.');
   });
 
+  it('invalidates workspace caches only for a completed restore, not a canceled file picker', async () => {
+    vi.mocked(confirm).mockResolvedValue(true);
+    const onBackupRestored = vi.fn();
+    let restoreAttempts = 0;
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return runtimeSnapshot;
+      if (command === 'desktop_restore_backup') return ++restoreAttempts === 1 ? null : runtimeSnapshot;
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} onBackupRestored={onBackupRestored} />);
+    const restore = await screen.findByRole('button', { name: 'Restore backup' });
+    fireEvent.click(restore);
+    await waitFor(() => {
+      expect(restoreAttempts).toBe(1);
+      expect(restore).toBeEnabled();
+    });
+    expect(onBackupRestored).not.toHaveBeenCalled();
+    fireEvent.click(restore);
+    await waitFor(() => expect(onBackupRestored).toHaveBeenCalledOnce());
+  });
+
   it('saves unrelated settings without unregistering and registering the unchanged global shortcut', async () => {
     const view = render(<DesktopRuntimeControl settingsRequest={1} />);
     await waitFor(() => expect(desktop.register).toHaveBeenCalledTimes(1));

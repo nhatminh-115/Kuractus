@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
@@ -131,29 +131,38 @@ struct RuntimeInner {
 }
 
 #[derive(Clone)]
-pub struct DesktopRuntime(Arc<Mutex<RuntimeInner>>);
+pub struct DesktopRuntime(Arc<Mutex<RuntimeInner>>, Arc<Mutex<()>>);
 
 impl Default for DesktopRuntime {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(RuntimeInner {
-            phase: RuntimePhase::Stopped,
-            message: "Kuractus Desktop is stopped.".into(),
-            legacy_data_detected: false,
-            legacy_import_completed: false,
-            storage_migration_report_logged: false,
-            supervisor_expected: false,
-            child: None,
-            api_token: None,
-            #[cfg(windows)]
-            child_job: None,
-            logs: VecDeque::with_capacity(200),
-            diagnostic_log_path: None,
-            preferences: DesktopPreferences::default(),
-        })))
+        Self(
+            Arc::new(Mutex::new(RuntimeInner {
+                phase: RuntimePhase::Stopped,
+                message: "Kuractus Desktop is stopped.".into(),
+                legacy_data_detected: false,
+                legacy_import_completed: false,
+                storage_migration_report_logged: false,
+                supervisor_expected: false,
+                child: None,
+                api_token: None,
+                #[cfg(windows)]
+                child_job: None,
+                logs: VecDeque::with_capacity(200),
+                diagnostic_log_path: None,
+                preferences: DesktopPreferences::default(),
+            })),
+            Arc::new(Mutex::new(())),
+        )
     }
 }
 
 impl DesktopRuntime {
+    fn lock_runtime_operation(&self) -> MutexGuard<'_, ()> {
+        self.1
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn entry(key: &str) -> Result<Entry, String> {
         Entry::new(SERVICE_NAME, key)
             .map_err(|error| format!("Windows Credential Manager: {error}"))
@@ -659,17 +668,23 @@ impl DesktopRuntime {
     }
 
     pub fn restart(&self, app: &AppHandle) -> Result<RuntimeSnapshot, String> {
+        let _operation = self.lock_runtime_operation();
         if self.snapshot().legacy_data_detected {
             return Err(
                 "Import the existing PostgreSQL data into SQLite before restarting the runtime."
                     .into(),
             );
         }
-        self.stop(app)?;
-        self.start(app)
+        self.stop_runtime()?;
+        self.start_runtime(app)
     }
 
     pub fn start(&self, app: &AppHandle) -> Result<RuntimeSnapshot, String> {
+        let _operation = self.lock_runtime_operation();
+        self.start_runtime(app)
+    }
+
+    fn start_runtime(&self, app: &AppHandle) -> Result<RuntimeSnapshot, String> {
         if let Err(message) = self.initialize_storage_namespace(app) {
             return Err(message);
         }
@@ -979,6 +994,7 @@ impl DesktopRuntime {
     }
 
     pub fn import_legacy_postgres(&self, app: &AppHandle) -> Result<RuntimeSnapshot, String> {
+        let _operation = self.lock_runtime_operation();
         self.initialize_storage_namespace(app)?;
         if self.child_alive() {
             return Err("Stop the Kuractus runtime before importing legacy data.".into());
@@ -1103,10 +1119,11 @@ impl DesktopRuntime {
             "Legacy data import report: {}",
             report_path.display()
         ));
-        self.start(app)
+        self.start_runtime(app)
     }
 
     pub fn stop_legacy_postgres(&self, app: &AppHandle) -> Result<String, String> {
+        let _operation = self.lock_runtime_operation();
         self.initialize_storage_namespace(app)?;
         let local = Self::kuractus_local_data_dir(app)?;
         if !self.snapshot().legacy_import_completed || !local.join("kuractus.sqlite3").is_file() {
@@ -1159,6 +1176,11 @@ impl DesktopRuntime {
     }
 
     pub fn stop(&self, _app: &AppHandle) -> Result<RuntimeSnapshot, String> {
+        let _operation = self.lock_runtime_operation();
+        self.stop_runtime()
+    }
+
+    fn stop_runtime(&self) -> Result<RuntimeSnapshot, String> {
         if self.snapshot().legacy_data_detected {
             return Ok(self.snapshot());
         }
@@ -1995,9 +2017,10 @@ pub async fn desktop_create_backup(
     };
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        runtime.stop(&app)?;
+        let _operation = runtime.lock_runtime_operation();
+        runtime.stop_runtime()?;
         let backup_result = runtime.run_sidecar_operation(&app, "--desktop-backup", &path);
-        let resume_result = runtime.start(&app);
+        let resume_result = runtime.start_runtime(&app);
         if let Err(error) = backup_result {
             return Err(match resume_result { Ok(_) => error, Err(restart) => format!("{error} Kuractus runtime could not restart: {restart}") });
         }
@@ -2009,15 +2032,16 @@ pub async fn desktop_create_backup(
 pub async fn desktop_restore_backup(
     runtime: State<'_, DesktopRuntime>,
     app: AppHandle,
-) -> Result<RuntimeSnapshot, String> {
+) -> Result<Option<RuntimeSnapshot>, String> {
     let Some(path) = choose_backup_path(&app, false).await? else {
-        return Ok(runtime.snapshot());
+        return Ok(None);
     };
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        runtime.stop(&app)?;
+        let _operation = runtime.lock_runtime_operation();
+        runtime.stop_runtime()?;
         let restore_result = runtime.run_sidecar_operation(&app, "--desktop-restore", &path);
-        let restart_result = runtime.start(&app);
+        let restart_result = runtime.start_runtime(&app);
         match restore_result {
             Ok(report) => {
                 if let Ok(report) = serde_json::from_str::<serde_json::Value>(&report) {
@@ -2037,7 +2061,13 @@ pub async fn desktop_restore_backup(
                         runtime.log(format!("Recovery snapshot retained at {path}. {reason}"));
                     }
                 }
-                restart_result
+                if let Err(error) = restart_result {
+                    runtime.set_phase(
+                        RuntimePhase::Error,
+                        format!("Backup restored, but Kuractus could not restart: {error}"),
+                    );
+                }
+                Ok(Some(runtime.snapshot()))
             }
             Err(error) => match restart_result {
                 Ok(_) => Err(error),

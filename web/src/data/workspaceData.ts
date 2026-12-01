@@ -365,7 +365,8 @@ export const initialAutomations: AutomationRecord[] = [
 
 export interface ChatThreadRecord {
   id: string;
-  projectId: string;
+  projectId: string | null;
+  projectName?: string;
   title: string;
   summary: string;
   summaryEdited?: boolean;

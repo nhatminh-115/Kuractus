@@ -662,16 +662,19 @@ pub async fn desktop_search_folder_indexes(
     Ok(matches)
 }
 
-#[tauri::command]
-pub async fn desktop_read_folder_file(
-    connection_id: String,
-    relative_path: String,
-    app: AppHandle,
-    _runtime: State<'_, DesktopRuntime>,
-) -> Result<OpenedFolderFile, String> {
-    let (connection, root) = connection_root(&app, &connection_id)?;
-    let requested = safe_relative_path(&relative_path)?;
-    let candidate = root.join(requested);
+fn resolve_connection_file(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    let requested = safe_relative_path(relative_path)?;
+    let file_name = requested
+        .file_name()
+        .ok_or_else(|| "Choose a file inside the connected folder.".to_owned())?;
+    let parent = resolve_connection_directory(
+        root,
+        &requested
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_string_lossy(),
+    )?;
+    let candidate = parent.join(file_name);
     if is_reparse_or_symlink(&candidate) {
         return Err(
             "Kuractus cannot read symbolic links or Windows junctions from connected folders."
@@ -681,13 +684,123 @@ pub async fn desktop_read_folder_file(
     let canonical = candidate
         .canonicalize()
         .map_err(|_| "This file is no longer available in the connected folder.".to_string())?;
-    if !canonical.starts_with(&root) {
+    if !canonical.starts_with(root) {
         return Err("Connected-folder file escaped its selected root.".into());
     }
     let metadata = fs::metadata(&canonical).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
         return Err("Choose a file inside the connected folder.".into());
     }
+    Ok(canonical)
+}
+
+fn supports_native_file_open(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "txt"
+            | "md"
+            | "markdown"
+            | "pdf"
+            | "csv"
+            | "json"
+            | "rtf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "bmp"
+            | "webp"
+            | "tif"
+            | "tiff"
+    )
+}
+
+#[cfg(windows)]
+fn open_in_windows(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let mut filename: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let unc_prefix: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    if filename.starts_with(&unc_prefix) {
+        filename.splice(..unc_prefix.len(), r"\\".encode_utf16());
+    } else if filename.starts_with(&prefix) {
+        filename.drain(..prefix.len());
+    }
+    filename.push(0);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            windows_sys::w!("open"),
+            filename.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    match result {
+        33.. => Ok(()),
+        31 => Err("No Windows app is associated with this file type. Choose a default app for it in Windows Settings.".into()),
+        2 | 3 => Err("This file is no longer available in the connected folder.".into()),
+        5 => Err("Windows denied access to this file.".into()),
+        code => Err(format!("Windows could not open the file (error {code}).")),
+    }
+}
+
+#[tauri::command]
+pub async fn desktop_open_folder_file(
+    connection_id: String,
+    relative_path: String,
+    app: AppHandle,
+) -> Result<(), String> {
+    let (_, root) = connection_root(&app, &connection_id)?;
+    let canonical = resolve_connection_file(&root, &relative_path)?;
+    if !supports_native_file_open(&canonical) {
+        return Err("Opening this file type in Windows is not supported by Kuractus.".into());
+    }
+    #[cfg(windows)]
+    {
+        let (result, mut receiver) = tauri::async_runtime::channel(1);
+        app.run_on_main_thread(move || {
+            let _ = result.try_send(open_in_windows(&canonical));
+        })
+        .map_err(|error| format!("Could not reach the Windows file handler: {error}"))?;
+        receiver
+            .recv()
+            .await
+            .ok_or_else(|| "The Windows file handler did not complete.".to_owned())?
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Opening connected-folder files in a native app requires Windows.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn desktop_read_folder_file(
+    connection_id: String,
+    relative_path: String,
+    app: AppHandle,
+    _runtime: State<'_, DesktopRuntime>,
+) -> Result<OpenedFolderFile, String> {
+    let (_, root) = connection_root(&app, &connection_id)?;
+    let canonical = resolve_connection_file(&root, &relative_path)?;
+    let metadata = fs::metadata(&canonical).map_err(|error| error.to_string())?;
     if metadata.len() > MAX_OPEN_BYTES {
         return Err("This file exceeds the 25 MB connected-folder open limit.".into());
     }
@@ -698,7 +811,6 @@ pub async fn desktop_read_folder_file(
         .and_then(|value| value.to_str())
         .unwrap_or("File")
         .to_owned();
-    let _ = connection;
     Ok(OpenedFolderFile {
         mime_type: mime_type(&canonical),
         name,
@@ -775,5 +887,31 @@ mod tests {
         assert!(resolve_connection_directory(&canonical_root, "../outside").is_err());
         assert!(resolve_connection_directory(&canonical_root, "missing").is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_passes_supported_documents_to_the_windows_handler() {
+        use super::supports_native_file_open;
+        use std::path::Path;
+
+        for name in [
+            "notes.TXT",
+            "paper.md",
+            "report.pdf",
+            "letter.docx",
+            "work.xlsx",
+            "deck.pptx",
+        ] {
+            assert!(supports_native_file_open(Path::new(name)));
+        }
+        for name in [
+            "report.txt.exe",
+            "document.lnk",
+            "script.cmd",
+            "app.ps1",
+            "unknown",
+        ] {
+            assert!(!supports_native_file_open(Path::new(name)));
+        }
     }
 }

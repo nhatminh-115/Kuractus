@@ -14,25 +14,31 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import type { HomeConversation } from './GlobalHome';
-import type { ProjectRecord } from '../../data/workspaceData';
+import type { ChatThreadRecord, ProjectRecord } from '../../data/workspaceData';
 import type { WorkspaceMode } from '../../types';
+import { useConversationActions } from '../chat/ConversationActions';
 
 interface ConversationViewProps {
   projects: ProjectRecord[];
-  conversations: HomeConversation[];
+  conversations: { thread: ChatThreadRecord; project: ProjectRecord | null }[];
   projectId: string | null;
   activeProjectId: string | null;
   activeThreadId: string | null;
   mode: WorkspaceMode;
   onSelectProject: (projectId: string | null) => void;
   onChangeMode: (mode: WorkspaceMode) => void;
-  onOpenConversation: (projectId: string, threadId: string) => void;
+  onOpenConversation: (threadId: string) => void;
+  onNewConversation: () => void;
+  creatingConversation: boolean;
+  onRenameConversation: (id: string, title: string) => Promise<void>;
+  onDeleteConversation: (id: string) => Promise<void>;
+  loading: boolean;
+  loadError: string | null;
+  onRetry: () => void;
   onUpdateConversationNote: (threadId: string, note: string) => void;
   showInspectorToggle: boolean;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
-  onCreateProject: () => void;
   children?: ReactNode;
 }
 
@@ -52,11 +58,17 @@ export function ConversationView({
   onSelectProject,
   onChangeMode,
   onOpenConversation,
+  onNewConversation,
+  creatingConversation,
+  onRenameConversation,
+  onDeleteConversation,
+  loading,
+  loadError,
+  onRetry,
   onUpdateConversationNote,
   showInspectorToggle,
   inspectorOpen,
   onToggleInspector,
-  onCreateProject,
   children,
 }: ConversationViewProps) {
   const [controlsExpanded, setControlsExpanded] = useState(false);
@@ -68,8 +80,9 @@ export function ConversationView({
   const [noteDraft, setNoteDraft] = useState('');
   const project = projectId ? projects.find((item) => item.id === projectId) ?? null : null;
   const availableConversations = project
-    ? conversations.filter((item) => item.project.id === project.id)
+    ? conversations.filter((item) => item.project?.id === project.id)
     : conversations;
+  const actions = useConversationActions(availableConversations.map(({ thread }) => thread), onRenameConversation, onDeleteConversation);
 
   const toggleListCollapsed = () => {
     setListCollapsed((current) => {
@@ -96,7 +109,7 @@ export function ConversationView({
   };
 
   return (
-    <section className={`conversation-v16 ${project ? 'conversation-v16--project' : 'conversation-v16--all'}`} aria-labelledby="conversation-v16-title">
+    <section className={`conversation-v16 ${project ? 'conversation-v16--project' : 'conversation-v16--all'}`} aria-label="Conversations">
       <header className="conversation-v16__header">
         <div className="conversation-v16__controls" id="conversation-inline-controls" hidden={!controlsExpanded}>
           <label className="conversation-v16__scope">
@@ -117,11 +130,13 @@ export function ConversationView({
         </button>
       </header>
       {project ? children : (
-        projects.length ? (
           <div className={`conversation-v16__all-projects ${listCollapsed ? 'is-collapsed' : ''}`}>
             <div className="conversation-v16__all-heading">
               {!listCollapsed ? <div className="conversation-v16__all-heading-copy"><span className="eyebrow">YOUR SPACE</span><h2>Conversations</h2></div> : null}
               <div className="conversation-v16__all-heading-actions">
+                <button className="primary-soft-button" type="button" onClick={onNewConversation} disabled={creatingConversation}>
+                  <MessageSquarePlus size={15} /> New conversation
+                </button>
                 <button className="conversation-v16__list-collapse" type="button" onClick={toggleListCollapsed} aria-label={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'} aria-expanded={!listCollapsed} title={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'}>
                   {listCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
                 </button>
@@ -132,9 +147,20 @@ export function ConversationView({
             </div>
             {availableConversations.length ? (
               <div className="conversation-v16__all-list">
-                {availableConversations.map(({ thread, project: threadProject }) => (
-                  editingNoteId === thread.id ? (
-                    <form className="conversation-v16__thread-note-editor" key={`${threadProject.id}:${thread.id}`} onSubmit={(event) => { event.preventDefault(); saveNoteEdit(); }}>
+                {availableConversations.map(({ thread, project: threadProject }) => {
+                  const projectName = threadProject?.name ?? thread.projectName ?? 'Standalone';
+                  const selected = activeProjectId === thread.projectId && activeThreadId === thread.id;
+                  if (actions.editingId === thread.id) return (
+                    <form className="conversation-v16__thread-note-editor" key={thread.id} onSubmit={(event) => { event.preventDefault(); void actions.saveRename(thread.id); }}>
+                      <label><span>Rename conversation</span><input aria-label="Chat title" autoFocus maxLength={255} value={actions.title} onChange={(event) => actions.setTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') actions.cancelRename(); }} /></label>
+                      <span className="conversation-v16__thread-note-actions">
+                        <button type="submit" disabled={actions.busy} aria-label="Save chat title"><Save size={13} /></button>
+                        <button type="button" onClick={actions.cancelRename} aria-label="Cancel rename"><X size={13} /></button>
+                      </span>
+                    </form>
+                  );
+                  return editingNoteId === thread.id ? (
+                    <form className="conversation-v16__thread-note-editor" key={thread.id} onSubmit={(event) => { event.preventDefault(); saveNoteEdit(); }}>
                       <label>
                         <span>{thread.title}</span>
                         <input aria-label={`Conversation note for ${thread.title}`} value={noteDraft} maxLength={240} autoFocus onChange={(event) => setNoteDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); cancelNoteEdit(); } }} placeholder="Add a note under this chat" />
@@ -145,31 +171,26 @@ export function ConversationView({
                       </span>
                     </form>
                   ) : (
-                    <div className={`conversation-v16__thread ${activeProjectId === threadProject.id && activeThreadId === thread.id ? 'is-active' : ''}`} key={`${threadProject.id}:${thread.id}`}>
-                      <button type="button" className="conversation-v16__thread-open" aria-current={activeProjectId === threadProject.id && activeThreadId === thread.id ? 'page' : undefined} aria-label={`Open ${thread.title} in ${threadProject.name}`} title={`${thread.title} · ${threadProject.name}`} onClick={() => onOpenConversation(threadProject.id, thread.id)}>
+                    <div className={`conversation-v16__thread ${selected ? 'is-active' : ''}`} key={thread.id} onContextMenu={(event) => actions.openMenu(event, thread.id)}>
+                      <button type="button" className="conversation-v16__thread-open" aria-current={selected ? 'page' : undefined} aria-label={`Open ${thread.title} in ${projectName}`} title={`${thread.title} · ${projectName}`} onClick={() => onOpenConversation(thread.id)}>
                         <span className="conversation-v16__thread-icon"><MessageSquareText size={16} /></span>
-                        <span className="conversation-v16__thread-copy"><strong>{thread.title}</strong>{notesVisible ? <small><span>{threadProject.name}</span>{thread.summary ? <span className="conversation-v16__thread-note">{thread.summary}</span> : null}</small> : null}</span>
+                        <span className="conversation-v16__thread-copy"><strong>{thread.title}</strong>{notesVisible ? <small><span>{projectName}</span>{thread.summary ? <span className="conversation-v16__thread-note">{thread.summary}</span> : null}</small> : null}</span>
                         <span className="conversation-v16__thread-time">{thread.updated}</span><ArrowRight size={14} />
                       </button>
                       {!listCollapsed ? <button className="conversation-v16__thread-edit" type="button" onClick={() => beginNoteEdit(thread.id, thread.summary)} aria-label={`Edit note for ${thread.title}`} title="Edit note"><Pencil size={13} /></button> : null}
                     </div>
-                  )
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="conversation-v16__all-empty">
                 <MessageSquareText size={19} />
-                <div><strong>No conversations yet</strong><p>Start one in a project. Its messages, saved context, and Board remain together.</p></div>
+                <div><strong>{loading ? 'Loading conversations…' : 'No conversations yet'}</strong><p>Use New conversation to start here.</p></div>
               </div>
             )}
+            {loadError ? <div className="chat-thread-load-error" role="alert"><span>{loadError}</span><button type="button" onClick={onRetry}>Retry</button></div> : null}
+            {actions.feedback}
           </div>
-        ) : (
-          <div className="conversation-v16__empty">
-            <MessageSquarePlus size={22} />
-            <div><strong>Choose a project to begin</strong><p>Conversations stay with their project, along with the context and Board built around them.</p></div>
-            <button type="button" onClick={onCreateProject}>Create a project <ArrowRight size={14} /></button>
-          </div>
-        )
       )}
     </section>
   );

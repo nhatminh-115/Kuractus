@@ -11,12 +11,14 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import {
+  canOpenConnectedFileInWindows,
   getFileAccessProvider,
   getDirectoryIndexSnapshot,
   indexDirectoryConnection,
   listDirectoryConnections,
   listDirectoryEntries,
   openIndexedFolderFile,
+  openConnectedFileInWindows,
   pickDirectoryConnection,
   removeDirectoryConnection,
   searchDirectoryIndexes,
@@ -52,6 +54,23 @@ describe('Tauri desktop folder access provider', () => {
       connectionId: connection.id,
       relativePath: 'papers',
     });
+  });
+
+  it.each(['notes.TXT', 'draft.md', 'paper.pdf', 'letter.docx', 'sheet.xlsx', 'slides.pptx'])(
+    'delegates %s to Windows using only the connection and relative path',
+    async (name) => {
+      bridge.invoke.mockResolvedValue(undefined);
+      expect(canOpenConnectedFileInWindows(name)).toBe(true);
+      await openConnectedFileInWindows({ connectionId: connection.id, relativePath: `docs/${name}` });
+      expect(bridge.invoke).toHaveBeenCalledWith('desktop_open_folder_file', {
+        connectionId: connection.id, relativePath: `docs/${name}`,
+      });
+    },
+  );
+
+  it('does not advertise executable or shortcut files as native documents', () => {
+    expect(canOpenConnectedFileInWindows('doc.txt.exe')).toBe(false);
+    expect(canOpenConnectedFileInWindows('open.lnk')).toBe(false);
   });
 
   it('lists and removes native folder references by opaque ID', async () => {

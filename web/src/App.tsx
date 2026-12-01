@@ -52,7 +52,9 @@ import {
   routingSummaryFromRunEvents,
 } from './lib/contextProvenance';
 import {
+  canOpenConnectedFileInWindows,
   listDirectoryConnections,
+  openConnectedFileInWindows,
   pickDirectoryConnection,
   removeDirectoryConnection,
   supportsDirectoryPicker,
@@ -60,6 +62,7 @@ import {
   searchDirectoryIndexes,
   type DirectoryConnection,
   type IndexedFolderFile,
+  type ConnectedFileLocation,
 } from './lib/folderConnections';
 import { API_AUTH_REQUIRED_EVENT, ApiError, api, createClientTurnId, getApiToken, setApiToken } from './services/api';
 import { mapRunEventsToExecutionSteps } from './lib/executionEvents';
@@ -86,6 +89,7 @@ import type {
   ReasoningSelection,
   RunRoutingDecision,
   SessionMessage,
+  SessionSummary,
 } from './types';
 
 const BoardCanvas = lazy(async () => {
@@ -355,6 +359,23 @@ const AURA_TAB: AppTab = { id: 'aura', title: 'Kuractus', subtitle: 'Personal wo
 const isDesktopApp = isTauri();
 const runtimeProjects = isDesktopApp ? [] : projects;
 const DESKTOP_API_READY_KEY = 'aura:desktop-awaiting-api-ready';
+const STANDALONE_CONVERSATIONS = '__standalone_conversations__';
+
+function threadFromSession(session: SessionSummary, projectId: string | null, existing?: ChatThreadRecord): ChatThreadRecord {
+  return {
+    ...existing,
+    id: existing?.id ?? `session-${session.id}`,
+    sessionId: session.id,
+    projectId,
+    projectName: session.project_name ?? undefined,
+    title: session.title,
+    summary: existing?.summary ?? 'Saved conversation',
+    messages: existing?.messages ?? [],
+    updated: noteUpdatedLabel(session.updated_at),
+    updatedAt: session.updated_at,
+    source: 'live',
+  };
+}
 
 export default function App() {
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
@@ -368,7 +389,6 @@ export default function App() {
   const [pendingConversationAction, setPendingConversationAction] = useState<
     | { kind: 'start'; projectId: string; prompt: string; constraints?: ExecutionConstraints; contextFileContentIds?: string[]; modelOverride?: string | null; reasoningOverride?: ReasoningSelection | null }
     | { kind: 'open'; projectId: string; threadId: string }
-    | { kind: 'new'; projectId: string }
     | null
   >(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -486,10 +506,17 @@ export default function App() {
   const [automationPageError, setAutomationPageError] = useState<string | null>(null);
   const automationPageRequest = useRef(false);
   const automationArchiveRequests = useRef(new Set<string>());
-  const [chatThreads, setChatThreads] = useState<ChatThreadRecord[]>(() =>
-    workspaceRecordsForRuntime(loadStored<ChatThreadRecord[]>(STORAGE.chats, initialChatThreads), isDesktopApp)
-      .map((thread) => ({ ...thread, loadingOlderMessages: false }))
-  );
+  const [storedThreads] = useState(() => loadStored<ChatThreadRecord[]>(STORAGE.chats, isDesktopApp ? [] : initialChatThreads));
+  const [chatThreads, setChatThreads] = useState<ChatThreadRecord[]>(() => isDesktopApp ? [] : storedThreads
+    .map((thread) => ({ ...thread, loadingOlderMessages: false })));
+  const [sessionCatalogError, setSessionCatalogError] = useState<string | null>(null);
+  const [sessionCatalogLoading, setSessionCatalogLoading] = useState(false);
+  const [sessionCatalogRevision, setSessionCatalogRevision] = useState(0);
+  const sessionCatalogChange = useRef(0);
+  const refreshSessionCatalog = useCallback(() => {
+    sessionCatalogChange.current += 1;
+    setSessionCatalogRevision((current) => current + 1);
+  }, []);
   const [workspaceGraphRevisions, setWorkspaceGraphRevisions] = useState<Record<string, number>>({});
   const notifyWorkspaceGraphChanged = useCallback((projectName: string) => {
     setWorkspaceGraphRevisions((current) => ({ ...current, [projectName]: (current[projectName] ?? 0) + 1 }));
@@ -529,35 +556,35 @@ export default function App() {
     void api.fetchAutomationSummary().then(setAutomationSummary).catch(() => {});
   }, []);
 
+  const allConversations = surface === 'conversation' && activeTabId === 'conversations';
+  const shouldSyncSessions = isDesktopApp
+    ? runtimePhase === 'ready'
+    : allConversations || (surface === 'global-home' && userProjects.length > 0);
   useEffect(() => {
-    if (surface !== 'global-home') return;
-    const liveProjects = activeProjectCatalog.filter((project) => project.source === 'user');
-    if (!liveProjects.length) return;
+    if (!shouldSyncSessions) return;
     let active = true;
-    void Promise.allSettled(liveProjects.map(async (project) => ({ project, page: await api.fetchSessions(project.name) }))).then((results) => {
-      if (!active) return;
-      const restored = results.flatMap((result) => result.status === 'fulfilled'
-        ? result.value.page.items
-          .filter((item) => item.project_name === result.value.project.name)
-          .map((item): ChatThreadRecord => ({
-            id: `session-${item.id}`,
-            projectId: result.value.project.id,
-            title: item.title && item.title !== 'New Session' ? item.title : 'Restored conversation',
-            summary: 'Saved live conversation',
-            updated: noteUpdatedLabel(item.updated_at),
-            updatedAt: item.updated_at,
-            messages: [],
-            sessionId: item.id,
-            source: 'live',
-          }))
-        : []);
+    const generation = sessionCatalogChange.current;
+    setSessionCatalogLoading(true);
+    setSessionCatalogError(null);
+    void api.fetchAllSessions().then((sessions) => {
+      if (!active || generation !== sessionCatalogChange.current) return;
+      const projectIds = new Map(projectCatalog.map((project) => [project.name, project.id]));
+      const saved = new Map(storedThreads.filter((thread) => thread.sessionId).map((thread) => [thread.sessionId!, {
+        ...thread, messages: [], messagesNextCursor: null, loadingOlderMessages: false,
+        initialContextObjectIds: undefined, initialContextFileContentIds: undefined,
+      }]));
       setChatThreads((current) => {
-        const knownSessions = new Set(current.map((thread) => thread.sessionId).filter((id): id is string => Boolean(id)));
-        return [...restored.filter((thread) => thread.sessionId && !knownSessions.has(thread.sessionId)), ...current];
+        const previous = new Map(current.filter((thread) => thread.sessionId).map((thread) => [thread.sessionId!, thread]));
+        const canonical = sessions.map((session) => threadFromSession(session,
+          session.project_name ? projectIds.get(session.project_name) ?? null : null,
+          previous.get(session.id) ?? saved.get(session.id)));
+        return [...canonical, ...current.filter((thread) => thread.source !== 'live' && !thread.sessionId)];
       });
-    });
+    }).catch(() => {
+      if (active) setSessionCatalogError('Could not load saved conversations. Retry to continue.');
+    }).finally(() => { if (active) setSessionCatalogLoading(false); });
     return () => { active = false; };
-  }, [activeProjectCatalog, surface]);
+  }, [projectCatalog, sessionCatalogRevision, shouldSyncSessions, storedThreads]);
 
   useEffect(() => {
     if (!userProjects.length) return;
@@ -581,7 +608,10 @@ export default function App() {
     .filter((thread) => thread.source === 'live' && thread.sessionId)
     .map((thread) => thread.sessionId!), [projectThreads]);
   const workspaceGraphRevision = activeProject ? workspaceGraphRevisions[activeProject.name] ?? 0 : 0;
-  const activeThreadId = activeProjectId ? activeThreadByProject[activeProjectId] ?? projectThreads[0]?.id ?? null : null;
+  const activeThreadScope = activeProjectId ?? (allConversations ? STANDALONE_CONVERSATIONS : null);
+  const activeThreadId = activeThreadScope
+    ? projectThreads.find((thread) => thread.id === activeThreadByProject[activeThreadScope])?.id ?? projectThreads[0]?.id ?? null
+    : null;
   const genericBoard = useMemo(() => !isDesktopApp && activeProject && activeProject.id !== 'stateful' ? makeProjectBoard(activeProject) : null, [activeProject]);
 
   useEffect(() => window.localStorage.setItem(STORAGE.library, JSON.stringify(libraryItems)), [libraryItems]);
@@ -667,29 +697,24 @@ export default function App() {
 
   const loadProjectSessionPage = useCallback(async (project: ProjectRecord, cursor?: string | null, append = false) => {
     const requestId = ++sessionPageRequestId.current;
+    const generation = sessionCatalogChange.current;
     if (!append) setSessionNextCursor(null);
     setSessionPageLoading(true);
     setSessionPageError(null);
     try {
       const page = await api.fetchSessions(project.name, cursor);
-      if (requestId !== sessionPageRequestId.current) return;
+      if (requestId !== sessionPageRequestId.current || generation !== sessionCatalogChange.current) return;
       setSessionNextCursor(page.nextCursor);
       setChatThreads((current) => {
-        const knownSessions = new Set(current.map((thread) => thread.sessionId).filter((id): id is string => Boolean(id)));
-        const restored = page.items
-          .filter((item) => item.project_name === project.name && !knownSessions.has(item.id))
-          .map((item): ChatThreadRecord => ({
-            id: `session-${item.id}`,
-            projectId: project.id,
-            title: item.title && item.title !== 'New Session' ? item.title : 'Restored chat',
-            summary: 'Saved live conversation',
-            updated: noteUpdatedLabel(item.updated_at),
-            updatedAt: item.updated_at,
-            messages: [],
-            sessionId: item.id,
-            source: 'live',
-          }));
-        return append ? [...current, ...restored] : [...restored, ...current];
+        const pageById = new Map(page.items.filter((item) => item.project_name === project.name).map((item) => [item.id, item]));
+        const updated = current.map((thread) => {
+          const session = thread.sessionId ? pageById.get(thread.sessionId) : undefined;
+          if (!session) return thread;
+          pageById.delete(session.id);
+          return threadFromSession(session, project.id, thread);
+        });
+        const newThreads = [...pageById.values()].map((item) => threadFromSession(item, project.id));
+        return append ? [...updated, ...newThreads] : [...newThreads, ...updated];
       });
     } catch {
       if (requestId === sessionPageRequestId.current) setSessionPageError('Could not load saved chats. Retry to continue.');
@@ -823,10 +848,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!activeProject) return;
+    if (!activeProject || (isDesktopApp && runtimePhase !== 'ready')) return;
     void loadProjectSessionPage(activeProject);
     return () => { sessionPageRequestId.current += 1; };
-  }, [activeProject?.id, activeProject?.name, loadProjectSessionPage]);
+  }, [activeProject?.id, activeProject?.name, loadProjectSessionPage, runtimePhase]);
 
   useEffect(() => {
     const thread = activeThread;
@@ -1129,18 +1154,16 @@ export default function App() {
   }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, pushToast, workspaceGraphProjectName]);
 
   const openAllConversations = useCallback(() => {
-    const firstThread = chatThreads.find((thread) => activeProjectCatalog.some((project) => project.id === thread.projectId));
-    const currentProjectHasThread = Boolean(activeProjectId && chatThreads.some((thread) => thread.projectId === activeProjectId));
-    const selectedProjectId = currentProjectHasThread
-      ? activeProjectId
-      : firstThread?.projectId ?? (activeProjectCatalog.some((project) => project.id === activeProjectId) ? activeProjectId : activeProjectCatalog[0]?.id ?? null);
-    const selectedThread = selectedProjectId
-      ? chatThreads.find((thread) => thread.projectId === selectedProjectId && thread.id === activeThreadByProject[selectedProjectId])
-        ?? chatThreads.find((thread) => thread.projectId === selectedProjectId)
-      : null;
+    const visible = chatThreads.filter((thread) => thread.source !== 'demo' &&
+      (!thread.projectId || activeProjectCatalog.some((project) => project.id === thread.projectId)));
+    const scope = activeProjectId ?? STANDALONE_CONVERSATIONS;
+    const selectedThread = visible.find((thread) => thread.id === activeThreadByProject[scope])
+      ?? visible.find((thread) => thread.projectId === activeProjectId)
+      ?? visible[0];
+    const selectedProjectId = selectedThread?.projectId ?? null;
     setInspectorOpen(false);
-    if (selectedProjectId && selectedThread) {
-      setActiveThreadByProject((current) => ({ ...current, [selectedProjectId]: selectedThread.id }));
+    if (selectedThread) {
+      setActiveThreadByProject((current) => ({ ...current, [selectedProjectId ?? STANDALONE_CONVERSATIONS]: selectedThread.id }));
     }
     openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: selectedProjectId, mode: 'chat' });
   }, [activeProjectCatalog, activeProjectId, activeThreadByProject, chatThreads, openOrActivateTab]);
@@ -1167,10 +1190,17 @@ export default function App() {
 
   const openConversationForProject = useCallback((projectId: string) => {
     const project = activeProjectCatalog.find((item) => item.id === projectId);
-    if (!project) return;
+    if (!project) {
+      pushToast('Could not open Conversation', 'This project is no longer available.');
+      return;
+    }
     setInspectorOpen(false);
     openOrActivateTab({ id: `conversation-${project.id}`, title: 'Conversation', subtitle: project.name, kind: 'project', surface: 'conversation', projectId: project.id, mode: 'chat' });
-  }, [activeProjectCatalog, openOrActivateTab]);
+  }, [activeProjectCatalog, openOrActivateTab, pushToast]);
+
+  const openCurrentProjectConversation = useCallback(() => {
+    if (activeProjectId) openConversationForProject(activeProjectId);
+  }, [activeProjectId, openConversationForProject]);
 
   const startConversationFromHome = useCallback((projectId: string, prompt: string, constraints?: ExecutionConstraints, contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
     setPendingConversationAction({ kind: 'start', projectId, prompt, constraints, contextFileContentIds, modelOverride, reasoningOverride });
@@ -1181,13 +1211,6 @@ export default function App() {
     setPendingConversationAction({ kind: 'open', projectId, threadId });
     openConversationForProject(projectId);
   }, [openConversationForProject]);
-
-  const selectAllProjectConversation = useCallback((projectId: string, threadId: string) => {
-    if (!activeProjectCatalog.some((project) => project.id === projectId)) return;
-    setActiveThreadByProject((current) => ({ ...current, [projectId]: threadId }));
-    setActiveProjectId(projectId);
-    setTabs((current) => current.map((tab) => tab.id === 'conversations' ? { ...tab, projectId } : tab));
-  }, [activeProjectCatalog]);
 
   const handleModeChange = useCallback((nextMode: WorkspaceMode) => {
     if (!activeProjectId || !activeProject) return;
@@ -1251,10 +1274,22 @@ export default function App() {
     pushToast(`${item.kind} preview is mocked`, 'This bundled placeholder has metadata only. Your own imported files and connected-folder files open inside Kuractus tabs.');
   }, [openFilePreview, pushToast]);
 
-  const handleConnectedFile = useCallback((file: File, virtualPath: string) => {
+  const handleConnectedFile = useCallback((file: File, virtualPath: string, connectedFile: ConnectedFileLocation) => {
     const url = URL.createObjectURL(file);
-    openFilePreview({ id: `fs-${crypto.randomUUID()}`, name: file.name, url, mimeType: file.type || 'application/octet-stream', virtualPath, sourceFile: file });
+    openFilePreview({ id: `fs-${crypto.randomUUID()}`, name: file.name, url, mimeType: file.type || 'application/octet-stream', virtualPath, sourceFile: file, connectedFile });
   }, [openFilePreview]);
+
+  const openPreviewExternally = useCallback(async (preview: FilePreviewRecord) => {
+    if (isDesktopApp && preview.connectedFile) {
+      try {
+        await openConnectedFileInWindows(preview.connectedFile);
+      } catch (error) {
+        pushToast('Could not open connected file', executionErrorText(error));
+      }
+      return;
+    }
+    window.open(preview.url, '_blank', 'noopener,noreferrer');
+  }, [pushToast]);
 
   const connectFolder = useCallback(async () => {
     if (!supportsDirectoryPicker()) {
@@ -1416,18 +1451,25 @@ export default function App() {
     }
   }, [activeProject?.id, libraryItems, projectCatalog, pushToast]);
 
+  const sessionHydrations = useRef(new Set<string>());
   const selectThread = useCallback((threadId: string) => {
-    if (!activeProjectId) return;
-    setActiveThreadByProject((current) => ({ ...current, [activeProjectId]: threadId }));
+    const thread = liveRunTracking.current.chatThreads.find((item) => item.id === threadId);
+    if (!thread) {
+      pushToast('Could not open conversation', 'This conversation is no longer available.');
+      return;
+    }
+    const scope = thread.projectId ?? STANDALONE_CONVERSATIONS;
+    setActiveThreadByProject((current) => current[scope] === threadId ? current : { ...current, [scope]: threadId });
     setFocusedMessageId(null);
 
     // Session hydration: when switching to a live thread that has a backend
     // sessionId, fetch /v1/sessions/{sessionId} and reconcile messages.
     // This is fail-safe: hydration failure never destroys local state.
-    const thread = chatThreads.find((t) => t.id === threadId);
-    if (thread?.source === 'live' && thread.sessionId) {
+    if (thread.source === 'live' && thread.sessionId && !sessionHydrations.current.has(threadId)) {
+      sessionHydrations.current.add(threadId);
+      const generation = sessionCatalogChange.current;
       void api.fetchSession(thread.sessionId).then((detail) => {
-        if (!detail?.messages) return;
+        if (!detail?.messages || detail.id !== thread.sessionId) return;
         const hydratedMessages = detail.messages.map(hydrateSessionMessage);
         const restoredContextObjectIds = latestSelectedContextObjectIds(detail.messages);
         setChatThreads((current) => current.map((t) => {
@@ -1492,9 +1534,11 @@ export default function App() {
           const idChanged = hydratedMessages.some((bm, i) => bm.id && t.messages[i]?.id !== bm.id);
           const contextIds = t.initialContextObjectIds ?? restoredContextObjectIds;
           const contextSelectionChanged = contextIds !== t.initialContextObjectIds;
-          if (!appended && !idChanged && !contextSelectionChanged && t.messagesNextCursor === (detail.messages_next_cursor ?? null)) return t;
+          const title = generation === sessionCatalogChange.current ? detail.title ?? t.title : t.title;
+          if (!appended && !idChanged && !contextSelectionChanged && t.title === title && t.messagesNextCursor === (detail.messages_next_cursor ?? null)) return t;
           return {
             ...t,
+            title,
             messages: merged,
             updated: noteUpdatedLabel(detail.updated_at),
             updatedAt: detail.updated_at,
@@ -1502,19 +1546,50 @@ export default function App() {
             ...(contextIds !== undefined ? { initialContextObjectIds: contextIds } : {}),
           };
         }));
-      }).catch(() => { /* hydration failure is silently ignored */ });
+      }).catch((error) => {
+        if (error instanceof ApiError && error.status === 404) {
+          setChatThreads((current) => current.filter((item) => item.sessionId !== thread.sessionId));
+          refreshSessionCatalog();
+        }
+        pushToast('Could not open conversation', executionErrorText(error));
+      }).finally(() => { sessionHydrations.current.delete(threadId); });
     }
-  }, [activeProjectId, chatThreads]);
+  }, [pushToast, refreshSessionCatalog]);
+
+  useEffect(() => {
+    if (activeThreadId && (surface === 'conversation' || surface === 'workspace')) selectThread(activeThreadId);
+  }, [activeThreadId, selectThread, surface]);
+
+  const openConversationInHub = useCallback((threadId: string) => {
+    const thread = chatThreads.find((item) => item.id === threadId);
+    if (!thread) {
+      pushToast('Could not open conversation', 'This conversation is no longer available.');
+      return;
+    }
+    selectThread(threadId);
+    openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: thread.projectId, mode: 'chat' });
+  }, [chatThreads, openOrActivateTab, pushToast, selectThread]);
 
   const renameConversationThread = useCallback(async (threadId: string, title: string) => {
     const thread = chatThreads.find((item) => item.id === threadId);
     if (!thread) throw new Error('This chat is no longer available.');
-    if (thread.source === 'live' && thread.sessionId) {
-      const project = projectCatalog.find((item) => item.id === thread.projectId);
-      await api.renameSession(thread.sessionId, title, project?.name);
+    if (thread.source === 'live') {
+      if (!thread.sessionId) throw new Error('This conversation has not been saved by the backend.');
+      try {
+        const renamed = await api.renameSession(thread.sessionId, title);
+        setChatThreads((current) => current.map((item) => item.sessionId === thread.sessionId ? threadFromSession(renamed, item.projectId, item) : item));
+        refreshSessionCatalog();
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          refreshSessionCatalog();
+          throw new Error('This conversation no longer exists in the backend. Refresh the list before renaming it.');
+        }
+        throw error;
+      }
+      return;
     }
     setChatThreads((current) => current.map((item) => item.id === threadId ? { ...item, title } : item));
-  }, [chatThreads, projectCatalog]);
+  }, [chatThreads, refreshSessionCatalog]);
 
   const updateConversationNote = useCallback((threadId: string, note: string) => {
     setChatThreads((current) => current.map((thread) => thread.id === threadId ? { ...thread, summary: note, summaryEdited: true } : thread));
@@ -1522,22 +1597,22 @@ export default function App() {
 
   const deleteConversationThread = useCallback(async (threadId: string) => {
     const thread = chatThreads.find((item) => item.id === threadId);
-    if (!thread) return;
-    if (thread.source === 'live' && thread.sessionId) await api.deleteSession(thread.sessionId);
-    const remaining = chatThreads.filter((item) => item.id !== threadId && item.projectId === thread.projectId);
-    setChatThreads((current) => current.filter((item) => item.id !== threadId));
-    setThreadLiveStates((current) => { const next = { ...current }; delete next[threadId]; return next; });
-    setConversationModelSettings((current) => { const next = { ...current }; delete next[threadId]; return next; });
-    setActiveThreadByProject((current) => {
-      if (current[thread.projectId] !== threadId) return current;
-      const next = { ...current };
-      if (remaining[0]) next[thread.projectId] = remaining[0].id;
-      else delete next[thread.projectId];
-      return next;
-    });
+    if (!thread) throw new Error('This conversation is no longer available.');
+    if (thread.source === 'live') {
+      if (!thread.sessionId) throw new Error('This conversation has not been saved by the backend.');
+      await api.deleteSession(thread.sessionId);
+      refreshSessionCatalog();
+    }
+    const matches = (item: ChatThreadRecord) => item.id === threadId || Boolean(thread.sessionId && item.sessionId === thread.sessionId);
+    const removed = new Set(chatThreads.filter(matches).map((item) => item.id));
+    setChatThreads((current) => current.filter((item) => !matches(item)));
+    setThreadLiveStates((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removed.has(id))));
+    setConversationModelSettings((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removed.has(id))));
+    setApprovalOrigins((current) => Object.fromEntries(Object.entries(current).filter(([, id]) => !removed.has(id))));
+    setActiveThreadByProject((current) => Object.fromEntries(Object.entries(current).filter(([, id]) => !removed.has(id))));
     if (activeThreadId === threadId) setFocusedMessageId(null);
     pushToast('Chat deleted', 'This chat’s messages, run history, memories, and chat-owned items were removed. Project files, notes, and other chats remain.');
-  }, [activeThreadId, chatThreads, pushToast]);
+  }, [activeThreadId, chatThreads, pushToast, refreshSessionCatalog]);
 
   // An idempotent chat retry can legitimately return an existing run that is
   // still executing. Keep that live thread attached to the durable run until
@@ -1751,50 +1826,47 @@ export default function App() {
     }
   }, [chatThreads, pushToast]);
 
-  const newThread = useCallback(() => {
-    if (!activeProjectId) return;
-    const id = `${activeProjectId}-chat-${Date.now()}`;
-    const sessionId = `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const count = chatThreads.filter((thread) => thread.projectId === activeProjectId).length + 1;
-    const thread: ChatThreadRecord = {
-      id,
-      projectId: activeProjectId,
-      title: `New chat ${count}`,
-      summary: 'Clean conversation · project context available explicitly',
-      updated: 'just now',
-      updatedAt: new Date().toISOString(),
-      messages: [],
-      sessionId,
-      source: 'live',
-    };
-    setChatThreads((current) => [thread, ...current]);
-    setActiveThreadByProject((current) => ({ ...current, [activeProjectId]: id }));
-    if (activeProject) openOrActivateTab({
-      id: surface === 'conversation' ? activeTabId === 'conversations' ? 'conversations' : `conversation-${activeProjectId}` : `project-${activeProjectId}`,
-      title: surface === 'conversation' ? 'Conversation' : activeProject.name,
-      subtitle: surface === 'conversation' ? activeTabId === 'conversations' ? 'All projects' : activeProject.name : 'Chat',
-      kind: surface === 'conversation' && activeTabId === 'conversations' ? 'home' : 'project',
-      surface: surface === 'conversation' ? 'conversation' : 'workspace',
-      projectId: activeProjectId,
-      mode: 'chat',
-    });
-    pushToast('New project chat', 'This thread starts clean and connects to live backend.');
-  }, [activeProject, activeProjectId, activeTabId, chatThreads, openOrActivateTab, pushToast, surface]);
+  const createSavedThread = useCallback(async (
+    title: string,
+    project: ProjectRecord | null,
+    selection?: { model: string | null; reasoning: ReasoningSelection | null },
+    context?: Pick<ChatThreadRecord, 'initialContextObjectIds' | 'initialContextFileContentIds'>,
+  ) => {
+    const session = await api.createSession(title, project?.name);
+    if (!session.id) throw new Error('The backend did not return a saved conversation ID.');
+    const thread = { ...threadFromSession(session, project?.id ?? null), ...context };
+    setChatThreads((current) => [thread, ...current.filter((item) => item.sessionId !== session.id)]);
+    setActiveThreadByProject((current) => ({ ...current, [thread.projectId ?? STANDALONE_CONVERSATIONS]: thread.id }));
+    if (selection) setConversationModelSettings((current) => ({ ...current, [thread.id]: selection }));
+    refreshSessionCatalog();
+    return thread;
+  }, [refreshSessionCatalog]);
 
-  const startNewConversationFromHub = useCallback((projectId: string | null) => {
-    const targetProjectId = projectId ?? activeProjectId ?? activeProjectCatalog[0]?.id ?? null;
-    if (!targetProjectId) {
-      handleSidebarNavigate('projects');
-      setProjectCreateRequest((current) => current + 1);
-      return;
+  const [creatingConversation, setCreatingConversation] = useState(false);
+  const creationInProgress = useRef(false);
+  const createConversation = useCallback(async (project: ProjectRecord | null, inHub: boolean) => {
+    if (creationInProgress.current) return;
+    creationInProgress.current = true;
+    setCreatingConversation(true);
+    try {
+      await createSavedThread('New conversation', project, activeConversationModelSettings);
+      if (inHub || !project) {
+        openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: project?.id ?? null, mode: 'chat' });
+      } else if (surface === 'conversation') {
+        openConversationForProject(project.id);
+      } else {
+        openOrActivateTab({ id: `project-${project.id}`, title: project.name, subtitle: 'Chat', kind: 'project', surface: 'workspace', projectId: project.id, mode: 'chat' });
+      }
+    } catch (error) {
+      pushToast('Could not create conversation', executionErrorText(error));
+    } finally {
+      creationInProgress.current = false;
+      setCreatingConversation(false);
     }
-    if (surface === 'conversation' && activeProjectId === targetProjectId) {
-      newThread();
-      return;
-    }
-    setPendingConversationAction({ kind: 'new', projectId: targetProjectId });
-    openConversationForProject(targetProjectId);
-  }, [activeProjectCatalog, activeProjectId, handleSidebarNavigate, newThread, openConversationForProject, surface]);
+  }, [activeConversationModelSettings, createSavedThread, openConversationForProject, openOrActivateTab, pushToast, surface]);
+
+  const newThread = useCallback(() => { void createConversation(activeProject, allConversations); }, [activeProject, allConversations, createConversation]);
+  const newStandaloneConversation = useCallback(() => { void createConversation(null, true); }, [createConversation]);
 
   const updateThreadMessages = useCallback((threadId: string, updater: (messages: ChatMessage[]) => ChatMessage[]) => {
     setChatThreads((current) => current.map((thread) => {
@@ -1807,15 +1879,15 @@ export default function App() {
         messages: nextMessages,
         updated: 'just now',
         updatedAt: new Date().toISOString(),
-        title: wasEmpty && firstUser ? firstUser.content.slice(0, 42) + (firstUser.content.length > 42 ? '…' : '') : thread.title,
-        summary: wasEmpty && firstUser && !thread.summaryEdited ? 'New conversation in this project' : thread.summary,
+        title: thread.title,
+        summary: wasEmpty && firstUser && !thread.summaryEdited ? 'Saved conversation' : thread.summary,
       };
     }));
   }, []);
 
   const handleSendMessage = useCallback(
     async (text: string, contextObjectIds: string[] = [], constraints?: ExecutionConstraints, contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
-      if (!activeProjectId || !activeThreadId) return;
+      if (!activeThreadId) return;
 
       const currentThread = chatThreads.find((t) => t.id === activeThreadId);
 
@@ -1849,7 +1921,11 @@ export default function App() {
         ...uniqueContextFileIds,
       ])];
 
-      const sessionId = currentThread?.sessionId || `sess-${activeProjectId}-${activeThreadId}`;
+      const sessionId = currentThread?.sessionId;
+      if (!sessionId) {
+        pushToast('Could not send message', 'Open a saved conversation or create a new one first.');
+        return;
+      }
 
       // Capture originating thread at the time of send so approval decisions
       // are bound even if the user switches threads before the run completes.
@@ -1876,7 +1952,7 @@ export default function App() {
         const resp = await api.sendChat(
           sessionId,
           text,
-          activeProject?.name || undefined,
+          currentThread.projectName ?? activeProject?.name ?? undefined,
           modelOverride === undefined ? activeConversationModelSettings?.model : modelOverride,
           reasoningOverride === undefined ? activeConversationModelSettings?.reasoning : reasoningOverride,
           selectedObjectIds,
@@ -2023,36 +2099,21 @@ export default function App() {
         return;
       }
       const selectedObjectIds = [...new Set([...contextObjectIds, ...uniqueContextFileIds])];
-      const id = `${activeProjectId}-live-${Date.now()}`;
-      const initialModel = modelOverride === undefined ? null : modelOverride;
-      const initialReasoning = reasoningOverride === undefined ? null : reasoningOverride;
-      const sessionId = `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      const count = chatThreads.filter((t) => t.projectId === activeProjectId).length + 1;
-      // Title: use draft text if provided, otherwise a generic label
-      const title = promptText
-        ? promptText.slice(0, 42) + (promptText.length > 42 ? '…' : '')
-        : `Live chat ${count}`;
-      const thread: ChatThreadRecord = {
-        id,
-        projectId: activeProjectId,
-        title,
-        summary: 'Live backend session',
-        updated: 'just now',
-        updatedAt: new Date().toISOString(),
-        messages: [],
-        sessionId,
-        source: 'live',
-        initialContextObjectIds: contextObjectIds.length > 0 ? [...new Set(contextObjectIds)] : undefined,
-        initialContextFileContentIds: uniqueContextFileIds.length > 0 ? uniqueContextFileIds : undefined,
-      };
-      setChatThreads((current) => [thread, ...current]);
-      setActiveThreadByProject((current) => ({ ...current, [activeProjectId]: id }));
-      if (modelOverride !== undefined || reasoningOverride !== undefined) {
-        setConversationModelSettings((current) => ({
-          ...current,
-          [id]: { model: initialModel, reasoning: initialReasoning },
-        }));
+      const initialModel = modelOverride ?? null;
+      const initialReasoning = reasoningOverride ?? null;
+      const title = promptText ? promptText.slice(0, 42) + (promptText.length > 42 ? '…' : '') : 'New conversation';
+      let thread: ChatThreadRecord;
+      try {
+        thread = await createSavedThread(title, activeProject, { model: initialModel, reasoning: initialReasoning }, {
+          initialContextObjectIds: contextObjectIds.length ? [...new Set(contextObjectIds)] : undefined,
+          initialContextFileContentIds: uniqueContextFileIds.length ? uniqueContextFileIds : undefined,
+        });
+      } catch (error) {
+        pushToast('Could not create conversation', executionErrorText(error));
+        return;
       }
+      const id = thread.id;
+      const sessionId = thread.sessionId!;
       const allProjectsHub = surface === 'conversation' && activeTabId === 'conversations';
       openOrActivateTab({
         id: surface === 'conversation' ? allProjectsHub ? 'conversations' : `conversation-${activeProjectId}` : `project-${activeProjectId}`,
@@ -2065,7 +2126,6 @@ export default function App() {
       });
       pushToast('Live chat started', 'A new thread is connected to the Kuractus backend.');
 
-      // If there is no prompt text, we only create the thread — no backend call.
       if (!promptText) return;
 
       // Small yield so state settles before we send
@@ -2119,9 +2179,8 @@ export default function App() {
           updateThreadMessages(originatingThreadId, (prev) => [...prev, { id: `live-err-${nonce}`, role: 'assistant', branch: 'Root', nodeId: `live-err-node-${nonce}`, content: `Error: ${executionErrorText(err)}`, timestamp: 'just now', status: 'Failed' }]);
         }
       })();
-      void count; // suppress lint — count used for UI naming above
     },
-    [activeProject, activeProjectId, activeTabId, chatThreads, libraryItems, notifyWorkspaceGraphChanged, openOrActivateTab, pushToast, refreshInspectorData, surface, updateThreadMessages]
+    [activeProject, activeProjectId, activeTabId, createSavedThread, libraryItems, notifyWorkspaceGraphChanged, openOrActivateTab, pushToast, refreshInspectorData, surface, updateThreadMessages]
   );
 
   useEffect(() => {
@@ -2129,9 +2188,8 @@ export default function App() {
     if (!action || surface !== 'conversation' || activeProjectId !== action.projectId) return;
     setPendingConversationAction(null);
     if (action.kind === 'start') void handleStartLiveChat(action.prompt, [], action.constraints, action.contextFileContentIds, action.modelOverride, action.reasoningOverride);
-    else if (action.kind === 'open') selectThread(action.threadId);
-    else newThread();
-  }, [activeProjectId, handleStartLiveChat, newThread, pendingConversationAction, selectThread, surface]);
+    else selectThread(action.threadId);
+  }, [activeProjectId, handleStartLiveChat, pendingConversationAction, selectThread, surface]);
 
   const handleBoardAskWithContext = useCallback(async (prompt: string, objectIds: string[]) => {
     const currentThread = chatThreads.find((thread) => thread.id === activeThreadId);
@@ -3229,6 +3287,11 @@ export default function App() {
     const project = activeProjectCatalog.find((item) => item.id === thread.projectId);
     return project ? [{ thread, project }] : [];
   }), [activeProjectCatalog, chatThreads]);
+  const conversationList = useMemo(() => chatThreads.flatMap((thread) => {
+    if (thread.source === 'demo') return [];
+    const project = activeProjectCatalog.find((item) => item.id === thread.projectId) ?? null;
+    return !thread.projectId || project ? [{ thread, project }] : [];
+  }), [activeProjectCatalog, chatThreads]);
 
   const loadMoreWorkspaceSearch = async () => {
     if (!workspaceSearch.query || !workspaceSearch.nextCursor || workspaceSearch.loading || workspaceSearch.loadingMore) return;
@@ -3317,7 +3380,10 @@ export default function App() {
   };
 
   const handleOpenConnectedSearchResult = (result: WorkspaceSearchResult) => {
-    if (!result.connection_id || !result.relative_path || !result.connection_name) return;
+    if (!result.connection_id || !result.relative_path || !result.connection_name) {
+      pushToast('Could not open connected file', 'The original connection is missing. Refresh the folder index and try again.');
+      return;
+    }
     const indexedFile: IndexedFolderFile = {
       connectionId: result.connection_id,
       connectionName: result.connection_name,
@@ -3327,7 +3393,11 @@ export default function App() {
       lastModified: Date.parse(result.updated_at) || 0,
       mimeType: result.mime_type ?? '',
     };
-    void openIndexedFolderFile(indexedFile).then((file) => handleConnectedFile(file, `${result.connection_name} / ${result.relative_path}`))
+    if (isDesktopApp && indexedFile.size > 25 * 1024 * 1024 && canOpenConnectedFileInWindows(indexedFile.name)) {
+      void openConnectedFileInWindows(indexedFile).catch((error) => pushToast('Could not open connected file', executionErrorText(error)));
+      return;
+    }
+    void openIndexedFolderFile(indexedFile).then((file) => handleConnectedFile(file, `${result.connection_name} / ${result.relative_path}`, indexedFile))
       .catch((error: unknown) => pushToast('Could not open connected file', executionErrorText(error)));
   };
 
@@ -3396,7 +3466,7 @@ export default function App() {
         projectWorkspace={Boolean(activeProject && projectWorkspaceActive && mode === 'chat' && !(surface === 'conversation' && activeTabId === 'conversations'))}
         createLabel={surface === 'conversation' || (activeProject && surface === 'workspace') ? 'New conversation' : 'New project'}
         onCreate={() => {
-          if (surface === 'conversation' && !activeProject) startNewConversationFromHub(null);
+          if (allConversations) newStandaloneConversation();
           else if (activeProject && (surface === 'workspace' || surface === 'conversation')) newThread();
           else { handleSidebarNavigate('projects'); setProjectCreateRequest((current) => current + 1); }
         }}
@@ -3456,19 +3526,25 @@ export default function App() {
         {surface === 'conversation' ? (
           <ConversationView
             projects={activeProjectCatalog}
-            conversations={homeConversations}
+            conversations={conversationList}
             projectId={activeTabId === 'conversations' ? null : activeProjectId}
             activeProjectId={activeProjectId}
             activeThreadId={activeThreadId}
             mode={mode}
             onSelectProject={(projectId) => projectId ? openConversationForProject(projectId) : openAllConversations()}
             onChangeMode={handleModeChange}
-            onOpenConversation={selectAllProjectConversation}
+            onOpenConversation={openConversationInHub}
+            onNewConversation={newStandaloneConversation}
+            creatingConversation={creatingConversation}
+            onRenameConversation={renameConversationThread}
+            onDeleteConversation={deleteConversationThread}
+            loading={sessionCatalogLoading}
+            loadError={sessionCatalogError}
+            onRetry={refreshSessionCatalog}
             onUpdateConversationNote={updateConversationNote}
             showInspectorToggle={activeTabId === 'conversations'}
             inspectorOpen={inspectorOpen}
             onToggleInspector={() => setInspectorOpen((value) => !value)}
-            onCreateProject={() => { handleSidebarNavigate('projects'); setProjectCreateRequest((current) => current + 1); }}
           />
         ) : null}
 
@@ -3489,6 +3565,7 @@ export default function App() {
             active={projectNavigationActive}
             onOverview={openProjectOverview}
             onConversations={openProjectChats}
+            onOpenInConversation={openCurrentProjectConversation}
             onModeChange={handleModeChange}
             onFiles={openProjectFiles}
             onNewConversation={newThread}
@@ -3535,7 +3612,12 @@ export default function App() {
           />
         ) : null}
         {surface === 'file-viewer' && activeFilePreview ? (
-          <FilePreviewView preview={activeFilePreview} onOpenExternal={() => window.open(activeFilePreview.url, '_blank', 'noopener,noreferrer')} onImportCopy={activeFilePreview.sourceFile ? (file, sourcePath) => void importFiles([file], undefined, sourcePath) : undefined} />
+          <FilePreviewView
+            preview={activeFilePreview}
+            onOpenExternal={isDesktopApp && activeFilePreview.connectedFile && !canOpenConnectedFileInWindows(activeFilePreview.name) ? undefined : () => void openPreviewExternally(activeFilePreview)}
+            externalLabel={isDesktopApp && activeFilePreview.connectedFile ? 'Open in Windows' : 'Open in browser'}
+            onImportCopy={activeFilePreview.sourceFile ? (file, sourcePath) => void importFiles([file], undefined, sourcePath) : undefined}
+          />
         ) : null}
         {surface === 'notes' ? <NotesView projects={projectCatalog} notes={notes} projectId={notesProjectScopeId} focusNoteId={focusedWorkspaceNoteId} onNotesChange={handleWorkspaceNotesChange} onOpenProject={openProject} onDeleteNote={handleDeleteWorkspaceNote} onReloadNote={(id) => void reloadWorkspaceNote(id)} noteConflicts={noteConflicts} onShowAllNotes={() => handleSidebarNavigate('notes')} hasMoreNotes={Boolean(notesNextCursor)} loadingMoreNotes={notesPageLoading} notesLoadError={notesPageError} onLoadMoreNotes={loadMoreWorkspaceNotes} /> : null}
         {surface === 'study' ? <StudyView libraryItems={libraryItems} notes={notes} sessions={studySessions} cards={studyCards} dueCards={dueStudyCards} hasMoreDueCards={Boolean(dueStudyCardsNextCursor)} loadingDueCards={loadingDueStudyCards} loadingMoreDueCards={loadingOlderDueStudyCards} dueCardsLoadError={dueStudyCardsLoadError} onLoadMoreDueCards={loadOlderDueStudyCards} onRefreshDueCards={refreshDueStudyCards} focusSessionId={focusedStudySessionId} hasMoreNotes={Boolean(notesNextCursor)} loadingMoreNotes={notesPageLoading} notesLoadError={notesPageError} onLoadMoreNotes={loadMoreWorkspaceNotes} hasMoreLibrary={Boolean(libraryNextCursor)} loadingMoreLibrary={libraryPageLoading} libraryLoadError={libraryPageError} onLoadMoreLibrary={loadMoreWorkspaceLibrary} hasMoreSessions={Boolean(studySessionsNextCursor)} loadingMoreSessions={loadingOlderStudySessions} sessionsLoadError={studySessionsLoadError} onLoadMoreSessions={loadOlderStudySessions} hasMoreCards={Boolean(studyCardsNextCursor)} loadingMoreCards={loadingOlderStudyCards} cardsLoadError={studyCardsLoadError} onLoadMoreCards={loadOlderStudyCards} onOpenItem={(item) => void handleLibraryItem(item)} onBrowseLibrary={() => handleSidebarNavigate('library')} onStartSession={(item) => void startStudySession(item)} onStartNoteSession={(note) => void startStudyFromNote(note)} onCompleteSession={(sessionId) => void completeStudySession(sessionId)} onCreateCard={createStudyCard} onUpdateCard={updateStudyCard} onReviewCard={reviewStudyCard} onDeleteCard={deleteStudyCard} onSaveReflection={(sessionId, reflection, revision) => saveStudyReflection(sessionId, reflection, revision)} onReloadStudyContent={reloadStudyContent} onOpenResearchFinding={openResearchProjectObject} /> : null}
@@ -3551,7 +3633,7 @@ export default function App() {
             fileCount={projectFileCount}
             noteCount={projectNoteCount}
             onOpenChats={openProjectChats}
-            onOpenThread={(threadId) => { selectThread(threadId); openProjectChats(); }}
+            onOpenThread={(threadId) => openHomeConversation(activeProject.id, threadId)}
             onNewThread={newThread}
             onOpenBoard={() => handleModeChange('board')}
             onOpenFiles={openProjectFiles}
@@ -3561,6 +3643,7 @@ export default function App() {
               active={projectNavigationActive}
               onOverview={openProjectOverview}
               onConversations={openProjectChats}
+              onOpenInConversation={openCurrentProjectConversation}
               onModeChange={handleModeChange}
               onFiles={openProjectFiles}
               onNewConversation={newThread}
@@ -3595,7 +3678,7 @@ export default function App() {
           />
         ) : null}
 
-        {projectWorkspaceActive && mode === 'chat' && activeProject ? (
+        {projectWorkspaceActive && mode === 'chat' && (activeProject || (allConversations && activeThreadId)) ? (
           <ProjectChatWorkspace
             hideThreadRail={surface === 'conversation' && activeTabId === 'conversations'}
             project={activeProject}
@@ -3779,6 +3862,10 @@ export default function App() {
         providerSettingsRequest={providerSettingsRequest}
         onModelsChanged={setCatalog}
         onRuntimePhaseChange={setRuntimePhase}
+        onBackupRestored={() => {
+          for (const key of Object.values(STORAGE)) window.localStorage.removeItem(key);
+          window.location.reload();
+        }}
         onDroppedFiles={(files) => importFiles(files).then(() => undefined)}
         onDropError={(message) => pushToast('Could not import dropped files', message)}
       />
