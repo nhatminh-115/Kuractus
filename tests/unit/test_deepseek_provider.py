@@ -7,7 +7,7 @@ from pydantic import SecretStr
 from app.core.errors import PrivacyBoundaryViolation, ProviderError
 from app.core.logging import mask_sensitive_data
 from app.core.settings import settings
-from app.models.base import ChatMessage, ModelRequest, RoutingContext, ToolDefinition
+from app.models.base import ChatMessage, ModelRequest, RoutingContext, ToolCallRequest, ToolDefinition
 from app.models.discovery import ModelCatalogResponse, ModelDiscoveryService
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.router import ModelRouter
@@ -23,38 +23,45 @@ def deepseek(handler):
     )
 
 
-@pytest.mark.parametrize(("effort", "wire"), [
-    ("instant", "none"), ("low", "low"), ("medium", "high"), ("high", "high"), ("max", "max"),
-    (None, None),
+@pytest.mark.parametrize(("effort", "wire", "thinking_enabled"), [
+    ("instant", None, False), ("low", "low", True), ("medium", "high", True),
+    ("high", "high", True), ("max", "max", True), (None, None, True),
 ])
-async def test_deepseek_thinking_payload(effort, wire):
+async def test_deepseek_thinking_payload(effort, wire, thinking_enabled):
     async def api(request):
         assert str(request.url) == "https://api.deepseek.com/chat/completions"
         assert request.headers["authorization"] == f"Bearer {KEY}"
         data = json.loads(request.content)
         assert data["model"] == "deepseek-flash"
-        assert data.get("reasoning_effort") == wire
-        enabled = wire != "none"
-        assert data["thinking"] == {"type": "enabled" if enabled else "disabled"}
-        assert ("temperature" in data) is not enabled
-        assert ("tool_choice" in data) is not enabled
-        assistant, tool, _ = data["messages"]
-        assert assistant.get("reasoning_content") == (SENTINEL if enabled else None)
+        if wire is None:
+            assert "reasoning_effort" not in data
+        else:
+            assert data["reasoning_effort"] == wire
+        assert data["thinking"] == {"type": "enabled" if thinking_enabled else "disabled"}
+        assert ("temperature" in data) is not thinking_enabled
+        assert ("tool_choice" in data) is not thinking_enabled
+        assistant, tool = data["messages"]
+        assert assistant.get("tool_calls", [{}])[0].get("id") == "tool-1"
+        assert assistant.get("reasoning_content") == (SENTINEL if thinking_enabled else None)
         assert "reasoning_content" not in tool
         return httpx.Response(200, json={"choices": [{"message": {
             "content": "Answer", "reasoning_content": SENTINEL,
         }}]})
 
     messages = [
-        ChatMessage(role="assistant", content="Checking", reasoning_content=SENTINEL),
-        ChatMessage(role="tool", content="Tool outcome", tool_call_id="tool-1"),
-        ChatMessage(role="user", content="Continue."),
+        ChatMessage(
+            role="assistant",
+            content="Checking",
+            tool_calls=[ToolCallRequest(id="tool-1", name="check", arguments={})],
+            reasoning_content=SENTINEL,
+        ),
+        ChatMessage(role="tool", name="check", content="Tool outcome", tool_call_id="tool-1"),
     ]
     result = await deepseek(api).generate(ModelRequest(
         messages=messages, selected_reasoning=effort, tools=[ToolDefinition(name="check", description="Check")],
     ))
     assert result.applied_reasoning == effort
-    assert (result.reasoning_content is not None) == (wire != "none")
+    assert (result.reasoning_content is not None) is thinking_enabled
     assert result.content == "Answer"
     assert "reasoning_content" not in result.model_dump()
     assert SENTINEL not in repr(result) + repr(messages) + result.model_dump_json()

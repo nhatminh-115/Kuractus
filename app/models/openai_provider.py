@@ -116,7 +116,10 @@ class OpenAICompatibleProvider(ModelProvider):
         if self._name == "openai" and model in OPENAI_HIGH_REASONING | OPENAI_MAX_REASONING:
             payload.pop("temperature")
             payload["max_completion_tokens"] = payload.pop("max_tokens")
-        if effort is not None:
+        # "none" is Kuractus' internal sentinel for Instant mode. DeepSeek
+        # Chat Completions disables thinking through the separate "thinking"
+        # field; reasoning_effort only accepts low/high/max.
+        if effort is not None and not (deepseek and effort == "none"):
             payload["reasoning_effort"] = effort
 
         if deepseek:
