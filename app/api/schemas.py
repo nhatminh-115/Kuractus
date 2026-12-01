@@ -372,6 +372,7 @@ class WorkspaceLibraryReferenceWrite(BaseModel):
     project_names: List[str] = Field(default_factory=list, max_length=64)
     size: Optional[int] = Field(default=None, ge=0)
     mime_type: Optional[str] = Field(default=None, max_length=255)
+    file_name: Optional[str] = Field(default=None, max_length=255)
     privacy_policy: Optional[Literal["public", "internal", "confidential", "local_only"]] = None
     expected_revision: Optional[int] = Field(default=None, ge=1)
 
@@ -386,6 +387,7 @@ class WorkspaceLibraryReferenceResponse(BaseModel):
     project_names: List[str]
     size: Optional[int] = None
     mime_type: Optional[str] = None
+    file_name: Optional[str] = None
     privacy_policy: Literal["public", "internal", "confidential", "local_only"] = "internal"
     storage_status: Literal["desktop", "requires_original", "browser_local"] = "browser_local"
     revision: int

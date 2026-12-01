@@ -716,6 +716,7 @@ async def _workspace_library_responses(
             project_names=projects_by_item[item.id],
             size=metadata.get("size") if isinstance(metadata.get("size"), int) else None,
             mime_type=metadata.get("mime_type") if isinstance(metadata.get("mime_type"), str) else None,
+            file_name=metadata.get("file_name") if isinstance(metadata.get("file_name"), str) else None,
             privacy_policy=privacy,
             storage_status=storage_status,
             revision=item.revision,
@@ -739,6 +740,7 @@ def _library_reference_metadata(
         "tags": tags,
         "size": body.size,
         "mime_type": body.mime_type,
+        "file_name": body.file_name or (existing or {}).get("file_name"),
         "storage_location": "desktop" if settings.DESKTOP_MODE else "browser_local",
         "privacy_policy": body.privacy_policy or (existing or {}).get("privacy_policy", "internal"),
     }

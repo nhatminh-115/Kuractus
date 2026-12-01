@@ -19,7 +19,7 @@ describe('AI context object pagination', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Send Research notes.md text to Kuractus' }));
     expect(onToggleFileContent).toHaveBeenCalledWith('file-1', true);
-    expect(screen.getByText(/Before file text is sent to a cloud model, Kuractus asks you to approve/)).toBeInTheDocument();
+    expect(screen.getByText(/Sending it to a cloud model requires approval/)).toBeInTheDocument();
   });
 
   it('loads older saved objects on demand and exposes retry after an error', () => {
@@ -48,6 +48,6 @@ describe('AI context object pagination', () => {
 
   it('distinguishes loading from an empty live project', () => {
     render(<AIContextPanel items={[]} contextIsLive loading onToggleItem={() => {}} onClose={() => {}} />);
-    expect(screen.getByText('Loading saved project objects…')).toBeInTheDocument();
+    expect(screen.getByText('Loading context…')).toBeInTheDocument();
   });
 });

@@ -484,6 +484,7 @@ export interface WorkspaceLibraryReferenceRecord {
   project_names: string[];
   size?: number | null;
   mime_type?: string | null;
+  file_name?: string | null;
   privacy_policy?: LibraryPrivacy;
   storage_status?: LibraryStorageStatus;
   revision: number;

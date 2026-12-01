@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ArrowRight,
   Eye,
   EyeOff,
@@ -29,6 +30,7 @@ interface ConversationViewProps {
   onChangeMode: (mode: WorkspaceMode) => void;
   onOpenConversation: (threadId: string) => void;
   onNewConversation: () => void;
+  onBackToList?: () => void;
   creatingConversation: boolean;
   onRenameConversation: (id: string, title: string) => Promise<void>;
   onDeleteConversation: (id: string) => Promise<void>;
@@ -59,6 +61,7 @@ export function ConversationView({
   onChangeMode,
   onOpenConversation,
   onNewConversation,
+  onBackToList,
   creatingConversation,
   onRenameConversation,
   onDeleteConversation,
@@ -111,6 +114,7 @@ export function ConversationView({
   return (
     <section className={`conversation-v16 ${project ? 'conversation-v16--project' : 'conversation-v16--all'}`} aria-label="Conversations">
       <header className="conversation-v16__header">
+        {onBackToList ? <button type="button" className="conversation-v16__back secondary-button" onClick={onBackToList}><ArrowLeft size={15} /> Conversations</button> : null}
         <div className="conversation-v16__controls" id="conversation-inline-controls" hidden={!controlsExpanded}>
           <label className="conversation-v16__scope">
             <span>Project scope</span>
@@ -132,17 +136,17 @@ export function ConversationView({
       {project ? children : (
           <div className={`conversation-v16__all-projects ${listCollapsed ? 'is-collapsed' : ''}`}>
             <div className="conversation-v16__all-heading">
-              {!listCollapsed ? <div className="conversation-v16__all-heading-copy"><span className="eyebrow">YOUR SPACE</span><h2>Conversations</h2></div> : null}
+              <h2 className="conversation-v16__all-heading-copy">Conversations</h2>
               <div className="conversation-v16__all-heading-actions">
-                <button className="primary-soft-button" type="button" onClick={onNewConversation} disabled={creatingConversation}>
-                  <MessageSquarePlus size={15} /> New conversation
+                <button className="conversation-v16__new" type="button" onClick={onNewConversation} disabled={creatingConversation} aria-label="New conversation" title="New conversation">
+                  <MessageSquarePlus size={15} /><span>New conversation</span>
                 </button>
                 <button className="conversation-v16__list-collapse" type="button" onClick={toggleListCollapsed} aria-label={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'} aria-expanded={!listCollapsed} title={listCollapsed ? 'Expand conversation list' : 'Collapse conversation list'}>
                   {listCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
                 </button>
-                {!listCollapsed ? <button className="conversation-v16__notes-toggle" type="button" onClick={() => setNotesVisible((value) => !value)} aria-label={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'} aria-pressed={notesVisible} title={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'}>
+                <button className="conversation-v16__notes-toggle" type="button" onClick={() => setNotesVisible((value) => !value)} aria-label={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'} aria-pressed={notesVisible} title={notesVisible ? 'Hide conversation notes' : 'Show conversation notes'}>
                   {notesVisible ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button> : null}
+                </button>
               </div>
             </div>
             {availableConversations.length ? (
@@ -177,7 +181,7 @@ export function ConversationView({
                         <span className="conversation-v16__thread-copy"><strong>{thread.title}</strong>{notesVisible ? <small><span>{projectName}</span>{thread.summary ? <span className="conversation-v16__thread-note">{thread.summary}</span> : null}</small> : null}</span>
                         <span className="conversation-v16__thread-time">{thread.updated}</span><ArrowRight size={14} />
                       </button>
-                      {!listCollapsed ? <button className="conversation-v16__thread-edit" type="button" onClick={() => beginNoteEdit(thread.id, thread.summary)} aria-label={`Edit note for ${thread.title}`} title="Edit note"><Pencil size={13} /></button> : null}
+                      <button className="conversation-v16__thread-edit" type="button" onClick={() => beginNoteEdit(thread.id, thread.summary)} aria-label={`Edit note for ${thread.title}`} title="Edit note"><Pencil size={13} /></button>
                     </div>
                   );
                 })}

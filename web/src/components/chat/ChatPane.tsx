@@ -1,15 +1,18 @@
 import {
   ArrowUp,
   Bot,
-  ChevronDown,
+  Brain,
   ChevronRight,
+  Cpu,
   GitBranch,
   Layers3,
   Paperclip,
+  Plug,
+  SlidersHorizontal,
   Sparkles,
   UserRound,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   AIContextItem,
   ApprovalDetail,
@@ -23,12 +26,14 @@ import { ApprovalCard } from '../approvals/ApprovalCard';
 import { AIContextPanel } from './AIContextPanel';
 import { AIRunStrip } from './AIRunStrip';
 import { ExecutionSidecar } from './ExecutionSidecar';
-import { ExecutionLimits } from './ExecutionLimits';
+import { ExecutionLimitFields } from './ExecutionLimits';
 import { ResponseProvenance } from './ResponseProvenance';
 import { CustomSelect } from '../ui/CustomSelect';
+import { AnchoredPopover } from '../ui/AnchoredPopover';
 import { friendlyModelName } from '../../lib/modelName';
 
 export interface ChatPaneProps {
+  standalone?: boolean;
   compact?: boolean;
   projectName: string;
   threadTitle: string;
@@ -99,6 +104,7 @@ function mockAnswer(prompt: string, includedCount: number) {
 }
 
 export function ChatPane({
+  standalone = false,
   compact = false,
   projectName,
   threadTitle,
@@ -144,9 +150,12 @@ export function ChatPane({
   const [openExecution, setOpenExecution] = useState<OpenExecution | null>(null);
   const [draft, setDraft] = useState('');
   const [constraints, setConstraints] = useState<ExecutionConstraints>({});
-  const [composerExpanded, setComposerExpanded] = useState(false);
   const [contextItems, setContextItems] = useState<AIContextItem[]>(() => (suppliedContext ?? []).map((item) => ({ ...item })));
-  const [contextOpen, setContextOpen] = useState(false);
+  const [composerPopup, setComposerPopup] = useState<'context' | 'limits' | 'model' | 'reasoning' | null>(null);
+  const contextOpen = composerPopup === 'context';
+  const contextTrigger = useRef<HTMLButtonElement>(null);
+  const limitsTrigger = useRef<HTMLButtonElement>(null);
+  const composerId = useId();
   const [messageMenu, setMessageMenu] = useState<{ message: ChatMessage; x: number; y: number } | null>(null);
   const [runPhase, setRunPhase] = useState<RunPhase | null>(null);
   const [stoppingRun, setStoppingRun] = useState(false);
@@ -171,9 +180,12 @@ export function ChatPane({
   }, [runInProgress, runPhase, stoppingRun]);
 
   useEffect(() => {
-    setContextOpen(false);
-    onContextPanelOpenChange?.(false);
-  }, [threadTitle, onContextPanelOpenChange]);
+    setComposerPopup(null);
+  }, [threadTitle]);
+
+  useEffect(() => {
+    onContextPanelOpenChange?.(contextOpen);
+  }, [contextOpen, onContextPanelOpenChange]);
 
   const includedContext = useMemo(() => contextItems.filter((item) => item.included), [contextItems]);
   const contextTokens = useMemo(() => includedContext.reduce((sum, item) => sum + item.tokens, 0), [includedContext]);
@@ -184,7 +196,8 @@ export function ChatPane({
   const selectedContextCount = isLiveThread && contextItems.length === 0 && initialContextObjectIds !== undefined
     ? initialSelectedContextIds.length
     : includedContext.length;
-  const contextEstimateAvailable = selectedContextCount === includedContext.length;
+  const limitsCount = Object.values(constraints).filter(Boolean).length;
+  const fileAccessBlocked = Boolean(constraints.no_files && includedContext.some((item) => item.fileContentIncluded));
   const modelProviders = Array.isArray(modelCatalog?.providers) ? modelCatalog.providers : [];
   const availableModels = modelProviders.filter((provider) => provider.available && Array.isArray(provider.models)).flatMap((provider) => provider.models.map((model) => ({
     value: `${provider.id}:${model.id}`,
@@ -249,7 +262,6 @@ export function ChatPane({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       setOpenExecution(null);
-      setContextOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -262,9 +274,7 @@ export function ChatPane({
 
     if (onSendMessage && isLiveThread) {
       setDraft('');
-      setComposerExpanded(false);
-      setContextOpen(false);
-      onContextPanelOpenChange?.(false);
+      setComposerPopup(null);
       setRunPhase('preparing');
       try {
         await onSendMessage(
@@ -297,9 +307,7 @@ export function ChatPane({
 
     onMessagesChange((current) => [...current, userMessage]);
     setDraft('');
-    setComposerExpanded(false);
-    setContextOpen(false);
-    onContextPanelOpenChange?.(false);
+    setComposerPopup(null);
     setRunPhase('preparing');
 
     timersRef.current = [
@@ -332,7 +340,7 @@ export function ChatPane({
         timersRef.current = [];
       }, 1550),
     ];
-  }, [constraints, contextTokens, draft, includedContext, isLiveThread, onContextPanelOpenChange, onMessagesChange, onSendMessage, runInProgress, runPhase, selectedModel, selectedReasoning]);
+  }, [constraints, contextTokens, draft, includedContext, isLiveThread, onMessagesChange, onSendMessage, runInProgress, runPhase, selectedModel, selectedReasoning]);
 
 
   return (
@@ -378,8 +386,8 @@ export function ChatPane({
         {messages.length === 0 ? (
           <div className="chat-empty-thread">
             <Sparkles size={20} />
-            <strong>New project chat</strong>
-            <span>This thread starts clean. Project files, notes and explicit context can still be attached without inheriting another chat.</span>
+            <strong>{standalone ? 'Start a conversation' : 'New project chat'}</strong>
+            <span>{standalone ? 'Send a message to get started.' : 'This thread starts clean. Project files, notes and explicit context can still be attached without inheriting another chat.'}</span>
           </div>
         ) : null}
 
@@ -473,117 +481,114 @@ export function ChatPane({
 
       <div className="chat-composer-wrap">
         {runPhase || runInProgress ? <AIRunStrip phase={runPhase ?? 'preparing'} specialist="Preparing response" onStop={isLiveThread ? onCancelRun ? stopRun : undefined : stopRun} stopping={stoppingRun} stopRequested={runCancellationRequested} /> : null}
-        <div
-          className={`chat-composer chat-composer--ai ${composerExpanded ? 'is-expanded' : 'is-collapsed'}`}
-          onMouseDownCapture={() => setComposerExpanded(true)}
-          onFocusCapture={() => setComposerExpanded(true)}
-          onBlurCapture={(event) => {
-            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-            if (!draft.trim() && !contextOpen) setComposerExpanded(false);
-          }}
-        >
+        <div className="chat-composer chat-composer--ai">
           {contextOpen ? (
-            <AIContextPanel
-              items={contextItems}
-              contextIsLive={contextIsLive}
-              hasMore={contextHasMore}
-              loading={contextLoading}
-              loadingOlder={loadingOlderContext}
-              loadError={contextLoadError}
-              onLoadOlder={onLoadOlderContext}
-              onRetry={onRetryContext}
-              onToggleItem={(id) => {
-                const selected = contextItems.find((item) => item.id === id);
-                const willInclude = selected ? !selected.included : false;
-                const next = contextItems.map((item) => item.id === id
-                  ? { ...item, included: willInclude, fileContentIncluded: willInclude ? item.fileContentIncluded : false }
-                  : item);
-                setContextItems(next);
-                if (contextIsLive) {
-                  onContextObjectIdsChange?.(next.filter((item) => item.included).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
-                  onContextFileContentIdsChange?.(next.filter((item) => item.fileContentIncluded).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
-                }
-              }}
-              onToggleFileContent={(id, include) => {
-                const next = contextItems.map((item) => item.nodeId === id
-                  ? { ...item, included: include || item.included, fileContentIncluded: include }
-                  : item);
-                setContextItems(next);
-                if (contextIsLive) {
-                  onContextObjectIdsChange?.(next.filter((item) => item.included).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
-                  onContextFileContentIdsChange?.(next.filter((item) => item.fileContentIncluded).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
-                }
-              }}
-              onFocusItem={(nodeId) => {
-                setContextOpen(false);
-                onContextObjectFocus?.(nodeId);
-              }}
-              onClose={() => setContextOpen(false)}
-            />
+            <AnchoredPopover anchor={contextTrigger} id={`${composerId}-context`} label="Context" width={374} maxHeight={344} className="composer-context-popover" onDismiss={() => setComposerPopup(null)}>
+              <AIContextPanel
+                items={contextItems}
+                contextIsLive={contextIsLive}
+                standalone={standalone}
+                selectedCount={selectedContextCount}
+                hasMore={contextHasMore}
+                loading={contextLoading}
+                loadingOlder={loadingOlderContext}
+                loadError={contextLoadError}
+                onLoadOlder={onLoadOlderContext}
+                onRetry={onRetryContext}
+                onToggleItem={(id) => {
+                  const selected = contextItems.find((item) => item.id === id);
+                  const willInclude = selected ? !selected.included : false;
+                  const next = contextItems.map((item) => item.id === id
+                    ? { ...item, included: willInclude, fileContentIncluded: willInclude ? item.fileContentIncluded : false }
+                    : item);
+                  setContextItems(next);
+                  if (contextIsLive) {
+                    onContextObjectIdsChange?.(next.filter((item) => item.included).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
+                    onContextFileContentIdsChange?.(next.filter((item) => item.fileContentIncluded).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
+                  }
+                }}
+                onToggleFileContent={(id, include) => {
+                  const next = contextItems.map((item) => item.nodeId === id
+                    ? { ...item, included: include || item.included, fileContentIncluded: include }
+                    : item);
+                  setContextItems(next);
+                  if (contextIsLive) {
+                    onContextObjectIdsChange?.(next.filter((item) => item.included).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
+                    onContextFileContentIdsChange?.(next.filter((item) => item.fileContentIncluded).map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)));
+                  }
+                }}
+                onFocusItem={(nodeId) => {
+                  setComposerPopup(null);
+                  onContextObjectFocus?.(nodeId);
+                }}
+                onClose={() => { setComposerPopup(null); contextTrigger.current?.focus({ preventScroll: true }); }}
+              />
+            </AnchoredPopover>
+          ) : null}
+          {composerPopup === 'limits' ? (
+            <AnchoredPopover anchor={limitsTrigger} id={`${composerId}-limits`} label="Run limits" width={290} maxHeight={250} className="composer-limits-popover" onDismiss={() => setComposerPopup(null)}>
+              <strong>Run limits</strong>
+              <ExecutionLimitFields value={constraints} onChange={setConstraints} />
+            </AnchoredPopover>
           ) : null}
 
-          <textarea
-            value={draft}
-            onChange={(event) => { setDraft(event.target.value); setComposerExpanded(true); }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault();
-                submit();
-              }
-            }}
-            placeholder="Ask Kuractus in this chat…"
-            rows={composerExpanded ? compact ? 2 : 3 : 1}
-          />
+          <div className="chat-composer__input-row">
+            {onAttachRequest ? <button className="icon-button composer-attach" type="button" aria-label="Attach project object" title="Attach project file or object" onClick={onAttachRequest}><Paperclip size={17} /></button> : null}
+            <textarea
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void submit();
+                }
+              }}
+              aria-label="Message"
+              placeholder="Ask Kuractus in this chat…"
+              rows={2}
+            />
+            <button className="send-button" type="button" onClick={() => void submit()} aria-label="Send" title="Send message" disabled={!draft.trim() || Boolean(runPhase || runInProgress) || fileAccessBlocked}>
+              <ArrowUp size={17} />
+            </button>
+          </div>
 
-          <div className="chat-composer__footer">
-            <div className="composer-tools">
-              <button className="icon-button" type="button" aria-label="Attach project object" title="Attach project file or object" onClick={onAttachRequest}><Paperclip size={16} /></button>
-              <button className={`composer-context ${contextOpen ? 'is-active' : ''}`} type="button" onClick={() => {
-                const next = !contextOpen;
-                setContextOpen(next);
-                onContextPanelOpenChange?.(next);
-              }}>
-                <span className="composer-context__icon"><Layers3 size={13} /></span>
-                <span className="composer-context__copy">
-                  <strong>Context</strong>
-                  <small>{contextIsLive ? 'Project objects' : 'Demo examples'}</small>
-                </span>
-                <span className="composer-context__stats">{contextEstimateAvailable
-                  ? `${selectedContextCount} objects · ~${(contextTokens / 1000).toFixed(1)}k estimated tokens`
-                  : `${selectedContextCount} selected · open Context to inspect`}</span>
-                <ChevronDown className="composer-context__chevron" size={11} />
+          <div className="chat-composer__toolbar" role="group" aria-label="Message settings">
+            <div className="chat-composer__tools">
+              <button ref={contextTrigger} className="composer-tool" type="button" aria-label="Message context" aria-haspopup="dialog" aria-expanded={contextOpen} aria-controls={contextOpen ? `${composerId}-context` : undefined} title={`Context · ${selectedContextCount} included`} onClick={() => setComposerPopup(contextOpen ? null : 'context')}>
+                <Layers3 size={15} /><span className="composer-tool__label">Context</span>{selectedContextCount ? <small aria-hidden="true">{selectedContextCount}</small> : null}
               </button>
+              {isLiveThread ? <button ref={limitsTrigger} className="composer-tool" type="button" aria-label="Run limits" aria-haspopup="dialog" aria-expanded={composerPopup === 'limits'} aria-controls={composerPopup === 'limits' ? `${composerId}-limits` : undefined} title={limitsCount ? `Run limits · ${limitsCount} active` : 'Run limits'} onClick={() => setComposerPopup(composerPopup === 'limits' ? null : 'limits')}>
+                <SlidersHorizontal size={15} /><span className="composer-tool__label">Run limits</span>{limitsCount ? <small aria-hidden="true">{limitsCount}</small> : null}
+              </button> : null}
             </div>
-            <div className="composer-actions">
-              {isLiveThread ? <ExecutionLimits value={constraints} onChange={setConstraints} /> : null}
-              {!availableModels.length && onConnectProvider ? <button className="composer-connect-provider" type="button" onClick={onConnectProvider}>Connect provider</button> : null}
-              <div className="composer-ai-controls">
-                <CustomSelect
-                  className="composer-model-select"
-                  value={selectedModel ?? ''}
-                  options={modelOptions}
-                  onChange={(value) => onSelectModel?.(value || null)}
-                  ariaLabel="Conversation model"
-                  label="Model"
-                  title="Choose a model for this conversation"
-                />
-                <CustomSelect
-                  className="composer-reasoning-select"
-                  value={selectedReasoning ?? ''}
-                  options={reasoningOptions}
-                  onChange={(value) => onSelectReasoning?.(value as ReasoningSelection)}
-                  ariaLabel="Conversation reasoning"
-                  label="Reasoning"
-                  title={reasoningUnavailable ? 'Choose a model with reasoning controls to set an effort.' : 'Choose reasoning effort for this conversation'}
-                />
-              </div>
-              <button className="send-button" type="button" onClick={submit} aria-label="Send" disabled={!draft.trim() || Boolean(runPhase || runInProgress) || Boolean(constraints.no_files && includedContext.some((item) => item.fileContentIncluded))}>
-                <ArrowUp size={17} />
-              </button>
+            <div className="chat-composer__models">
+              {!availableModels.length && onConnectProvider ? <button className="composer-tool composer-tool--provider" type="button" title="Connect provider" aria-label="Connect provider" onClick={() => { setComposerPopup(null); onConnectProvider(); }}><Plug size={15} /><span className="composer-tool__label">Connect provider</span></button> : null}
+              <CustomSelect
+                className="composer-model-select"
+                value={selectedModel ?? ''}
+                options={modelOptions}
+                onChange={(value) => onSelectModel?.(value || null)}
+                ariaLabel="Conversation model"
+                label="Model"
+                icon={<Cpu size={15} />}
+                anchored={{ open: composerPopup === 'model', onOpenChange: (open) => setComposerPopup(open ? 'model' : null) }}
+                title="Choose a model for this conversation"
+              />
+              <CustomSelect
+                className="composer-reasoning-select"
+                value={selectedReasoning ?? ''}
+                options={reasoningOptions}
+                onChange={(value) => onSelectReasoning?.(value as ReasoningSelection)}
+                ariaLabel="Conversation reasoning"
+                label="Reasoning"
+                icon={<Brain size={15} />}
+                anchored={{ open: composerPopup === 'reasoning', onOpenChange: (open) => setComposerPopup(open ? 'reasoning' : null) }}
+                title={reasoningUnavailable ? 'Choose a model with reasoning controls to set an effort.' : 'Choose reasoning effort for this conversation'}
+              />
             </div>
           </div>
-          {constraints.no_files && includedContext.some((item) => item.fileContentIncluded) ? (
-            <p role="status">Remove the selected file text to send with file access blocked.</p>
+          {fileAccessBlocked ? (
+            <p className="composer-constraint-warning" role="status">Remove the selected file text to send with file access blocked.</p>
           ) : null}
         </div>
       </div>

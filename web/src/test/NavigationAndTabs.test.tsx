@@ -234,6 +234,27 @@ describe('Navigation and Workspace Shell Invariants', () => {
     expect(document.querySelector('.workspace-chrome')).not.toBeInTheDocument();
   });
 
+  it('returns from a Library preview with the collection, view, focus and scroll retained', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTitle('Library'));
+    const reference = await screen.findByRole('button', { name: 'Reference' });
+    fireEvent.click(within(reference.parentElement!).getByRole('button', { name: 'Study' }));
+    fireEvent.click(screen.getByTitle('Grid view'));
+    const file = (await screen.findByText(/German A1 Tracker/i)).closest('button')!;
+    const workspace = file.closest('main')!;
+    workspace.scrollTop = 176;
+    fireEvent.click(file);
+    expect(await screen.findByRole('button', { name: 'Back to Library' })).toBeVisible();
+    expect(file).not.toBeVisible();
+    workspace.scrollTop = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Library' }));
+    expect(file).toBeVisible();
+    expect(file).toHaveFocus();
+    expect(file.closest('article')).toHaveClass('is-search-focused', 'library-item--grid');
+    expect(document.querySelector('.library-collections .is-active')).toHaveTextContent('Study');
+    expect(workspace.scrollTop).toBe(176);
+  });
+
   it('project navigation switches among overview, conversations, Board, Split, and Files', async () => {
     await act(async () => {
       render(<App />);

@@ -12,7 +12,7 @@ describe('connected file preview', () => {
       onImportCopy={onImportCopy}
     />);
 
-    expect(screen.getByText('Copying keeps a browser-local Library copy. The original file stays in the connected folder.')).toBeInTheDocument();
+    expect(screen.getByText('The Library stores its own copy. The original stays in the connected folder.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Copy to Library' }));
     expect(onImportCopy).toHaveBeenCalledWith(file, 'Research / notes.txt');
   });

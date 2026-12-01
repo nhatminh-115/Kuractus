@@ -916,11 +916,11 @@ describe('Persistent workspace graph Board projection', () => {
         onContextObjectIdsChange={(_, ids) => onContinueBranch('selected:' + ids.join(','))}
       />,
     );
-    fireEvent.click(screen.getByText('Context').closest('button')!);
-    await screen.findByText('Project objects');
+    fireEvent.click(screen.getByRole('button', { name: 'Message context' }));
+    const context = await screen.findByRole('dialog', { name: 'Context' });
     await waitFor(() => expect(fetchBranchObjects).toHaveBeenCalledWith(projects[0].name, null));
-    await waitFor(() => expect(container.querySelectorAll('.ai-context-item')).toHaveLength(1));
-    const contextItem = container.querySelector<HTMLButtonElement>('.ai-context-item')!;
+    await waitFor(() => expect(context.querySelectorAll('.ai-context-item')).toHaveLength(1));
+    const contextItem = context.querySelector<HTMLButtonElement>('.ai-context-item')!;
     await waitFor(() => expect(contextItem).toHaveAttribute('aria-pressed', 'true'));
     fireEvent.click(contextItem);
     expect(onContinueBranch).toHaveBeenLastCalledWith('selected:');

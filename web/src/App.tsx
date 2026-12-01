@@ -30,7 +30,7 @@ import {
   type ProjectRecord,
   type WorkspaceNote,
 } from './data/workspaceData';
-import { deleteLocalFile, getLocalFile, migrateDesktopLibrary, putLocalFile } from './lib/localFiles';
+import { deleteLocalFile, getLocalFile, libraryFileName, migrateDesktopLibrary, openLibraryFileInWindows, putLocalFile } from './lib/localFiles';
 import { extractDocxText, MAX_LOCAL_DOCX_BYTES } from './lib/docxText';
 import { extractXlsxText, MAX_LOCAL_XLSX_BYTES } from './lib/xlsxText';
 import { extractPdfText, MAX_CONTEXT_FILE_CHARS, MAX_LOCAL_PDF_BYTES } from './lib/pdfText';
@@ -278,6 +278,7 @@ function workspaceLibraryFromRecord(record: WorkspaceLibraryReferenceRecord, pro
     revision: record.revision,
     size: record.size ?? undefined,
     mimeType: record.mime_type ?? undefined,
+    fileName: record.file_name ?? undefined,
     blobKey: record.storage_status === 'requires_original' ? undefined : `local-${record.id}`,
     privacyPolicy: record.privacy_policy,
     storageStatus: record.storage_status,
@@ -294,6 +295,7 @@ function workspaceLibraryPayload(item: LibraryItem, projectCatalog: ProjectRecor
     project_names: (item.projectLinks ?? []).map((id) => projectCatalog.find((project) => project.id === id)?.name ?? id),
     size: item.size,
     mime_type: item.mimeType,
+    file_name: item.fileName,
     privacy_policy: item.privacyPolicy,
   };
 }
@@ -391,6 +393,7 @@ export default function App() {
     | { kind: 'open'; projectId: string; threadId: string }
     | null
   >(null);
+  const [showConversationList, setShowConversationList] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [runtimePhase, setRuntimePhase] = useState<'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error' | null>(null);
   const [apiAccessOpen, setApiAccessOpen] = useState(false);
@@ -602,6 +605,9 @@ export default function App() {
   }, [userProjects]);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? AURA_TAB;
   const activeFilePreview = activeTab.previewId ? filePreviews[activeTab.previewId] ?? null : null;
+  const nativePreviewFileName = isDesktopApp && activeFilePreview
+    ? activeFilePreview.libraryFile?.name ?? (activeFilePreview.connectedFile ? activeFilePreview.name : undefined)
+    : undefined;
   const projectThreads = useMemo(() => chatThreads.filter((thread) => thread.projectId === activeProjectId), [activeProjectId, chatThreads]);
   const workspaceGraphProjectName = activeProject && (activeProject.source === 'user' || projectThreads.some((thread) => thread.source === 'live')) ? activeProject.name : null;
   const workspaceSessionIds = useMemo(() => projectThreads
@@ -1154,6 +1160,7 @@ export default function App() {
   }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, pushToast, workspaceGraphProjectName]);
 
   const openAllConversations = useCallback(() => {
+    setShowConversationList(true);
     const visible = chatThreads.filter((thread) => thread.source !== 'demo' &&
       (!thread.projectId || activeProjectCatalog.some((project) => project.id === thread.projectId)));
     const scope = activeProjectId ?? STANDALONE_CONVERSATIONS;
@@ -1216,6 +1223,7 @@ export default function App() {
     if (!activeProjectId || !activeProject) return;
     const globalConversation = surface === 'conversation';
     const allProjectsHub = globalConversation && activeTabId === 'conversations';
+    if (allProjectsHub) setShowConversationList(false);
     openOrActivateTab({
       id: allProjectsHub ? 'conversations' : globalConversation ? `conversation-${activeProjectId}` : `project-${activeProjectId}`,
       title: globalConversation ? 'Conversation' : activeProject.name,
@@ -1259,8 +1267,10 @@ export default function App() {
       try {
         const blob = await getLocalFile(blobKey);
         if (!blob) throw new Error('Local file blob was not found');
-        const url = URL.createObjectURL(blob);
-        openFilePreview({ id: item.id, name: item.name, url, mimeType: item.mimeType || blob.type || 'application/octet-stream', virtualPath: `Library / ${item.collection} / ${item.name}` });
+        const fileName = libraryFileName(item);
+        const mimeType = item.mimeType || (item.kind === 'PDF' ? 'application/pdf' : blob.type) || 'application/octet-stream';
+        const url = URL.createObjectURL(blob.type === mimeType ? blob : blob.slice(0, blob.size, mimeType));
+        openFilePreview({ id: item.id, name: fileName, url, mimeType, virtualPath: `Library / ${item.collection} / ${fileName}`, fromLibrary: true, libraryFile: { id: item.id, name: fileName } });
         return;
       } catch {
         pushToast('Could not open local file', 'Reconnect the original file from the Library file actions.');
@@ -1268,7 +1278,7 @@ export default function App() {
       }
     }
     if (item.href) {
-      openFilePreview({ id: item.id, name: item.name, url: item.href, mimeType: item.mimeType || (item.kind === 'HTML' ? 'text/html' : 'application/octet-stream'), virtualPath: `Library / ${item.collection} / ${item.name}` });
+      openFilePreview({ id: item.id, name: item.name, url: item.href, mimeType: item.mimeType || (item.kind === 'HTML' ? 'text/html' : 'application/octet-stream'), virtualPath: `Library / ${item.collection} / ${item.name}`, fromLibrary: true });
       return;
     }
     pushToast(`${item.kind} preview is mocked`, 'This bundled placeholder has metadata only. Your own imported files and connected-folder files open inside Kuractus tabs.');
@@ -1280,6 +1290,14 @@ export default function App() {
   }, [openFilePreview]);
 
   const openPreviewExternally = useCallback(async (preview: FilePreviewRecord) => {
+    if (isDesktopApp && preview.libraryFile) {
+      try {
+        await openLibraryFileInWindows(preview.libraryFile.id, preview.libraryFile.name);
+      } catch (error) {
+        pushToast('Could not open Library file', executionErrorText(error));
+      }
+      return;
+    }
     if (isDesktopApp && preview.connectedFile) {
       try {
         await openConnectedFileInWindows(preview.connectedFile);
@@ -1356,6 +1374,7 @@ export default function App() {
           syncState: 'pending',
           size: file.size,
           mimeType: file.type || undefined,
+          fileName: file.name,
           blobKey,
           privacyPolicy: 'local_only',
           storageStatus: isTauri() ? 'desktop' : 'browser_local',
@@ -1567,6 +1586,7 @@ export default function App() {
       return;
     }
     selectThread(threadId);
+    setShowConversationList(false);
     openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: thread.projectId, mode: 'chat' });
   }, [chatThreads, openOrActivateTab, pushToast, selectThread]);
 
@@ -1851,6 +1871,7 @@ export default function App() {
     try {
       await createSavedThread('New conversation', project, activeConversationModelSettings);
       if (inHub || !project) {
+        setShowConversationList(false);
         openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: project?.id ?? null, mode: 'chat' });
       } else if (surface === 'conversation') {
         openConversationForProject(project.id);
@@ -3503,7 +3524,7 @@ export default function App() {
         onConfirm={() => void handleRoutingConfirmationDecision('approved')}
       /> : null}
 
-      <main className={`workspace workspace--${surface === 'workspace' ? mode : surface}${surface === 'conversation' && activeTabId === 'conversations' && activeProject ? ' workspace--conversation-all' : ''}`}>
+      <main className={`workspace workspace--${surface === 'workspace' ? mode : surface}${allConversations ? ` workspace--conversation-all${showConversationList || !activeThreadId ? ' is-showing-conversation-list' : ' is-showing-conversation-detail'}` : ''}`}>
         <Suspense fallback={<div className="workspace-loading" role="status">Loading workspace…</div>}>
         {surface === 'global-home' ? (
           <GlobalHome
@@ -3535,6 +3556,7 @@ export default function App() {
             onChangeMode={handleModeChange}
             onOpenConversation={openConversationInHub}
             onNewConversation={newStandaloneConversation}
+            onBackToList={allConversations && activeThreadId ? () => setShowConversationList(true) : undefined}
             creatingConversation={creatingConversation}
             onRenameConversation={renameConversationThread}
             onDeleteConversation={deleteConversationThread}
@@ -3572,8 +3594,9 @@ export default function App() {
           />
         ) : null}
 
-        {surface === 'library' ? (
+        {(surface === 'library' || (surface === 'file-viewer' && activeFilePreview?.fromLibrary)) ? (
           <LibraryView
+            active={surface === 'library'}
             projects={projectCatalog}
             items={libraryItems}
             hasMoreLibrary={Boolean(libraryNextCursor)}
@@ -3614,8 +3637,9 @@ export default function App() {
         {surface === 'file-viewer' && activeFilePreview ? (
           <FilePreviewView
             preview={activeFilePreview}
-            onOpenExternal={isDesktopApp && activeFilePreview.connectedFile && !canOpenConnectedFileInWindows(activeFilePreview.name) ? undefined : () => void openPreviewExternally(activeFilePreview)}
-            externalLabel={isDesktopApp && activeFilePreview.connectedFile ? 'Open in Windows' : 'Open in browser'}
+            onOpenExternal={nativePreviewFileName && !canOpenConnectedFileInWindows(nativePreviewFileName) ? undefined : () => void openPreviewExternally(activeFilePreview)}
+            externalLabel={nativePreviewFileName ? 'Open in Windows' : 'Open in browser'}
+            onBackToLibrary={activeFilePreview.fromLibrary ? () => handleSidebarNavigate('library') : undefined}
             onImportCopy={activeFilePreview.sourceFile ? (file, sourcePath) => void importFiles([file], undefined, sourcePath) : undefined}
           />
         ) : null}
@@ -3678,7 +3702,7 @@ export default function App() {
           />
         ) : null}
 
-        {projectWorkspaceActive && mode === 'chat' && (activeProject || (allConversations && activeThreadId)) ? (
+        {projectWorkspaceActive && mode === 'chat' && (activeProject || allConversations) ? (
           <ProjectChatWorkspace
             hideThreadRail={surface === 'conversation' && activeTabId === 'conversations'}
             project={activeProject}

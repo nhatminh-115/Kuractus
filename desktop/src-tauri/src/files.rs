@@ -756,10 +756,23 @@ fn open_in_windows(path: &Path) -> Result<(), String> {
     match result {
         33.. => Ok(()),
         31 => Err("No Windows app is associated with this file type. Choose a default app for it in Windows Settings.".into()),
-        2 | 3 => Err("This file is no longer available in the connected folder.".into()),
+        2 | 3 => Err("This file is no longer available.".into()),
         5 => Err("Windows denied access to this file.".into()),
         code => Err(format!("Windows could not open the file (error {code}).")),
     }
+}
+
+#[cfg(windows)]
+async fn open_with_windows_shell(app: &AppHandle, path: PathBuf) -> Result<(), String> {
+    let (result, mut receiver) = tauri::async_runtime::channel(1);
+    app.run_on_main_thread(move || {
+        let _ = result.try_send(open_in_windows(&path));
+    })
+    .map_err(|error| format!("Could not reach the Windows file handler: {error}"))?;
+    receiver
+        .recv()
+        .await
+        .ok_or_else(|| "The Windows file handler did not complete.".to_owned())?
 }
 
 #[tauri::command]
@@ -775,19 +788,96 @@ pub async fn desktop_open_folder_file(
     }
     #[cfg(windows)]
     {
-        let (result, mut receiver) = tauri::async_runtime::channel(1);
-        app.run_on_main_thread(move || {
-            let _ = result.try_send(open_in_windows(&canonical));
-        })
-        .map_err(|error| format!("Could not reach the Windows file handler: {error}"))?;
-        receiver
-            .recv()
-            .await
-            .ok_or_else(|| "The Windows file handler did not complete.".to_owned())?
+        open_with_windows_shell(&app, canonical).await
     }
     #[cfg(not(windows))]
     {
         Err("Opening connected-folder files in a native app requires Windows.".into())
+    }
+}
+
+fn checked_library_directory(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_dir() || is_reparse_metadata(&metadata) {
+        return Err("The Library storage directory is invalid.".into());
+    }
+    Ok(())
+}
+
+fn prepare_library_file(root: &Path, file_id: &str, file_name: &str) -> Result<PathBuf, String> {
+    let id = Uuid::parse_str(file_id).map_err(|_| "Invalid Library file ID.".to_owned())?;
+    let name = safe_relative_path(file_name)?;
+    if name.components().count() != 1
+        || file_name
+            .chars()
+            .any(|character| character.is_control() || "<>\"|?*".contains(character))
+    {
+        return Err("The Library filename is invalid.".into());
+    }
+    if !supports_native_file_open(&name) {
+        return Err("Opening this file type in Windows is not supported by Kuractus.".into());
+    }
+
+    let blobs = root.join("library-blobs");
+    checked_library_directory(&blobs)?;
+    let stored = blobs.join(id.to_string());
+    let metadata = fs::symlink_metadata(&stored)
+        .map_err(|_| "The stored Library copy is missing.".to_owned())?;
+    if !metadata.is_file() || is_reparse_metadata(&metadata) {
+        return Err("The stored Library copy is invalid.".into());
+    }
+
+    // The durable blobs are named by UUID. Materialize the selected blob with
+    // its original extension so Windows can resolve the associated application.
+    let cache = root.join("library-open");
+    let directory = cache.join(id.to_string());
+    for path in [&cache, &directory] {
+        match fs::create_dir(path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.to_string()),
+        }
+        checked_library_directory(path)?;
+    }
+    let destination = directory.join(name);
+    if let Ok(metadata) = fs::symlink_metadata(&destination) {
+        if !metadata.is_file() || is_reparse_metadata(&metadata) {
+            return Err("The Library open path is invalid.".into());
+        }
+    }
+    let temporary = directory.join(format!(".open-{}", Uuid::new_v4()));
+    let result = fs::copy(&stored, &temporary).and_then(|_| fs::rename(&temporary, &destination));
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "Could not prepare the stored Library file: {error}"
+        ));
+    }
+    destination
+        .canonicalize()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn desktop_open_library_file(
+    file_id: String,
+    file_name: String,
+    app: AppHandle,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let root = DesktopRuntime::kuractus_local_data_dir(&app)?;
+        let path = tauri::async_runtime::spawn_blocking(move || {
+            prepare_library_file(&root, &file_id, &file_name)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        open_with_windows_shell(&app, path).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (file_id, file_name, app);
+        Err("Opening Library files in a native app requires Windows.".into())
     }
 }
 
@@ -913,5 +1003,41 @@ mod tests {
         ] {
             assert!(!supports_native_file_open(Path::new(name)));
         }
+    }
+
+    #[test]
+    fn prepares_each_native_library_type_from_the_uuid_blob() {
+        let root = std::env::temp_dir().join(format!("kuractus-library-open-{}", Uuid::new_v4()));
+        let blobs = root.join("library-blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        for name in [
+            "notes.TXT",
+            "draft.md",
+            "paper.pdf",
+            "letter.docx",
+            "sheet.xlsx",
+            "slides.pptx",
+        ] {
+            let id = Uuid::new_v4().to_string();
+            let blob = blobs.join(&id);
+            fs::write(&blob, name.as_bytes()).unwrap();
+            let opened = super::prepare_library_file(&root, &id, name).unwrap();
+            assert_eq!(opened.file_name().unwrap(), name);
+            assert_eq!(fs::read(&opened).unwrap(), name.as_bytes());
+            fs::write(&blob, "restored data").unwrap();
+            assert_eq!(
+                super::prepare_library_file(&root, &id, name).unwrap(),
+                opened
+            );
+            assert_eq!(fs::read(&opened).unwrap(), b"restored data");
+        }
+        let id = Uuid::new_v4().to_string();
+        for name in ["../notes.txt", "a/notes.txt", "script.exe", "\u{0}.txt"] {
+            assert!(super::prepare_library_file(&root, &id, name).is_err());
+        }
+        assert!(super::prepare_library_file(&root, &id, "missing.txt")
+            .unwrap_err()
+            .contains("missing"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

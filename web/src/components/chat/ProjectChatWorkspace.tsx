@@ -360,6 +360,7 @@ export function ProjectChatWorkspace({
         {activeThread ? (
           <ChatPane
             compact={compact}
+            standalone={!activeThread.projectId && !activeThread.projectName}
             projectName={projectName ?? activeThread.projectName ?? 'Standalone conversation'}
             threadTitle={activeThread.title}
             messages={activeThread.messages}

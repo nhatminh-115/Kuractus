@@ -1,9 +1,24 @@
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import type { LibraryItem } from '../data/workspaceData';
 import { api } from '../services/api';
 
 const DB_NAME = 'aura-local-files';
 const STORE_NAME = 'blobs';
 const DB_VERSION = 1;
+
+export function libraryFileName(item: Pick<LibraryItem, 'fileName' | 'detail' | 'kind' | 'name'>): string {
+  if (item.fileName) return item.fileName;
+  // Older Library references retained the original name in their import description.
+  const original = item.detail.match(/^(?:Imported local file|Copied from connected folder) · (.+)$/)?.[1]?.split(/[\\/]/).at(-1)?.trim();
+  if (original) return original;
+  const extension = { PDF: 'pdf', DOCX: 'docx', XLSX: 'xlsx', PPTX: 'pptx', RTF: 'rtf', MD: 'md', CSV: 'csv', TXT: 'txt', JSON: 'json' };
+  const suffix = extension[item.kind as keyof typeof extension];
+  return suffix ? `${item.name}.${suffix}` : item.name;
+}
+
+export function openLibraryFileInWindows(fileId: string, fileName: string): Promise<void> {
+  return invoke<void>('desktop_open_library_file', { fileId, fileName });
+}
 
 function openDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined') {

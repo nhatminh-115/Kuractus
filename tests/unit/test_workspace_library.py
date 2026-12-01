@@ -140,11 +140,15 @@ async def test_workspace_library_accepts_docx_reference_metadata(async_client):
         "collection": "Reference",
         "detail": "Imported local Word document",
         "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "file_name": "Report.v2.DOCX",
     })
 
     assert created.status_code == 201
     assert created.json()["kind"] == "DOCX"
     assert created.json()["mime_type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    assert created.json()["file_name"] == "Report.v2.DOCX"
+    listed = await async_client.get("/v1/workspace/library")
+    assert next(item for item in listed.json() if item["id"] == created.json()["id"])["file_name"] == "Report.v2.DOCX"
 
 
 @pytest.mark.asyncio

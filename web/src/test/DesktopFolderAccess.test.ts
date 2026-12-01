@@ -26,6 +26,7 @@ import {
   type DirectoryConnection,
   type IndexedFolderFile,
 } from '../lib/folderConnections';
+import { libraryFileName, openLibraryFileInWindows } from '../lib/localFiles';
 
 const connection: DirectoryConnection = { id: 'native-opaque-id', name: 'Research', createdAt: 1, updatedAt: 2 };
 
@@ -72,6 +73,18 @@ describe('Tauri desktop folder access provider', () => {
     expect(canOpenConnectedFileInWindows('doc.txt.exe')).toBe(false);
     expect(canOpenConnectedFileInWindows('open.lnk')).toBe(false);
   });
+
+  it.each(['notes.TXT', 'draft.md', 'paper.pdf', 'letter.docx', 'sheet.xlsx', 'slides.pptx'])(
+    'opens the stored Library copy of %s without a Connected Folder path',
+    async (name) => {
+      bridge.invoke.mockResolvedValue(undefined);
+      const fileId = '6ac33d67-b17a-4417-8b80-d153af6b5bdf';
+      const fileName = libraryFileName({ name: 'Library display title', kind: 'FILE', detail: `Copied from connected folder · Library / QA / ${name}` });
+      expect(fileName).toBe(name);
+      await openLibraryFileInWindows(fileId, fileName);
+      expect(bridge.invoke).toHaveBeenCalledWith('desktop_open_library_file', { fileId, fileName });
+    },
+  );
 
   it('lists and removes native folder references by opaque ID', async () => {
     bridge.invoke.mockResolvedValueOnce([connection]).mockResolvedValueOnce(undefined);

@@ -124,6 +124,7 @@ export interface LibraryItem {
   revision?: number;
   size?: number;
   mimeType?: string;
+  fileName?: string;
   blobKey?: string;
   privacyPolicy?: LibraryPrivacy;
   storageStatus?: LibraryStorageStatus;

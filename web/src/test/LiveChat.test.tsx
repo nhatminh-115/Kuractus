@@ -193,7 +193,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     });
 
     // The live Context panel uses saved project graph objects and sends their IDs.
-    fireEvent.click(screen.getByRole('button', { name: /Context Project objects/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Message context' }));
     await waitFor(() => expect(api.fetchWorkspaceObjectPage).toHaveBeenCalled());
     await screen.findByText('Shared project constraint');
     expect((await screen.findByText('Durable execution paper')).closest('.ai-context-item')).toHaveTextContent('research source');
@@ -247,7 +247,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     // Verify execution badge
     expect(await screen.findByText(/Kuractus · 4 steps/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Context Project objects/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Message context' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Show Restartability claim on Board' }));
     expect(await screen.findByRole('button', { name: 'Board' })).toBeInTheDocument();
     expect(await screen.findByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' }, { timeout: 5000 })).toBeInTheDocument();
@@ -477,8 +477,8 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     expect(continueInChat).not.toBeNull();
     fireEvent.click(continueInChat!);
     const textarea = await screen.findByPlaceholderText(/Ask Kuractus in this chat…/i);
-    expect(screen.getByText(/1 selected · open Context to inspect/i)).toBeInTheDocument();
-    expect(screen.queryByText('What Kuractus can use')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Message context' })).toHaveAttribute('title', 'Context · 1 included');
+    expect(screen.queryByRole('dialog', { name: 'Context' })).not.toBeInTheDocument();
     fireEvent.change(textarea, { target: { value: 'Continue this branch.' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send/i })); });
 

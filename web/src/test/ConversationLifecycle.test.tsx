@@ -75,6 +75,13 @@ describe('Conversation Hub', () => {
     fireEvent.click(within(screen.getByRole('region', { name: 'Conversations' })).getByRole('button', { name: 'New conversation' }));
     const opened = await screen.findByRole('button', { name: 'Open New conversation in Standalone' });
     expect(opened).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByText('Start a conversation')).toBeVisible();
+    expect(screen.queryByText('New project chat')).not.toBeInTheDocument();
+    expect(opened.closest('main')).toHaveClass('workspace--conversation-all', 'is-showing-conversation-detail');
+    fireEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    expect(opened.closest('main')).toHaveClass('is-showing-conversation-list');
+    fireEvent.click(opened);
+    expect(opened.closest('main')).toHaveClass('is-showing-conversation-detail');
     fireEvent.contextMenu(opened);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
     fireEvent.change(screen.getByLabelText('Chat title'), { target: { value: 'Saved title' } });
