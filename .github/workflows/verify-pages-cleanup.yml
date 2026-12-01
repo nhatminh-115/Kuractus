@@ -1,0 +1,42 @@
+name: Temporary verification of Kuractus Pages cleanup
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/verify-pages-cleanup.yml
+
+permissions:
+  contents: read
+  pages: read
+  deployments: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Pages, deployment history, environment, and branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -u
+          echo "=== Pages endpoint ==="
+          if gh api "repos/${REPOSITORY}/pages" > pages.json 2>pages-error.txt; then
+            echo "PAGES_SITE_EXISTS"
+            cat pages.json
+          else
+            echo "PAGES_SITE_NOT_FOUND"
+            cat pages-error.txt
+          fi
+          echo "=== Repository has_pages ==="
+          gh api "repos/${REPOSITORY}" --jq '.has_pages'
+          echo "=== github-pages deployments remaining ==="
+          gh api "repos/${REPOSITORY}/deployments?environment=github-pages&per_page=100" --jq 'length'
+          echo "=== github-pages environment remaining ==="
+          gh api "repos/${REPOSITORY}/environments?per_page=100" --jq '[.environments[].name]'
+          echo "=== campus branches remaining ==="
+          gh api "repos/${REPOSITORY}/branches?per_page=100" --jq '[.[] | select(.name | contains("campus")) | .name]'
