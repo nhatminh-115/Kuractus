@@ -2101,7 +2101,7 @@ export default function App() {
       const selectedObjectIds = [...new Set([...contextObjectIds, ...uniqueContextFileIds])];
       const initialModel = modelOverride ?? null;
       const initialReasoning = reasoningOverride ?? null;
-      const title = promptText ? promptText.slice(0, 42) + (promptText.length > 42 ? '…' : '') : 'New conversation';
+      const title = Array.from(promptText.replace(/\s+/g, ' ')).slice(0, 255).join('') || 'New conversation';
       let thread: ChatThreadRecord;
       try {
         thread = await createSavedThread(title, activeProject, { model: initialModel, reasoning: initialReasoning }, {

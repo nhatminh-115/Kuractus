@@ -89,6 +89,24 @@ describe('Conversation Hub', () => {
     expect(localStorage.getItem('aura-v7-chats')).not.toContain('server-generated-id');
   });
 
+  it('keeps the full saved title for a conversation started from Home', async () => {
+    const state = backend();
+    const title = 'Explain a coroutine in a short Markdown answer.';
+    const { unmount } = render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Project for new conversation' }));
+    fireEvent.click(screen.getByRole('option', { name: projectName }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Start a conversation' }), { target: { value: title } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(state.calls).toContain('POST /v1/sessions'));
+    expect(await screen.findByText(title, { selector: '.chat-thread-item strong' })).toBeInTheDocument();
+
+    unmount();
+    localStorage.removeItem('aura-v7-chats');
+    render(<App />);
+    hub();
+    expect(await screen.findByRole('button', { name: `Open ${title} in ${projectName}` })).toBeInTheDocument();
+  });
+
   it('opens a saved project conversation and preserves it when deletion fails', async () => {
     const state = backend([row('project-chat', 'Project history', projectName)]);
     state.refuseDelete = true;
