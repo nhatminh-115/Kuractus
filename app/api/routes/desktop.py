@@ -137,7 +137,15 @@ async def check_web_search_connection() -> dict[str, bool | int]:
     try:
         sources = await provider.search(SearchQuery(query="NASA Voyager mission", limit=1))
     except WebError as error:
-        status_by_code = {"rate_limited": 429, "timeout": 504}
+        status_by_code = {
+            "rate_limited": 429,
+            "quota_exceeded": 402,
+            "plan_unavailable": 503,
+            "invalid_credentials": 502,
+            "invalid_request": 502,
+            "upstream_error": 503,
+            "timeout": 504,
+        }
         raise HTTPException(
             status_code=status_by_code.get(error.code, 502),
             detail=str(error),
