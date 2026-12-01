@@ -60,7 +60,18 @@ async def test_tavily_basic_search_normalizes_and_deduplicates():
     assert second.published_date is None
 
 
-@pytest.mark.parametrize(("status", "code"), [(429, "rate_limited"), (432, "rate_limited"), (401, "provider_unavailable"), (302, "provider_unavailable"), (503, "provider_unavailable")])
+@pytest.mark.parametrize(("status", "code"), [
+    (429, "rate_limited"),
+    (432, "quota_exceeded"),
+    (433, "quota_exceeded"),
+    (434, "plan_unavailable"),
+    (401, "invalid_credentials"),
+    (403, "invalid_credentials"),
+    (400, "invalid_request"),
+    (422, "invalid_request"),
+    (302, "provider_unavailable"),
+    (503, "upstream_error"),
+])
 async def test_tavily_returns_bounded_failure_and_never_follows_redirects(status, code):
     def handler(request):
         return httpx.Response(status, headers={"location": "https://www.python.org"}, text="should not appear")
