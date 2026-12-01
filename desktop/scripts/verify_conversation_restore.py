@@ -101,7 +101,8 @@ def deepseek_fixture():
             assert self.path == "/chat/completions" and self.headers["Authorization"] == "Bearer ci-deepseek-sentinel"
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert payload["model"] == "deepseek-flash"
-            assert payload["thinking"] == {"type": "disabled"} and payload["reasoning_effort"] == "none"
+            assert payload["thinking"] == {"type": "disabled"}
+            assert "reasoning_effort" not in payload
             self.reply({"choices": [{"message": {"content": "Packaged DeepSeek mock reply."}}]})
 
         def log_message(self, *_):
