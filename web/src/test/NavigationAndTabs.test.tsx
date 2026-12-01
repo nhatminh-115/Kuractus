@@ -53,6 +53,16 @@ describe('Navigation and Workspace Shell Invariants', () => {
   });
 
   it('opens the all-project conversation workspace and selects a saved live thread in place', async () => {
+    const saved = {
+      id: 'session-live-a', title: 'Saved architecture decision', project_name: 'Stateful Architecture',
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    };
+    const otherFetch = vi.mocked(global.fetch).getMockImplementation()!;
+    vi.mocked(global.fetch).mockImplementation((url, options) => {
+      if (String(url).includes('/v1/sessions?')) return Promise.resolve(new Response(JSON.stringify([saved])));
+      if (String(url).endsWith('/v1/sessions/session-live-a')) return Promise.resolve(new Response(JSON.stringify({ ...saved, messages: [] })));
+      return otherFetch(url, options);
+    });
     window.localStorage.setItem('aura-v7-chats', JSON.stringify([{
       id: 'live-thread-a', projectId: 'stateful', title: 'Saved architecture decision',
       summary: 'A persisted project conversation', updated: 'just now', messages: [], source: 'live', sessionId: 'session-live-a',
@@ -64,9 +74,8 @@ describe('Navigation and Workspace Shell Invariants', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Expand conversation options' }));
     const scope = screen.getByRole('combobox', { name: 'Conversation project scope' });
     expect(scope).toHaveValue('');
-    const savedThread = await waitFor(() => document.querySelector<HTMLButtonElement>('.conversation-v16__thread'));
-    expect(savedThread).not.toBeNull();
-    fireEvent.click(savedThread!);
+    const savedThread = await screen.findByRole('button', { name: /Open Saved architecture decision/ });
+    fireEvent.click(savedThread);
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Conversation project scope' })).toHaveValue(''));
     expect(document.querySelector('.project-chat-workspace')).toBeInTheDocument();
@@ -223,6 +232,27 @@ describe('Navigation and Workspace Shell Invariants', () => {
     expect(await screen.findByRole('heading', { name: 'Stateful Architecture' })).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Project navigation' })).toBeInTheDocument();
     expect(document.querySelector('.workspace-chrome')).not.toBeInTheDocument();
+  });
+
+  it('returns from a Library preview with the collection, view, focus and scroll retained', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTitle('Library'));
+    const reference = await screen.findByRole('button', { name: 'Reference' });
+    fireEvent.click(within(reference.parentElement!).getByRole('button', { name: 'Study' }));
+    fireEvent.click(screen.getByTitle('Grid view'));
+    const file = (await screen.findByText(/German A1 Tracker/i)).closest('button')!;
+    const workspace = file.closest('main')!;
+    workspace.scrollTop = 176;
+    fireEvent.click(file);
+    expect(await screen.findByRole('button', { name: 'Back to Library' })).toBeVisible();
+    expect(file).not.toBeVisible();
+    workspace.scrollTop = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Library' }));
+    expect(file).toBeVisible();
+    expect(file).toHaveFocus();
+    expect(file.closest('article')).toHaveClass('is-search-focused', 'library-item--grid');
+    expect(document.querySelector('.library-collections .is-active')).toHaveTextContent('Study');
+    expect(workspace.scrollTop).toBe(176);
   });
 
   it('project navigation switches among overview, conversations, Board, Split, and Files', async () => {

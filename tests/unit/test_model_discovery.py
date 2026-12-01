@@ -437,7 +437,6 @@ async def test_probe_connection_failure_yields_unknown_not_unsupported():
     assert res.tool_support == "unknown"
     assert "timed out" in res.details.lower() or "connection" in res.details.lower()
     assert private_diagnostic not in res.details
-    assert svc._probed_cache.get("ollama:test-model") == "unknown"
 
 
 @pytest.mark.asyncio
@@ -452,7 +451,6 @@ async def test_probe_http_400_is_ambiguous_and_does_not_expose_provider_body():
     assert result.tool_support == "unknown"
     assert "unknown" in result.details.lower()
     assert private_diagnostic not in result.details
-    assert svc._probed_cache.get("ollama:test-model") == "unknown"
 
 
 @pytest.mark.asyncio
@@ -490,7 +488,6 @@ async def test_probe_success_without_tool_calls_remains_unknown():
 
     assert res.tool_support == "unknown"
     assert "without a tool call" in res.details.lower()
-    assert svc._probed_cache.get("ollama:chat-only-model") == "unknown"
 
 
 @pytest.mark.asyncio
@@ -520,7 +517,10 @@ async def test_probe_success_with_tool_calls_yields_supported():
         res = await svc.probe_model_capability("ollama", "tool-capable-model")
 
     assert res.tool_support == "supported"
-    assert svc._probed_cache.get("ollama:tool-capable-model") == "supported"
+    tags = FakeStreamingResponse(200, {"models": [{"name": "tool-capable-model"}]})
+    with patch("httpx.AsyncClient.stream", return_value=tags):
+        assert (await svc.discover_ollama()).models[0].tool_support == "supported"
+        assert (await svc.discover_ollama("http://127.0.0.1:9999/v1")).models[0].tool_support == "unknown"
 
 
 @pytest.mark.asyncio

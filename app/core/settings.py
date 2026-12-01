@@ -20,9 +20,10 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "Kuractus — Personal Intelligence"
-    APP_VERSION: str = "0.2.0"
+    APP_VERSION: str = "0.3.0"
     DEBUG: bool = False
     DESKTOP_MODE: bool = False
+    AURA_DESKTOP_LOCAL_DATA_DIR: Path | None = None
     LOG_LEVEL: str = "INFO"
     CORS_ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
     AURA_API_TOKEN: SecretStr | None = Field(
@@ -76,6 +77,13 @@ class Settings(BaseSettings):
     OPENAI_MODEL_NAME: str = "gpt-4o-mini"
     ANTHROPIC_API_KEY: str | None = None
     ANTHROPIC_BASE_URL: str = "https://api.anthropic.com/v1"
+    ANTHROPIC_MODEL_NAME: str = "claude-sonnet-4-6"
+    GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    GEMINI_MODEL_NAME: str = "gemini-2.5-flash"
+    GEMINI_API_KEY: str | None = None
+    LOCAL_MODEL_BASE_URL: str = "http://127.0.0.1:11434/v1"
+    LOCAL_MODEL_NAME: str = "llama3.2"
+    LOCAL_MODEL_API_KEY: str | None = None
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434/v1"
     LMSTUDIO_BASE_URL: str = "http://127.0.0.1:1234/v1"
     MODEL_TEMPERATURE: float = 0.0
@@ -88,7 +96,8 @@ class Settings(BaseSettings):
     )
 
     # Embedding Provider Settings
-    EMBEDDING_PROVIDER: Literal["mock", "openai"] = "mock"
+    EMBEDDING_PROVIDER: Literal["disabled", "local", "mock", "openai"] = "disabled"
+    LOCAL_EMBEDDING_MODEL_DIR: Path | None = None
     EMBEDDING_MODEL_NAME: str = "text-embedding-3-small"
     EMBEDDING_DIMENSION: int = 1536
 
@@ -99,7 +108,7 @@ class Settings(BaseSettings):
     )
 
     # Research Provider Settings
-    RESEARCH_PROVIDER_MODE: Literal["deterministic", "live"] = "deterministic"
+    RESEARCH_PROVIDER_MODE: Literal["offline", "deterministic", "live"] = "deterministic"
     SEMANTIC_SCHOLAR_API_KEY: Optional[str] = None
     RESEARCH_HTTP_TIMEOUT_SECONDS: float = 30.0
     RESEARCH_MAX_PDF_BYTES: int = 15 * 1024 * 1024  # 15 MB

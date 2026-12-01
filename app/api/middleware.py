@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import SecretStr
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
+from app.desktop_storage import MAX_LIBRARY_BLOB_BYTES
 
 ASGIApp = Callable[
     [dict[str, Any], Callable[..., Awaitable[dict[str, Any]]], Callable[..., Awaitable[None]]],
@@ -22,15 +23,23 @@ class _RequestBodyTooLarge(Exception):
 class RequestBodyLimitMiddleware:
     """Enforce a bounded request body for both fixed-length and streamed HTTP requests."""
 
-    def __init__(self, app: ASGIApp, max_body_bytes: int = MAX_REQUEST_BODY_BYTES) -> None:
+    def __init__(self, app: ASGIApp, max_body_bytes: int = MAX_REQUEST_BODY_BYTES, desktop_mode: bool = False) -> None:
         self.app = app
         self.max_body_bytes = max_body_bytes
+        self.desktop_mode = desktop_mode
 
     async def __call__(self, scope: dict[str, Any], receive, send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
+        path_parts = scope.get("path", "").split("/")
+        library_upload = (
+            self.desktop_mode and scope.get("method") == "PUT" and len(path_parts) == 7
+            and path_parts[1:5] == ["v1", "internal", "desktop", "library"]
+            and path_parts[-1] == "blob"
+        )
+        max_bytes = MAX_LIBRARY_BLOB_BYTES if library_upload else self.max_body_bytes
         headers = dict(scope.get("headers", []))
         content_length = headers.get(b"content-length")
         if content_length is not None:
@@ -38,8 +47,8 @@ class RequestBodyLimitMiddleware:
                 declared_length = int(content_length)
             except ValueError:
                 declared_length = 0
-            if declared_length > self.max_body_bytes:
-                await self._reject(scope, receive, send)
+            if declared_length > max_bytes:
+                await self._reject(scope, receive, send, max_bytes)
                 return
 
         received_bytes = 0
@@ -49,7 +58,7 @@ class RequestBodyLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received_bytes += len(message.get("body", b""))
-                if received_bytes > self.max_body_bytes:
+                if received_bytes > max_bytes:
                     raise _RequestBodyTooLarge
             return message
 
@@ -66,12 +75,12 @@ class RequestBodyLimitMiddleware:
         except _RequestBodyTooLarge:
             if response_started:
                 raise
-            await self._reject(scope, receive, send)
+            await self._reject(scope, receive, send, max_bytes)
 
-    async def _reject(self, scope: dict[str, Any], receive, send) -> None:
+    async def _reject(self, scope: dict[str, Any], receive, send, max_bytes: int) -> None:
         response = JSONResponse(
             status_code=413,
-            content={"detail": f"Request body exceeds the {self.max_body_bytes}-byte limit."},
+            content={"detail": f"Request body exceeds the {max_bytes}-byte limit."},
         )
         await response(scope, receive, send)
 

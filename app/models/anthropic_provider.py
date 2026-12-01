@@ -9,6 +9,7 @@ from app.core.logging import logger
 from app.core.settings import settings
 from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole, ModelUsage, ToolCallRequest
 from app.models.provider import ModelProvider
+from app.models.wire_capabilities import wire_effort
 
 
 class AnthropicModelProvider(ModelProvider):
@@ -21,7 +22,7 @@ class AnthropicModelProvider(ModelProvider):
     ) -> None:
         self._api_key = api_key or settings.ANTHROPIC_API_KEY or ""
         self._base_url = (base_url or settings.ANTHROPIC_BASE_URL).rstrip("/")
-        self._model_name = model_name or "claude-sonnet-4-5"
+        self._model_name = model_name or settings.ANTHROPIC_MODEL_NAME
         self._request_timeout_seconds = request_timeout_seconds or settings.MODEL_REQUEST_TIMEOUT_SECONDS
 
     @property
@@ -79,12 +80,16 @@ class AnthropicModelProvider(ModelProvider):
         if not self._api_key:
             raise ProviderError("The Claude API key is not configured.")
         system, messages = self._messages(request.messages)
+        model = request.selected_model or self._model_name
+        effort = wire_effort(self.name, model, request.selected_reasoning)
         payload: dict[str, Any] = {
-            "model": request.selected_model or self._model_name,
+            "model": model,
             "messages": messages,
             "max_tokens": request.max_tokens,
             "temperature": request.temperature,
         }
+        if effort is not None:
+            payload["output_config"] = {"effort": effort}
         if system:
             payload["system"] = system
         tools = self._tools(request.tools)
@@ -106,6 +111,7 @@ class AnthropicModelProvider(ModelProvider):
                     details={"status_code": response.status_code},
                 )
             data = response.json()
+            stop_reason = data.get("stop_reason")
             content: list[str] = []
             tool_calls: list[ToolCallRequest] = []
             for block in data.get("content", []):
@@ -113,12 +119,12 @@ class AnthropicModelProvider(ModelProvider):
                     continue
                 if block.get("type") == "text" and isinstance(block.get("text"), str):
                     content.append(block["text"])
-                elif block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+                elif block.get("type") == "tool_use" and stop_reason == "tool_use":
                     arguments = block.get("input")
+                    if not isinstance(arguments, dict):
+                        raise ValueError("Claude tool arguments are not a JSON object.")
                     tool_calls.append(ToolCallRequest(
-                        id=str(block.get("id", "")),
-                        name=block["name"],
-                        arguments=arguments if isinstance(arguments, dict) else {},
+                        id=block["id"], name=block["name"], arguments=arguments,
                     ))
             usage_data = data.get("usage", {})
             input_tokens = usage_data.get("input_tokens", 0) if isinstance(usage_data, dict) else 0
@@ -131,8 +137,16 @@ class AnthropicModelProvider(ModelProvider):
                     completion_tokens=output_tokens if isinstance(output_tokens, int) else 0,
                     total_tokens=(input_tokens if isinstance(input_tokens, int) else 0) + (output_tokens if isinstance(output_tokens, int) else 0),
                 ),
-                finish_reason="tool_calls" if tool_calls else "stop",
+                finish_reason=(
+                    "tool_calls" if stop_reason == "tool_use" and tool_calls
+                    else "length" if stop_reason in {"max_tokens", "model_context_window_exceeded"}
+                    else "stop" if stop_reason in {"end_turn", "stop_sequence"}
+                    else "error"
+                ),
+                applied_reasoning=request.selected_reasoning if effort is not None else None,
             )
         except httpx.RequestError:
             logger.error("HTTP request to Anthropic failed.")
             raise ProviderError("Connection to Claude failed.") from None
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise ProviderError("Claude returned an invalid completion or tool call.") from None

@@ -1,11 +1,11 @@
 import { ArrowRight, FileText, FolderKanban, MessageSquareText, Paperclip, Workflow, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ChatThreadRecord, ProjectRecord } from '../../data/workspaceData';
-import type { ModelCatalog, ReasoningSelection } from '../../types';
+import type { ExecutionConstraints, ModelCatalog, ReasoningSelection } from '../../types';
 import { friendlyModelName } from '../../lib/modelName';
 import { CustomSelect, type CustomSelectOption } from '../ui/CustomSelect';
 
-export type HomeTaskType = 'research' | 'coding' | 'writing';
+import { ExecutionLimits } from '../chat/ExecutionLimits';
 
 interface HomeContextFile {
   id: string;
@@ -26,7 +26,7 @@ interface GlobalHomeProps {
   modelCatalog?: ModelCatalog;
   noteCount?: number;
   automationCount?: number;
-  onStartConversation: (projectId: string, prompt: string, taskType?: HomeTaskType, contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => void;
+  onStartConversation: (projectId: string, prompt: string, constraints?: ExecutionConstraints, contextFileContentIds?: string[], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => void;
   onImportContextFiles: (files: File[], projectId: string) => Promise<HomeContextFile[]>;
   onOpenConversation: (projectId: string, threadId: string) => void;
   onOpenProjectConversations?: (projectId: string) => void;
@@ -58,7 +58,7 @@ export function GlobalHome({
 }: GlobalHomeProps) {
   const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? '');
   const [prompt, setPrompt] = useState('');
-  const [mode, setMode] = useState<'auto' | HomeTaskType>('auto');
+  const [constraints, setConstraints] = useState<ExecutionConstraints>({});
   const [model, setModel] = useState('');
   const [reasoning, setReasoning] = useState<ReasoningSelection>('auto');
   const [contextFiles, setContextFiles] = useState<HomeContextFile[]>([]);
@@ -88,7 +88,8 @@ export function GlobalHome({
       : []),
   ], [modelCatalog]);
   const selectedModelInfo = useMemo(() => {
-    const [providerId, modelId] = model.split(':');
+    const [providerId, ...modelParts] = model.split(':');
+    const modelId = modelParts.join(':');
     return modelCatalog.providers.find((provider) => provider.id === providerId)?.models.find((item) => item.id === modelId);
   }, [model, modelCatalog]);
   const reasoningCeiling = selectedModelInfo?.reasoning_support;
@@ -117,7 +118,11 @@ export function GlobalHome({
     event.preventDefault();
     const text = prompt.trim();
     if (!projectId || !text) return;
-    onStartConversation(projectId, text, mode === 'auto' ? undefined : mode, contextFiles.map((file) => file.id), model || null, reasoning === 'auto' ? null : reasoning);
+    if (constraints.no_files && contextFiles.length) {
+      setContextError('Remove the selected files to send this request with file access blocked.');
+      return;
+    }
+    onStartConversation(projectId, text, Object.keys(constraints).length ? constraints : undefined, contextFiles.map((file) => file.id), model || null, reasoning === 'auto' ? null : reasoning);
     setPrompt('');
     setContextFiles([]);
     setContextError('');
@@ -191,15 +196,15 @@ export function GlobalHome({
         <form className="home-composer-v16" onSubmit={submit}>
           <div className="home-composer-v16__heading"><span className="home-composer-v16__icon"><MessageSquareText size={15} /></span><div><h2>Start a conversation</h2><p>Ask something, explore an idea, or continue a project.</p></div></div>
           <label className="home-composer-v16__prompt"><span className="sr-only">Start a conversation</span><textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="What would you like to work through?" rows={5} disabled={!projects.length} /></label>
-          <input ref={fileInputRef} className="sr-only" type="file" multiple disabled={!projectId || importingContext || contextFiles.length >= 5} onChange={addContextFiles} />
+          <input ref={fileInputRef} className="sr-only" type="file" multiple disabled={constraints.no_files || !projectId || importingContext || contextFiles.length >= 5} onChange={addContextFiles} />
           <div className="home-composer-v16__attachment-row">
-            <button type="button" aria-label="Attach context files" title="Attach context files" disabled={!projectId || importingContext || contextFiles.length >= 5} onClick={() => fileInputRef.current?.click()}><Paperclip size={14} /></button>
+            <button type="button" aria-label="Attach context files" title="Attach context files" disabled={constraints.no_files || !projectId || importingContext || contextFiles.length >= 5} onClick={() => fileInputRef.current?.click()}><Paperclip size={14} /></button>
             {contextFiles.length ? <div className="home-composer-v16__context-list" aria-label="Selected context files">{contextFiles.map((file) => <span className="home-composer-v16__context-file" key={file.id}>{file.name}<button type="button" aria-label={`Remove ${file.name} from context`} onClick={() => setContextFiles((current) => current.filter((item) => item.id !== file.id))}><X size={12} /></button></span>)}</div> : null}
           </div>
           {contextError ? <p className="home-composer-v16__error" role="status">{contextError}</p> : null}
           <div className="home-composer-v16__controls-row">
             <CustomSelect ariaLabel="Project for new conversation" value={projectId} options={projects.map((project) => ({ value: project.id, label: project.name }))} onChange={(value) => { setProjectId(value); setContextFiles([]); setContextError(''); }} disabled={!projects.length} label="Project" className="home-composer-v16__select" />
-            <CustomSelect ariaLabel="Conversation mode" value={mode} options={[{ value: 'auto', label: 'Auto' }, { value: 'research', label: 'Research' }, { value: 'coding', label: 'Code' }, { value: 'writing', label: 'Write' }]} onChange={(value) => setMode(value as 'auto' | HomeTaskType)} label="Mode" className="home-composer-v16__select" />
+            <ExecutionLimits value={constraints} onChange={setConstraints} />
             {!modelCatalog.providers.some((provider) => provider.available && provider.models.length > 0) && onConnectProvider ? <button className="home-composer-v16__provider" type="button" onClick={onConnectProvider}>Connect a model provider</button> : null}
             <div className="home-composer-v16__model-row">
               <CustomSelect ariaLabel="Conversation model" value={model} options={modelOptions} onChange={(value) => { setModel(value); setReasoning('auto'); }} label="Model" className="home-composer-v16__select" />

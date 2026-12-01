@@ -4,6 +4,8 @@ import type { AIContextItem } from '../../types';
 interface AIContextPanelProps {
   items: AIContextItem[];
   contextIsLive: boolean;
+  standalone?: boolean;
+  selectedCount?: number;
   hasMore?: boolean;
   loading?: boolean;
   loadingOlder?: boolean;
@@ -25,29 +27,29 @@ const iconByKind = {
   file: FileText,
 } as const;
 
-export function AIContextPanel({ items, contextIsLive, hasMore = false, loading = false, loadingOlder = false, loadError = null, onLoadOlder, onRetry, onToggleItem, onToggleFileContent, onFocusItem, onClose }: AIContextPanelProps) {
+export function AIContextPanel({ items, contextIsLive, standalone, selectedCount: suppliedCount, hasMore = false, loading = false, loadingOlder = false, loadError = null, onLoadOlder, onRetry, onToggleItem, onToggleFileContent, onFocusItem, onClose }: AIContextPanelProps) {
   const included = items.filter((item) => item.included);
+  const selectedCount = suppliedCount ?? included.length;
   const tokens = included.reduce((sum, item) => sum + item.tokens, 0);
 
   return (
     <div className="ai-context-panel">
       <div className="ai-context-panel__head">
         <div>
-          <span className="eyebrow">CONTEXT</span>
-          <strong>What Kuractus can use</strong>
+          <strong>Context</strong>
         </div>
-        <button className="icon-button" type="button" onClick={onClose} aria-label="Close context panel">
+        <button className="icon-button" type="button" data-popover-focus="" onClick={onClose} aria-label="Close context panel">
           <X size={14} />
         </button>
       </div>
 
       <div className="ai-context-summary">
-        <span><Network size={13} /> {included.length} objects included</span>
-        <strong>~{(tokens / 1000).toFixed(1)}k estimated tokens</strong>
+        <span><Network size={13} /> {selectedCount} included</span>
+        <strong>{selectedCount === included.length ? `~${tokens.toLocaleString()} estimated tokens` : 'Token estimate unavailable'}</strong>
       </div>
 
       <div className="ai-context-items">
-        {items.length === 0 ? <p className="ai-context-empty">{loading ? 'Loading saved project objects…' : loadError ? 'Saved project objects could not be loaded.' : contextIsLive ? 'No saved workspace objects are available in this project yet.' : 'This demo uses illustrative context only.'}</p> : null}
+        {items.length === 0 ? <p className="ai-context-empty">{loading ? 'Loading context…' : loadError ? 'Could not load project objects.' : standalone ? 'Standalone chats have no project objects.' : contextIsLive ? 'This project has no saved objects.' : 'No demo examples.'}</p> : null}
         {items.map((item) => {
           const Icon = iconByKind[item.kind];
           return (
@@ -97,7 +99,7 @@ export function AIContextPanel({ items, contextIsLive, hasMore = false, loading 
       <div className="ai-context-panel__foot">
         {loadError && onRetry ? <button type="button" onClick={onRetry}>Retry</button> : null}
         {hasMore && onLoadOlder ? <button type="button" onClick={() => void onLoadOlder()} disabled={loadingOlder}>{loadingOlder ? 'Loading older objects…' : 'Load older objects'}</button> : null}
-        <small>{contextIsLive ? 'File text stays in this browser until you choose Send text. Before file text is sent to a cloud model, Kuractus asks you to approve. Hidden chain-of-thought is never exposed.' : 'Illustrative demo context is not sent to the backend.'}</small>
+        <small>{contextIsLive ? 'File text stays local until you include it. Sending it to a cloud model requires approval.' : 'Demo context stays in this view.'}</small>
       </div>
     </div>
   );

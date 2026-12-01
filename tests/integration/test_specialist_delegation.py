@@ -10,6 +10,8 @@ from app.db.models import RunEventModel, RunModel
 from app.delegation.registry import SpecialistRegistry, specialist_registry
 from app.delegation.runtime import DelegationRuntime
 from app.delegation.types import DelegationRequest, SpecialistDefinition
+from app.sandbox.mock_runtime import MockSandboxRuntime
+from app.sandbox.spec import ExecutionResult
 from app.tools.registry import tool_registry
 from app.tools.scoped import ScopedToolRegistry
 
@@ -61,6 +63,7 @@ async def test_root_orchestrator_delegates_to_coding_specialist_end_to_end(
     async_client: AsyncClient,
     test_db_session,
     setup_test_workspace: Path,
+    monkeypatch,
 ):
     """Verify full end-to-end flow:
     Personal Orchestrator receives request -> delegates to Coding Specialist ->
@@ -76,6 +79,15 @@ async def test_root_orchestrator_delegates_to_coding_specialist_end_to_end(
         "from calculator import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
         encoding="utf-8",
     )
+
+    async def run_test_fixture(command, config=None):
+        assert command == "pytest"
+        fixed = "+ 1" not in code_file.read_text(encoding="utf-8")
+        return ExecutionResult(exit_code=0 if fixed else 1, stdout="1 passed" if fixed else "1 failed", stderr="")
+
+    runtime = MockSandboxRuntime()
+    monkeypatch.setattr(runtime, "run_command", run_test_fixture)
+    monkeypatch.setattr(tool_registry.get("sandbox_shell_execute"), "_runtime", runtime)
 
     # 2. Issue user request to Personal Orchestrator
     session_id = "sess-atlas-fix-1"

@@ -12,6 +12,7 @@ from app.core.settings import settings
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.router import ModelRouter, model_router
+from app.models.wire_capabilities import local_endpoint, openai_compatible_settings, reasoning_support, tool_support
 from app.models.routing_policy import ProviderMetadata
 
 _SENSITIVE_PROVIDER_URL_QUERY_NAMES = {
@@ -42,7 +43,7 @@ class ModelEntry(BaseModel):
     tool_support: Literal["supported", "unsupported", "unknown"] = "unknown"
     context_window: Optional[int] = None
     reasoning_support: Literal["instant", "low", "medium", "high", "max", "fixed_by_model", "unsupported", "unknown"] = "unknown"
-    vision_support: Optional[bool] = None
+    vision_support: Optional[bool] = False
     structured_output_support: Optional[bool] = None
 
 
@@ -264,13 +265,14 @@ class ModelDiscoveryService:
                             model_id = raw_model.get("name") or raw_model.get("model") or raw_model.get("id")
                             if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS:
                                 continue
-                            cache_key = f"ollama:{model_id}"
+                            cache_key = f"ollama:{public_provider_base_url(target_v1)}:{model_id}"
                             models.append(
                                 ModelEntry(
                                     id=model_id,
                                     label=model_id,
-                                    capabilities=extract_runtime_capabilities(raw_model),
-                                    tool_support=self._resolve_tool_support(cache_key, raw_model),
+                                    capabilities=[cap for cap in extract_runtime_capabilities(raw_model) if cap not in {"vision", "image", "vision_input"}],
+                                    tool_support=(tool_support("ollama", model_id) if tool_support("ollama", model_id) == "supported" else self._resolve_tool_support(cache_key, raw_model)),
+                                    reasoning_support=reasoning_support("ollama", model_id),
                                 )
                             )
         except (httpx.RequestError, httpx.HTTPError, OSError) as exc:
@@ -286,7 +288,7 @@ class ModelDiscoveryService:
             available=is_available,
             base_url=target_v1,
             models=models,
-            privacy_status="local",
+            privacy_status="local" if local_endpoint(target_v1) else "cloud",
         )
 
     async def discover_lmstudio(
@@ -317,12 +319,12 @@ class ModelDiscoveryService:
                             model_id = raw_model.get("id")
                             if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS:
                                 continue
-                            cache_key = f"lmstudio:{model_id}"
+                            cache_key = f"lmstudio:{public_provider_base_url(target_v1)}:{model_id}"
                             models.append(
                                 ModelEntry(
                                     id=model_id,
                                     label=model_id,
-                                    capabilities=extract_runtime_capabilities(raw_model),
+                                    capabilities=[cap for cap in extract_runtime_capabilities(raw_model) if cap not in {"vision", "image", "vision_input"}],
                                     tool_support=self._resolve_tool_support(cache_key, raw_model),
                                 )
                             )
@@ -339,7 +341,7 @@ class ModelDiscoveryService:
             available=is_available,
             base_url=target_v1,
             models=models,
-            privacy_status="local",
+            privacy_status="local" if local_endpoint(target_v1) else "cloud",
         )
 
     def get_cloud_openai(self) -> ProviderEntry:
@@ -347,13 +349,12 @@ class ModelDiscoveryService:
         provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "local"} else "openai"
         provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "local": "Local"}[provider_id]
         local = provider_id == "local"
-        api_key = settings.OPENAI_API_KEY
+        base_url, default_model, api_key = openai_compatible_settings(provider_id)
         is_configured = bool((api_key and api_key.strip()) or local)
 
         models: List[ModelEntry] = []
         if is_configured:
-            default_model = settings.OPENAI_MODEL_NAME or ("local-default" if local else "gpt-4o")
-            known_openai = [default_model] if local else [default_model, "gpt-4o", "gpt-4o-mini", "o3-mini"]
+            known_openai = [default_model] if provider_id != "openai" else [default_model, "gpt-4o", "gpt-4o-mini", "o3-mini"]
             seen = set()
             for m in known_openai:
                 if m not in seen:
@@ -363,7 +364,8 @@ class ModelDiscoveryService:
                             id=m,
                             label=m,
                             capabilities=["general", "code", "reasoning", "research"],
-                            tool_support="supported",
+                            tool_support=tool_support(provider_id, m),
+                            reasoning_support=reasoning_support(provider_id, m),
                         )
                     )
 
@@ -372,9 +374,9 @@ class ModelDiscoveryService:
             label=provider_label,
             kind="local" if local else "cloud",
             available=is_configured,
-            base_url=settings.OPENAI_BASE_URL,
+            base_url=base_url,
             models=models,
-            privacy_status="local" if local else "cloud",
+            privacy_status="local" if local and local_endpoint(base_url) else "cloud",
         )
 
     async def discover_cloud_openai(self, timeout: float = 8.0) -> ProviderEntry:
@@ -382,8 +384,9 @@ class ModelDiscoveryService:
         provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "local"} else "openai"
         provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "local": "Local"}[provider_id]
         local = provider_id == "local"
-        api_key = (settings.OPENAI_API_KEY or "").strip()
-        base_url = (settings.OPENAI_BASE_URL or "https://api.openai.com/v1").rstrip("/")
+        base_url, _default_model, key = openai_compatible_settings(provider_id)
+        base_url = base_url.rstrip("/")
+        api_key = (key or "").strip()
         if not api_key and not local:
             return ProviderEntry(
                 id=provider_id, label=provider_label, kind="cloud", available=False,
@@ -414,7 +417,8 @@ class ModelDiscoveryService:
                         id=model_id,
                         label=model_id,
                         capabilities=["general"],
-                        tool_support="unknown",
+                        tool_support=tool_support(provider_id, model_id),
+                        reasoning_support=reasoning_support(provider_id, model_id),
                     ))
         except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
             logger.info("Configured cloud model discovery failed (%s).", type(exc).__name__)
@@ -426,7 +430,7 @@ class ModelDiscoveryService:
             available=bool(models),
             base_url=base_url,
             models=models,
-            privacy_status="local" if local else "cloud",
+            privacy_status="local" if local and local_endpoint(base_url) else "cloud",
         )
 
     async def discover_anthropic(self, timeout: float = 8.0) -> ProviderEntry:
@@ -455,7 +459,7 @@ class ModelDiscoveryService:
                         continue
                     seen.add(model_id)
                     label = raw_model.get("display_name")
-                    models.append(ModelEntry(id=model_id, label=label if isinstance(label, str) and label else model_id, capabilities=["general", "code", "reasoning", "research"], tool_support="supported"))
+                    models.append(ModelEntry(id=model_id, label=label if isinstance(label, str) and label else model_id, capabilities=["general", "code", "reasoning", "research"], tool_support=tool_support("anthropic", model_id), reasoning_support=reasoning_support("anthropic", model_id)))
         except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
             logger.info("Configured Claude model discovery failed (%s).", type(exc).__name__)
         return ProviderEntry(id="anthropic", label="Claude", kind="cloud", available=bool(models), base_url=base_url, models=models, privacy_status="cloud")
@@ -543,13 +547,14 @@ class ModelDiscoveryService:
                     ProviderMetadata(
                         name="ollama",
                         capabilities=["general", "code", "local"],
-                        privacy_status="local",
+                        privacy_status="local" if local_endpoint(p.base_url) else "cloud",
                         cost_class="low",
                         latency_class="low",
                         default_model=p.models[0].id,
                         models=[m.id for m in p.models],
                         allow_arbitrary_models=True,
                         tool_support=tool_support_map,
+                        reasoning_support={model.id: reasoning_support(p.id, model.id) for model in p.models},
                         model_context_windows={m.id: m.context_window for m in p.models if m.context_window is not None},
                     ),
                 )
@@ -568,13 +573,14 @@ class ModelDiscoveryService:
                     ProviderMetadata(
                         name="lmstudio",
                         capabilities=["general", "code", "local"],
-                        privacy_status="local",
+                        privacy_status="local" if local_endpoint(p.base_url) else "cloud",
                         cost_class="low",
                         latency_class="low",
                         default_model=p.models[0].id,
                         models=[m.id for m in p.models],
                         allow_arbitrary_models=True,
                         tool_support=tool_support_map,
+                        reasoning_support={model.id: reasoning_support(p.id, model.id) for model in p.models},
                         model_context_windows={m.id: m.context_window for m in p.models if m.context_window is not None},
                     ),
                 )
@@ -585,7 +591,7 @@ class ModelDiscoveryService:
                 prov = OpenAICompatibleProvider(
                     provider_name=p.id,
                     base_url=p.base_url,
-                    api_key=settings.OPENAI_API_KEY or ("local" if is_local else ""),
+                    api_key=openai_compatible_settings(p.id)[2],
                     model_name=p.models[0].id,
                 )
                 tool_support_map = {model.id: model.tool_support for model in p.models}
@@ -594,13 +600,14 @@ class ModelDiscoveryService:
                     ProviderMetadata(
                         name=p.id,
                         capabilities=["general", "code", "local", "research"] if is_local else ["general", "code", "reasoning", "research", "long_context"],
-                        privacy_status="local" if is_local else "cloud",
+                        privacy_status="local" if is_local and local_endpoint(p.base_url) else "cloud",
                         cost_class="low" if is_local else "medium",
                         latency_class="low" if is_local else "medium",
                         default_model=p.models[0].id,
                         models=[model.id for model in p.models],
                         allow_arbitrary_models=True,
                         tool_support=tool_support_map,
+                        reasoning_support={model.id: reasoning_support(p.id, model.id) for model in p.models},
                         model_context_windows={model.id: model.context_window for model in p.models if model.context_window is not None},
                     ),
                 )
@@ -624,6 +631,7 @@ class ModelDiscoveryService:
                         models=[model.id for model in p.models],
                         allow_arbitrary_models=True,
                         tool_support={model.id: model.tool_support for model in p.models},
+                        reasoning_support={model.id: reasoning_support(p.id, model.id) for model in p.models},
                         model_context_windows={model.id: model.context_window for model in p.models if model.context_window is not None},
                     ),
                 )
@@ -646,15 +654,15 @@ class ModelDiscoveryService:
             return CapabilityProbeResult(
                 provider_id=provider_id,
                 model_id=model_id,
-                tool_support="supported",
-                details="Cloud / Mock providers support tool calling by default.",
+                tool_support="supported" if provider_id == "mock" else tool_support(provider_id, model_id),
+                details="Capability from the model-specific provider registry.",
             )
 
         target_url = (
             base_url
             or (settings.OLLAMA_BASE_URL if provider_id == "ollama" else settings.LMSTUDIO_BASE_URL)
         ).rstrip("/")
-        cache_key = f"{provider_id}:{model_id}"
+        cache_key = f"{provider_id}:{public_provider_base_url(target_url)}:{model_id}"
         probe_payload = {
             "model": model_id,
             "messages": [

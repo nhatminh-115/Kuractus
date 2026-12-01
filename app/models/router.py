@@ -8,6 +8,7 @@ from app.models.mock_provider import MockModelProvider
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.provider import ModelProvider
+from app.models.wire_capabilities import local_endpoint, openai_compatible_settings, reasoning_support, tool_support
 from app.models.routing_policy import (
     DeterministicRoutingPolicy,
     ModelSelection,
@@ -36,49 +37,51 @@ class ModelRouter:
                 self.register_provider(p)
         else:
             # Register standard providers with metadata
-            self.register_provider(
-                MockModelProvider(),
-                ProviderMetadata(
-                    name="mock",
-                    capabilities=["general", "code", "reasoning", "research", "long_context", "fast", "local"],
-                    cost_class="low",
-                    latency_class="low",
-                    privacy_status="local",
-                    default_model="mock-default",
-                    # The deterministic mock is a test/runtime fixture, not a
-                    # discovered user model. Its bounded window is known.
-                    context_window=32_768,
-                    models=["mock-default", "mock-fast", "mock-pro"],
-                    allow_arbitrary_models=True,
-                    reasoning_support={"mock-pro": "high", "mock-default": "fixed_by_model"},
-                    tool_support={"mock-pro": "supported", "mock-default": "supported", "mock-fast": "supported"},
-                    vision_support={"mock-pro": True, "mock-default": False},
-                    structured_output_support={"mock-pro": True, "mock-default": True},
-                ),
-            )
+            if not settings.DESKTOP_MODE or self._default_provider_name == "mock":
+                self.register_provider(
+                    MockModelProvider(),
+                    ProviderMetadata(
+                        name="mock",
+                        capabilities=["general", "code", "reasoning", "research", "long_context", "fast", "local"],
+                        cost_class="low",
+                        latency_class="low",
+                        privacy_status="local",
+                        default_model="mock-default",
+                        # The deterministic mock is a test/runtime fixture, not a
+                        # discovered user model. Its bounded window is known.
+                        context_window=32_768,
+                        models=["mock-default", "mock-fast", "mock-pro"],
+                        allow_arbitrary_models=True,
+                        reasoning_support={"mock-pro": "high", "mock-default": "fixed_by_model"},
+                        tool_support={"mock-pro": "supported", "mock-default": "supported", "mock-fast": "supported"},
+                        vision_support={"mock-pro": True, "mock-default": False},
+                        structured_output_support={"mock-pro": True, "mock-default": True},
+                    ),
+                )
             if settings.MODEL_PROVIDER == "anthropic":
                 self.register_provider(
                     AnthropicModelProvider(
                         api_key=settings.ANTHROPIC_API_KEY,
                         base_url=settings.ANTHROPIC_BASE_URL,
-                        model_name=settings.OPENAI_MODEL_NAME,
+                        model_name=settings.ANTHROPIC_MODEL_NAME,
                     ),
                     ProviderMetadata(
                         name="anthropic", capabilities=["general", "code", "reasoning", "research", "long_context"],
                         cost_class="medium", latency_class="medium", privacy_status="cloud",
-                        default_model=settings.OPENAI_MODEL_NAME or "claude-sonnet-4-5",
-                        models=[settings.OPENAI_MODEL_NAME or "claude-sonnet-4-5"], allow_arbitrary_models=True,
-                        tool_support={settings.OPENAI_MODEL_NAME or "claude-sonnet-4-5": "supported"},
+                        default_model=settings.ANTHROPIC_MODEL_NAME,
+                        models=[settings.ANTHROPIC_MODEL_NAME], allow_arbitrary_models=True,
+                        tool_support={settings.ANTHROPIC_MODEL_NAME: tool_support("anthropic", settings.ANTHROPIC_MODEL_NAME)},
+                        reasoning_support={settings.ANTHROPIC_MODEL_NAME: reasoning_support("anthropic", settings.ANTHROPIC_MODEL_NAME)},
                     ),
                 )
             elif settings.MODEL_PROVIDER in {"gemini", "local"}:
                 configured_provider = settings.MODEL_PROVIDER
-                local = configured_provider == "local"
-                model_name = settings.OPENAI_MODEL_NAME or ("local-default" if local else "gemini-2.5-flash")
+                base_url, model_name, api_key = openai_compatible_settings(configured_provider)
+                local = configured_provider == "local" and local_endpoint(base_url)
                 self.register_provider(
                     OpenAICompatibleProvider(
-                        api_key=settings.OPENAI_API_KEY or ("local" if local else None),
-                        base_url=settings.OPENAI_BASE_URL,
+                        api_key=api_key,
+                        base_url=base_url,
                         model_name=model_name,
                         provider_name=configured_provider,
                     ),
@@ -87,9 +90,12 @@ class ModelRouter:
                         cost_class="low" if local else "medium", latency_class="low" if local else "medium",
                         privacy_status="local" if local else "cloud", default_model=model_name,
                         models=[model_name], allow_arbitrary_models=True,
+                        tool_support={model_name: tool_support(configured_provider, model_name)},
+                        reasoning_support={model_name: reasoning_support(configured_provider, model_name)},
                     ),
                 )
             else:
+                models = list(dict.fromkeys([settings.OPENAI_MODEL_NAME, "gpt-4o", "gpt-4o-mini", "o1", "o3-mini"]))
                 self.register_provider(
                     OpenAICompatibleProvider(),
                     ProviderMetadata(
@@ -99,12 +105,10 @@ class ModelRouter:
                         latency_class="medium",
                         privacy_status="cloud",
                         default_model=settings.OPENAI_MODEL_NAME or "gpt-4o",
-                        models=[settings.OPENAI_MODEL_NAME or "gpt-4o", "gpt-4o-mini", "o1", "o3-mini"],
+                        models=models,
                         allow_arbitrary_models=True,
-                        reasoning_support={"o1": "fixed_by_model", "o3-mini": "fixed_by_model", "gpt-4o": "fixed_by_model", "gpt-4o-mini": "fixed_by_model"},
-                        tool_support={"o1": "supported", "o3-mini": "supported", "gpt-4o": "supported", "gpt-4o-mini": "supported"},
-                        vision_support={"gpt-4o": True, "gpt-4o-mini": True, "o1": True, "o3-mini": False},
-                        structured_output_support={"gpt-4o": True, "gpt-4o-mini": True, "o1": True, "o3-mini": True},
+                        reasoning_support={model: reasoning_support("openai", model) for model in models},
+                        tool_support={model: tool_support("openai", model) for model in models},
                     ),
                 )
 
@@ -169,9 +173,6 @@ class ModelRouter:
             provider = self.get_provider(provider_name)
             if not request.selected_model and provider_name in self._metadata:
                 request.selected_model = self._metadata[provider_name].default_model
-            if not request.selected_reasoning and ctx:
-                eff = getattr(ctx, "reasoning_effort", None)
-                request.selected_reasoning = eff.value if hasattr(eff, "value") else (str(eff) if eff else None)
         else:
             provider, selection = self.select_model_for_task(ctx)
             request.selected_model = selection.model_name

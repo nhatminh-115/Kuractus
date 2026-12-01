@@ -3,6 +3,7 @@
 import base64
 import json
 from datetime import datetime, timezone
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import String, and_, bindparam, case, delete as sa_delete, func, or_, select, text, update as sa_update
@@ -54,6 +55,8 @@ from app.db.models import (
     WorkspaceProjectModel,
 )
 from app.db.session import get_db
+from app.core.settings import settings
+from app.desktop_storage import library_blob_path
 from app.memory.base import MemoryService
 from app.observability.payloads import safe_operational_error_metadata
 from app.memory.context_compiler import WorkspaceContextCompiler, split_context_capabilities
@@ -693,6 +696,16 @@ async def _workspace_library_responses(
     for item in items:
         metadata = item.metadata_json or {}
         tags = metadata.get("tags", [])
+        storage_status = "browser_local"
+        if settings.DESKTOP_MODE and settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
+            try:
+                blob = library_blob_path(settings.AURA_DESKTOP_LOCAL_DATA_DIR, UUID(item.id))
+                storage_status = "desktop" if blob.is_file() else "requires_original"
+            except (OSError, ValueError):
+                storage_status = "requires_original"
+        privacy = metadata.get("privacy_policy", "internal")
+        if privacy not in ("public", "internal", "confidential", "local_only"):
+            privacy = "local_only"
         responses.append(WorkspaceLibraryReferenceResponse(
             id=item.id,
             name=item.title,
@@ -703,6 +716,9 @@ async def _workspace_library_responses(
             project_names=projects_by_item[item.id],
             size=metadata.get("size") if isinstance(metadata.get("size"), int) else None,
             mime_type=metadata.get("mime_type") if isinstance(metadata.get("mime_type"), str) else None,
+            file_name=metadata.get("file_name") if isinstance(metadata.get("file_name"), str) else None,
+            privacy_policy=privacy,
+            storage_status=storage_status,
             revision=item.revision,
             created_at=item.created_at,
             updated_at=item.updated_at,
@@ -710,18 +726,23 @@ async def _workspace_library_responses(
     return responses
 
 
-def _library_reference_metadata(body: WorkspaceLibraryReferenceWrite) -> dict[str, object]:
+def _library_reference_metadata(
+    body: WorkspaceLibraryReferenceWrite, existing: dict | None = None,
+) -> dict[str, object]:
     tags = list(dict.fromkeys(tag.strip() for tag in body.tags if tag.strip()))
     if any(len(tag) > 64 for tag in tags):
         raise HTTPException(status_code=422, detail="Library tags must be 64 characters or fewer.")
     return {
+        **(existing or {}),
         "kind": body.kind,
         "collection": body.collection,
         "detail": body.detail,
         "tags": tags,
         "size": body.size,
         "mime_type": body.mime_type,
-        "storage_location": "browser_local",
+        "file_name": body.file_name or (existing or {}).get("file_name"),
+        "storage_location": "desktop" if settings.DESKTOP_MODE else "browser_local",
+        "privacy_policy": body.privacy_policy or (existing or {}).get("privacy_policy", "internal"),
     }
 
 
@@ -1264,7 +1285,7 @@ async def update_personal_library_reference(
         expected_revision=body.expected_revision,
         title=name,
         content=item.content,
-        metadata_json=_library_reference_metadata(body),
+        metadata_json=_library_reference_metadata(body, item.metadata_json),
         conflict_code="WorkspaceLibraryRevisionConflict",
         conflict_message="Library reference changed since it was loaded.",
     )

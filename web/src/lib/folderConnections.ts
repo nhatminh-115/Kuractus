@@ -81,6 +81,19 @@ export interface FileAccessProvider {
   openFolderFile(connectionId: string, relativePath: string): Promise<File>;
 }
 
+export interface ConnectedFileLocation {
+  connectionId: string;
+  relativePath: string;
+}
+
+export function canOpenConnectedFileInWindows(name: string): boolean {
+  return /\.(txt|md|markdown|pdf|csv|json|rtf|docx?|xlsx?|pptx?|odt|ods|odp|png|jpe?g|gif|bmp|webp|tiff?)$/i.test(name);
+}
+
+export function openConnectedFileInWindows(location: ConnectedFileLocation): Promise<void> {
+  return invoke<void>('desktop_open_folder_file', { connectionId: location.connectionId, relativePath: location.relativePath });
+}
+
 interface StoredDirectoryIndex {
   connectionId: string;
   indexedAt: number;

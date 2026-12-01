@@ -95,6 +95,7 @@ class DelegateTaskTool(Tool):
         # Model-generated tool arguments must never override routing or project scope.
         delegated_context = dict(ctx.get("metadata") or {})
         delegated_context["project_name"] = ctx.get("project_name")
+        delegated_context["execution_constraints"] = ctx.get("execution_constraints", {})
 
         req = DelegationRequest(
             specialist_name=specialist_name,

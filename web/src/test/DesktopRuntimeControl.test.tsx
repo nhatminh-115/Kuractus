@@ -37,8 +37,8 @@ const runtimeSnapshot = {
   phase: 'ready',
   message: 'Runtime ready',
   apiUrl: 'http://127.0.0.1:17890',
-  dockerAvailable: true,
   legacyDataDetected: false,
+  legacyImportCompleted: false,
   provider: 'unconfigured',
   baseUrl: 'https://api.openai.com/v1',
   model: '',
@@ -84,11 +84,82 @@ describe('DesktopRuntimeControl settings', () => {
       throw new Error(`Unexpected desktop command: ${command}`);
     });
     render(<DesktopRuntimeControl settingsRequest={1} />);
-    await screen.findByText(/Existing PostgreSQL data is waiting to be imported/);
+    await screen.findByRole('button', { name: 'Import existing data' });
     fireEvent.click(screen.getByRole('button', { name: 'Import existing data' }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_import_legacy_postgres'));
     await waitFor(() => expect(screen.getByText(/Runtime ready/)).toBeInTheDocument());
+  });
+
+  it('keeps migration-required state actionable and disables runtime restart until import', async () => {
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return {
+        ...runtimeSnapshot,
+        phase: 'degraded',
+        legacyDataDetected: true,
+        message: 'The SQLite database is missing. Import existing data first.',
+      };
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+
+    const importButton = await screen.findByRole('button', { name: 'Import existing data' });
+    expect(importButton).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Start runtime' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Stop and preserve data' })).toBeDisabled();
+    expect(screen.getByText('The SQLite database is missing. Import existing data first.', { exact: true })).toBeInTheDocument();
+    expect(desktop.invoke).not.toHaveBeenCalledWith('desktop_restart');
+  });
+
+  it('shows a confirmation error and lets you retry without starting import', async () => {
+    vi.mocked(confirm).mockRejectedValueOnce(new Error('Could not open the confirmation dialog.'));
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return { ...runtimeSnapshot, phase: 'degraded', legacyDataDetected: true };
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import existing data' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the confirmation dialog.');
+    expect(screen.getByRole('button', { name: 'Import existing data' })).toBeEnabled();
+    expect(desktop.invoke).not.toHaveBeenCalledWith('desktop_import_legacy_postgres');
+  });
+
+  it('offers an explicit stop action after the verified SQLite import', async () => {
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return { ...runtimeSnapshot, legacyImportCompleted: true };
+      if (command === 'desktop_stop_legacy_postgres') return 'Legacy PostgreSQL is stopped.';
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop legacy PostgreSQL' }));
+
+    await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith('desktop_stop_legacy_postgres'));
+    expect(await screen.findByRole('status')).toHaveTextContent('Legacy PostgreSQL is stopped.');
+  });
+
+  it('invalidates workspace caches only for a completed restore, not a canceled file picker', async () => {
+    vi.mocked(confirm).mockResolvedValue(true);
+    const onBackupRestored = vi.fn();
+    let restoreAttempts = 0;
+    desktop.invoke.mockImplementation(async (command: string) => {
+      if (command === 'desktop_status') return runtimeSnapshot;
+      if (command === 'desktop_restore_backup') return ++restoreAttempts === 1 ? null : runtimeSnapshot;
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+    render(<DesktopRuntimeControl settingsRequest={1} onBackupRestored={onBackupRestored} />);
+    const restore = await screen.findByRole('button', { name: 'Restore backup' });
+    fireEvent.click(restore);
+    await waitFor(() => {
+      expect(restoreAttempts).toBe(1);
+      expect(restore).toBeEnabled();
+    });
+    expect(onBackupRestored).not.toHaveBeenCalled();
+    fireEvent.click(restore);
+    await waitFor(() => expect(onBackupRestored).toHaveBeenCalledOnce());
   });
 
   it('saves unrelated settings without unregistering and registering the unchanged global shortcut', async () => {

@@ -26,7 +26,7 @@ const modelCatalog: ModelCatalog = {
 };
 
 describe('GlobalHome', () => {
-  it('preserves the selected task mode and imported local context for the first chat turn', async () => {
+  it('starts an automatic conversation with per-turn limits and preserves the model, reasoning, and attachment', async () => {
     const onStartConversation = vi.fn();
     const onImportContextFiles = vi.fn().mockResolvedValue([{ id: 'library-file-1', name: 'outline.md' }]);
     const { container } = render(
@@ -44,8 +44,9 @@ describe('GlobalHome', () => {
     );
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Start a conversation' }), { target: { value: 'Review the outline' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Conversation mode' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Research' }));
+    expect(screen.queryByRole('button', { name: 'Conversation mode' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Run limits'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Local models only' }));
 
     const file = new File(['research notes'], 'outline.md', { type: 'text/markdown' });
     const input = container.querySelector<HTMLInputElement>('input[type="file"]');
@@ -59,7 +60,7 @@ describe('GlobalHome', () => {
     fireEvent.click(screen.getByRole('option', { name: 'High' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
-    await waitFor(() => expect(onStartConversation).toHaveBeenCalledWith(project.id, 'Review the outline', 'research', ['library-file-1'], 'openai:test-model', 'high'));
+    await waitFor(() => expect(onStartConversation).toHaveBeenCalledWith(project.id, 'Review the outline', { local_only: true }, ['library-file-1'], 'openai:test-model', 'high'));
     expect(onImportContextFiles).toHaveBeenCalledWith([file], project.id);
   });
 

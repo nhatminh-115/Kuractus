@@ -142,7 +142,7 @@ class DeterministicRoutingPolicy(RoutingPolicy):
 
             if getattr(context, "requires_tools", False):
                 tool_cap = meta.tool_support.get(target_model, "unknown")
-                if tool_cap == "unsupported":
+                if tool_cap == "unsupported" or (context.require_verified_tools and tool_cap != "supported"):
                     raise ModelCapabilityMismatch(
                         "Selected override model cannot satisfy required agent/tool capability."
                     )
@@ -303,7 +303,8 @@ class DeterministicRoutingPolicy(RoutingPolicy):
                 raise ModelCapabilityMismatch(f"No eligible provider found satisfying required capabilities: {req_caps}")
                 
         if getattr(context, "requires_tools", False):
-            candidates = [(p, mod, m) for p, mod, m in candidates if m.tool_support.get(mod, "unknown") != "unsupported"]
+            allowed_support = {"supported"} if context.require_verified_tools else {"supported", "unknown"}
+            candidates = [(p, mod, m) for p, mod, m in candidates if m.tool_support.get(mod, "unknown") in allowed_support]
             if not candidates:
                 raise ModelCapabilityMismatch("No eligible model found that supports tool calling.")
                 
@@ -412,7 +413,7 @@ class DeterministicRoutingPolicy(RoutingPolicy):
                     selected_idx = min(profile_target_idx, model_max_idx)
                     valid_reasoning_candidates.append((p, mod, m, EFFORT_STRS[selected_idx]))
                 else:
-                    valid_reasoning_candidates.append((p, mod, m, EFFORT_STRS[profile_target_idx]))
+                    valid_reasoning_candidates.append((p, mod, m, "unknown"))
 
             if not valid_reasoning_candidates:
                 raise ReasoningControlUnsupported(

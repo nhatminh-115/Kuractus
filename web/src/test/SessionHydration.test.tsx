@@ -109,7 +109,7 @@ describe('Session Hydration', () => {
     await act(async () => { fireEvent.click(chatsBtn); });
 
     // Click the live thread
-    const liveThreadBtn = screen.getByText('Live thread');
+    const liveThreadBtn = screen.getByText('Live', { selector: '.chat-thread-item strong' });
     await act(async () => { fireEvent.click(liveThreadBtn); });
 
     expect(await screen.findByRole('button', { name: /Research source.*hydrated-research-source/i })).toBeInTheDocument();
@@ -120,9 +120,9 @@ describe('Session Hydration', () => {
 
     // A backend-restored thread has no browser-only context selection, so use
     // the latest persisted turn's explicit selections to restore thread context.
-    expect(screen.getByText(/1 selected · open Context to inspect/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Context.*Project objects/ }));
-    expect(await screen.findByText('1 objects included')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Message context' })).toHaveAttribute('title', 'Context · 1 included');
+    fireEvent.click(screen.getByRole('button', { name: 'Message context' }));
+    expect(await screen.findByText('1 included')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Hydrated research source/ })[0]).toHaveAttribute('aria-pressed', 'true');
     expect(document.querySelectorAll('.ai-context-item')).toHaveLength(1);
 
@@ -149,11 +149,11 @@ describe('Session Hydration', () => {
     await act(async () => { fireEvent.click(projectButton); });
     const chatsButton = (await screen.findByText(/Open project chats/i)).closest('button')!;
     await act(async () => { fireEvent.click(chatsButton); });
-    await act(async () => { fireEvent.click(screen.getByText('Empty context thread')); });
+    await act(async () => { fireEvent.click(screen.getByText('Live', { selector: '.chat-thread-item strong' })); });
 
     await screen.findByRole('button', { name: /Research source.*hydrated-research-source/i });
-    fireEvent.click(screen.getByRole('button', { name: /Context.*Project objects/ }));
-    expect(await screen.findByText('0 objects included')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Message context' }));
+    expect(await screen.findByText('0 included')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Hydrated research source/ })[0]).toHaveAttribute('aria-pressed', 'false');
   });
 

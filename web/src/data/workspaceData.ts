@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { chatMessages, codingExecution } from './mockData';
-import type { ChatMessage } from '../types';
+import type { ChatMessage, LibraryPrivacy, LibraryStorageStatus } from '../types';
 
 export type ProjectStatus = 'active' | 'quiet' | 'warning';
 
@@ -124,7 +124,10 @@ export interface LibraryItem {
   revision?: number;
   size?: number;
   mimeType?: string;
+  fileName?: string;
   blobKey?: string;
+  privacyPolicy?: LibraryPrivacy;
+  storageStatus?: LibraryStorageStatus;
 }
 
 export const initialLibraryItems: LibraryItem[] = [
@@ -363,7 +366,8 @@ export const initialAutomations: AutomationRecord[] = [
 
 export interface ChatThreadRecord {
   id: string;
-  projectId: string;
+  projectId: string | null;
+  projectName?: string;
   title: string;
   summary: string;
   summaryEdited?: boolean;

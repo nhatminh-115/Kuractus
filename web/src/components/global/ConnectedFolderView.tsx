@@ -15,13 +15,16 @@ import {
   Search,
   Unplug,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  canOpenConnectedFileInWindows,
   getDirectoryIndexSnapshot,
   getDirectoryConnectionHandle,
   getFileAccessProvider,
   indexDirectoryConnection,
   listDirectoryEntries,
+  openConnectedFileInWindows,
+  type ConnectedFileLocation,
   type DirectoryBrowseEntry,
   type DirectoryConnection,
 } from '../../lib/folderConnections';
@@ -30,7 +33,7 @@ interface ConnectedFolderViewProps {
   connection: DirectoryConnection;
   onBackToLibrary: () => void;
   onDisconnect: (connection: DirectoryConnection) => void;
-  onOpenFile: (file: File, virtualPath: string) => void;
+  onOpenFile: (file: File, virtualPath: string, location: ConnectedFileLocation) => void;
 }
 
 function iconForName(name: string) {
@@ -55,6 +58,8 @@ export function ConnectedFolderView({ connection, onBackToLibrary, onDisconnect,
   const [indexing, setIndexing] = useState(false);
   const [indexProgress, setIndexProgress] = useState(0);
   const [indexError, setIndexError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const directoryRequest = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -77,21 +82,32 @@ export function ConnectedFolderView({ connection, onBackToLibrary, onDisconnect,
   }, [connection]);
 
   const loadDirectory = useCallback(async () => {
+    const request = ++directoryRequest.current;
     setLoading(true);
     setPermissionBlocked(false);
     try {
       const snapshot = await listDirectoryEntries(connection.id, path.join('/'));
+      if (request !== directoryRequest.current) return;
       setEntries(snapshot.entries);
       setDirectoryTruncated(snapshot.truncated);
     } catch {
+      if (request !== directoryRequest.current) return;
       setEntries([]);
       setPermissionBlocked(true);
     } finally {
-      setLoading(false);
+      if (request === directoryRequest.current) setLoading(false);
     }
   }, [connection.id, path, refreshNonce]);
 
-  useEffect(() => { void loadDirectory(); }, [loadDirectory]);
+  useEffect(() => {
+    const refresh = () => { void loadDirectory(); };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      directoryRequest.current += 1;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [loadDirectory]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -99,16 +115,23 @@ export function ConnectedFolderView({ connection, onBackToLibrary, onDisconnect,
   }, [entries, query]);
 
   const openEntry = useCallback(async (entry: DirectoryBrowseEntry) => {
+    setOpenError(null);
     if (entry.kind === 'directory') {
       setPath((current) => [...current, entry.name]);
       setQuery('');
       return;
     }
+    const location = { connectionId: connection.id, relativePath: entry.relativePath };
     try {
-      const file = await getFileAccessProvider().openFolderFile(connection.id, entry.relativePath);
-      onOpenFile(file, [connection.name, entry.relativePath].join('/'));
-    } catch {
-      // Permission changes are reflected on the next refresh.
+      const provider = getFileAccessProvider();
+      if (provider.kind === 'desktop' && (entry.size ?? 0) > 25 * 1024 * 1024 && canOpenConnectedFileInWindows(entry.name)) {
+        await openConnectedFileInWindows(location);
+        return;
+      }
+      const file = await provider.openFolderFile(connection.id, entry.relativePath);
+      onOpenFile(file, [connection.name, entry.relativePath].join('/'), location);
+    } catch (error) {
+      setOpenError(error instanceof Error ? error.message : String(error));
     }
   }, [connection.id, connection.name, onOpenFile]);
 
@@ -152,6 +175,7 @@ export function ConnectedFolderView({ connection, onBackToLibrary, onDisconnect,
         <span>File contents stay in the original folder.</span>
       </div>
       {indexError ? <div className="folder-index-error" role="alert">{indexError}</div> : null}
+      {openError ? <div className="folder-index-error" role="alert">{openError}</div> : null}
 
       <div className="explorer-command-row">
         <div className="explorer-nav-buttons">
@@ -187,7 +211,7 @@ export function ConnectedFolderView({ connection, onBackToLibrary, onDisconnect,
                   <span className={`explorer-row__name ${entry.kind === 'directory' ? 'is-folder' : ''}`}><Icon size={18} /><strong>{entry.name}</strong></span>
                   <span>{entry.kind === 'directory' ? 'Folder' : (entry.name.split('.').pop()?.toUpperCase() || 'File')}</span>
                   <span>{path.length ? `…/${path.join('/')}` : connection.name}</span>
-                  <span className="explorer-row__actions"><button type="button" className="icon-button" onClick={() => void openEntry(entry)} title="Open"><MoreHorizontal size={17} /></button></span>
+                  <span className="explorer-row__actions"><button type="button" className="icon-button" onClick={() => void openEntry(entry)} title="Open" aria-label={`Open ${entry.name}`}><MoreHorizontal size={17} /></button></span>
                 </div>
               );
             }) : null}

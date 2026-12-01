@@ -9,6 +9,7 @@ from app.core.logging import logger
 from app.db.models import MemoryModel, MessageModel, SessionModel, WorkspaceEdgeModel, WorkspaceObjectModel, generate_uuid
 from app.memory.base import MemoryService, MemoryType
 from app.memory.embeddings.router import EmbeddingPrivacyBoundaryError, EmbeddingRouter, embedding_router
+from app.memory.embeddings.base import EmbeddingUnavailableError
 from app.memory.locks import lock_memory_key
 from app.memory.stores.factory import get_semantic_store
 
@@ -330,12 +331,12 @@ class SQLMemoryService(MemoryService):
         if vec is not None:
             try:
                 self.embedding_router.validate_privacy_requirement(privacy_requirement)
-            except EmbeddingPrivacyBoundaryError:
+            except (EmbeddingPrivacyBoundaryError, EmbeddingUnavailableError):
                 vec = None
         if vec is None:
             try:
-                vec = await self.embedding_router.embed_query(content, privacy_requirement=privacy_requirement)
-            except EmbeddingPrivacyBoundaryError:
+                vec = await self.embedding_router.embed_document(content, privacy_requirement=privacy_requirement)
+            except (EmbeddingPrivacyBoundaryError, EmbeddingUnavailableError):
                 vec = None
 
         memory = MemoryModel(
@@ -365,7 +366,7 @@ class SQLMemoryService(MemoryService):
         if query_vec is None:
             try:
                 query_vec = await self.embedding_router.embed_query(query, privacy_requirement=privacy_requirement)
-            except EmbeddingPrivacyBoundaryError:
+            except (EmbeddingPrivacyBoundaryError, EmbeddingUnavailableError):
                 return []
 
         matches = await self.store.search(
@@ -468,12 +469,12 @@ class SQLMemoryService(MemoryService):
         if vec is not None:
             try:
                 self.embedding_router.validate_privacy_requirement(privacy_requirement)
-            except EmbeddingPrivacyBoundaryError:
+            except (EmbeddingPrivacyBoundaryError, EmbeddingUnavailableError):
                 vec = None
         if vec is None:
             try:
-                vec = await self.embedding_router.embed_query(content, privacy_requirement=privacy_requirement)
-            except EmbeddingPrivacyBoundaryError:
+                vec = await self.embedding_router.embed_document(content, privacy_requirement=privacy_requirement)
+            except (EmbeddingPrivacyBoundaryError, EmbeddingUnavailableError):
                 vec = None
 
         full_key = f"{project_name}:{key}"

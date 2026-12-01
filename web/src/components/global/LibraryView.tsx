@@ -20,14 +20,16 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryItem, ProjectRecord } from '../../data/workspaceData';
 import type { DirectoryConnection } from '../../lib/folderConnections';
+import type { LibraryPrivacy } from '../../types';
 import { ResearchRadarPanel } from './ResearchRadarPanel';
 
 type LibraryViewMode = 'list' | 'grid';
 
 interface LibraryViewProps {
+  active?: boolean;
   projects: ProjectRecord[];
   items: LibraryItem[];
   focusItemId?: string | null;
@@ -37,6 +39,8 @@ interface LibraryViewProps {
   onImportFiles: (files: File[]) => void;
   onToggleProjectLink: (itemId: string, projectId: string) => void;
   onRemoveItem: (item: LibraryItem) => void;
+  onChangePrivacy?: (item: LibraryItem, privacy: LibraryPrivacy) => void;
+  onReconnectFile?: (item: LibraryItem, file: File) => void;
   onConnectFolder: () => void;
   onOpenConnection: (connection: DirectoryConnection) => void;
   onDisconnectConnection: (connection: DirectoryConnection) => void;
@@ -74,6 +78,7 @@ function formatSize(size?: number) {
 }
 
 export function LibraryView({
+  active = true,
   projects,
   items: libraryItems,
   focusItemId,
@@ -83,6 +88,8 @@ export function LibraryView({
   onImportFiles,
   onToggleProjectLink,
   onRemoveItem,
+  onChangePrivacy,
+  onReconnectFile,
   onConnectFolder,
   onOpenConnection,
   onDisconnectConnection,
@@ -106,6 +113,10 @@ export function LibraryView({
   const [researchRadarOpen, setResearchRadarOpen] = useState(false);
   const [linkingId, setLinkingId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const libraryRef = useRef<HTMLElement>(null);
+  const returnScrollTop = useRef<number | null>(null);
+  const wasHidden = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemElements = useRef(new Map<string, HTMLElement>());
   const lastFocusedItemId = useRef<string | null>(null);
@@ -126,22 +137,43 @@ export function LibraryView({
   }, [onSearchLibrary, query]);
 
   useEffect(() => {
-    if (!focusItemId || !libraryItems.some((item) => item.id === focusItemId)) return;
+    if (!active || !focusItemId || lastFocusedItemId.current === focusItemId || !libraryItems.some((item) => item.id === focusItemId)) return;
     if (collection !== 'All') setCollection('All');
     if (query) setQuery('');
     const element = itemElements.current.get(focusItemId);
-    if (!element || lastFocusedItemId.current === focusItemId) return;
+    if (!element) return;
     lastFocusedItemId.current = focusItemId;
+    setSelectedItemId(focusItemId);
     element.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-  }, [collection, focusItemId, items, libraryItems, query]);
+  }, [active, collection, focusItemId, items, libraryItems, query]);
+
+  useLayoutEffect(() => {
+    if (!active) {
+      wasHidden.current = true;
+      return;
+    }
+    if (!wasHidden.current || returnScrollTop.current === null) return;
+    wasHidden.current = false;
+    const scroller = libraryRef.current?.parentElement;
+    if (scroller) scroller.scrollTop = returnScrollTop.current;
+    returnScrollTop.current = null;
+    if (selectedItemId) itemElements.current.get(selectedItemId)?.querySelector('button')?.focus({ preventScroll: true });
+  }, [active, selectedItemId]);
+
+  const openItem = (item: LibraryItem) => {
+    returnScrollTop.current = libraryRef.current?.parentElement?.scrollTop ?? 0;
+    setSelectedItemId(item.id);
+    setMenuId(null);
+    onOpenItem(item);
+  };
 
   return (
-    <section className="library-view library-view--explorer">
+    <section ref={libraryRef} className="library-view library-view--explorer" hidden={!active}>
       <div className="library-view__header library-view__header--roomy">
         <div>
           <span className="eyebrow">PERSONAL LIBRARY</span>
           <h1>Your files can stay where they already live.</h1>
-          <p>Connect real folders from anywhere on your computer, or import individual files into Kuractus's browser-local index. Projects and collections only reference them.</p>
+          <p>Connect a folder or import files into your local Library. Link files to projects to use them as context.</p>
         </div>
         <div className="library-header-actions">
           <input
@@ -218,14 +250,14 @@ export function LibraryView({
                 key={item.id}
                 ref={(element) => { if (element) itemElements.current.set(item.id, element); else itemElements.current.delete(item.id); }}
                 data-library-item-id={item.id}
-                className={`library-item library-item--${view} library-item--v8 ${focusItemId === item.id ? 'is-search-focused' : ''}`}
+                className={`library-item library-item--${view} library-item--v8 ${(selectedItemId ?? focusItemId) === item.id ? 'is-search-focused' : ''}`}
               >
-                <button className="library-item__open" type="button" onClick={() => onOpenItem(item)}>
+                <button className="library-item__open" type="button" onClick={() => openItem(item)}>
                   <span className={`library-file-icon library-file-icon--${item.kind.toLowerCase()}`}><Icon size={20} /></span>
                   <span className="library-item__copy">
                     <strong>{item.name}</strong>
                     <small>{item.detail}</small>
-                    <span>{item.collection} · {item.updated}{formatSize(item.size) ? ` · ${formatSize(item.size)}` : ''}</span>
+                    <span>{item.collection} · {item.updated}{formatSize(item.size) ? ` · ${formatSize(item.size)}` : ''}{item.privacyPolicy === 'local_only' ? ' · Local only' : ''}{item.storageStatus === 'requires_original' ? ' · Original file needed' : ''}</span>
                   </span>
                 </button>
 
@@ -239,7 +271,21 @@ export function LibraryView({
 
                 {menuId === item.id ? (
                   <div className="library-action-popover">
-                    <button type="button" onClick={() => { onOpenItem(item); setMenuId(null); }}><ExternalLink size={15} /><span><strong>Open</strong><small>Open this file or artifact</small></span></button>
+                    {item.syncState === 'synced' && onChangePrivacy ? (
+                      <label>File privacy <select aria-label={`Privacy for ${item.name}`} value={item.privacyPolicy ?? 'internal'} onChange={(event) => onChangePrivacy(item, event.target.value as LibraryPrivacy)}>
+                        <option value="local_only">Local only</option>
+                        <option value="confidential">Confidential</option>
+                        <option value="internal">Internal</option>
+                        <option value="public">Public</option>
+                      </select></label>
+                    ) : null}
+                    {item.storageStatus === 'requires_original' && onReconnectFile ? (
+                      <label>Reconnect original <input type="file" onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        if (file) onReconnectFile(item, file);
+                      }} /></label>
+                    ) : null}
+                    <button type="button" onClick={() => openItem(item)}><ExternalLink size={15} /><span><strong>Open</strong><small>Open this file or artifact</small></span></button>
                     <button type="button" className="is-danger" onClick={() => { onRemoveItem(item); setMenuId(null); }}><Trash2 size={15} /><span><strong>Remove from Library</strong><small>{item.source === 'imported' ? 'Delete Kuractus’s indexed copy, not an external folder' : 'Remove this reference from the prototype'}</small></span></button>
                   </div>
                 ) : null}

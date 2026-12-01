@@ -20,20 +20,30 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy.engine import make_url
+from app.desktop_storage import LIBRARY_BLOBS_DIRECTORY
 
-FORMAT_VERSION = 2
-APPLICATION_VERSION = "0.2.0"
+FORMAT_VERSION = 3
+APPLICATION_VERSION = "0.3.0"
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 100_000
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
-ALLOWED_ROOTS = {"database", "workspace", "checkpoints", "config"}
+ALLOWED_ROOTS = {"database", "workspace", "checkpoints", "config", LIBRARY_BLOBS_DIRECTORY}
 ALLOWED_CONFIG_FILES = {
     "config/desktop-preferences.json",
     "config/folder-access/connections.json",
     "config/folder-access/indexes.json",
+    "config/mcp_servers.json",
+    "config/mcp_servers.restored.json",
 }
 APP_DATABASE_MEMBER = "database/kuractus.sqlite3"
 CHECKPOINT_DATABASE_MEMBER = "database/aura_checkpoints.db"
+
+
+def _library_blob_name(name: str) -> bool:
+    try:
+        return str(uuid.UUID(name)) == name
+    except ValueError:
+        return False
 
 
 def _desktop_path(variable: str) -> Path:
@@ -224,6 +234,8 @@ def create_backup(destination: Path) -> dict[str, object]:
                 "workspace_and_attachments",
                 "desktop_preferences",
                 "connected_folder_references",
+                "imported_library_files",
+                "mcp_configuration",
             ],
             "excludes": ["windows_credential_manager_secrets", "external_folder_file_contents"],
             "checksums_sha256": checksums,
@@ -259,6 +271,16 @@ def create_backup(destination: Path) -> dict[str, object]:
                     checksums[name] = _write_member(archive, preferences, name)
                 folder_access = configuration / "folder-access"
                 _add_directory(archive, folder_access, "config/folder-access", checksums)
+                for filename in ("mcp_servers.json", "mcp_servers.restored.json"):
+                    source = configuration / filename
+                    if source.is_file() and not _is_reparse_or_symlink(source):
+                        checksums[f"config/{filename}"] = _write_member(archive, source, f"config/{filename}")
+                library = local_root / LIBRARY_BLOBS_DIRECTORY
+                if library.is_dir() and not _is_reparse_or_symlink(library):
+                    for blob in sorted(library.iterdir()):
+                        if _library_blob_name(blob.name) and blob.is_file() and not _is_reparse_or_symlink(blob):
+                            name = f"{LIBRARY_BLOBS_DIRECTORY}/{blob.name}"
+                            checksums[name] = _write_member(archive, blob, name)
                 archive.writestr("manifest.json", json.dumps(manifest, separators=(",", ":")))
             if temporary_archive.stat().st_size > MAX_ARCHIVE_BYTES:
                 raise RuntimeError("Kuractus backup exceeds the 20 GB archive limit.")
@@ -305,6 +327,10 @@ def _checked_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
             raise RuntimeError("Backup contains an unsupported manifest path.")
         if name.startswith("config/") and not is_directory and name not in ALLOWED_CONFIG_FILES:
             raise RuntimeError("Backup contains an unsupported configuration file.")
+        if name.startswith(f"{LIBRARY_BLOBS_DIRECTORY}/") and (
+            is_directory or len(parts) != 2 or not _library_blob_name(parts[1])
+        ):
+            raise RuntimeError("Backup contains an invalid Library blob path.")
         mode = item.external_attr >> 16
         if stat.S_ISLNK(mode):
             raise RuntimeError("Backup contains a symbolic link.")
@@ -326,9 +352,9 @@ def _checked_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     if "manifest.json" not in archive.namelist():
         raise RuntimeError("Backup manifest is missing.")
     try:
-        manifest_bytes = archive.read("manifest.json")
-        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+        if archive.getinfo("manifest.json").file_size > MAX_MANIFEST_BYTES:
             raise RuntimeError("Backup manifest is too large.")
+        manifest_bytes = archive.read("manifest.json")
         manifest = json.loads(manifest_bytes)
     except (json.JSONDecodeError, KeyError, OSError) as error:
         raise RuntimeError("Backup manifest is invalid.") from error
@@ -342,7 +368,7 @@ def _checked_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
         if "database/aura.dump" not in payload_names:
             raise RuntimeError("Legacy PostgreSQL backup does not contain its database dump.")
         return members
-    if manifest.get("format") != "kuractus-desktop-backup" or version != FORMAT_VERSION:
+    if manifest.get("format") != "kuractus-desktop-backup" or version not in {2, FORMAT_VERSION}:
         raise RuntimeError("This Kuractus Desktop backup format is not supported.")
     if not {APP_DATABASE_MEMBER, CHECKPOINT_DATABASE_MEMBER}.issubset(payload_names):
         raise RuntimeError("Backup must contain both SQLite databases.")
@@ -466,6 +492,9 @@ def restore_backup(source: Path) -> dict[str, object]:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(item, "r") as input_stream, target.open("wb") as output_stream:
                     shutil.copyfileobj(input_stream, output_stream, length=1024 * 1024)
+                with target.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["checksums_sha256"].get(item.filename):
+                        raise RuntimeError("The backup payload changed during restore.")
 
         staged_app_database = stage / APP_DATABASE_MEMBER
         staged_checkpoint = stage / CHECKPOINT_DATABASE_MEMBER
@@ -520,6 +549,11 @@ def restore_backup(source: Path) -> dict[str, object]:
         if staged_workspace.exists():
             _swap_path(staged_workspace, workspace, rollback_root, "workspace", actions)
 
+        if backup_version >= 3:
+            staged_library = stage / LIBRARY_BLOBS_DIRECTORY
+            staged_library.mkdir(exist_ok=True)
+            _swap_path(staged_library, local_root / LIBRARY_BLOBS_DIRECTORY, rollback_root, LIBRARY_BLOBS_DIRECTORY, actions)
+
         preferences_source = stage / "config" / "desktop-preferences.json"
         if preferences_source.is_file():
             configuration.mkdir(parents=True, exist_ok=True)
@@ -533,6 +567,20 @@ def restore_backup(source: Path) -> dict[str, object]:
             staged_folder_access = _prepare_local_copy(folder_source, configuration)
             copy_stages.append(staged_folder_access)
             _swap_path(staged_folder_access, configuration / "folder-access", rollback_root, "folder-access", actions)
+
+        # Archived MCP configurations may launch processes or contain connection
+        # credentials. Keep the exact bytes available for explicit local review.
+        active_mcp = stage / "config" / "mcp_servers.json"
+        pending_mcp = stage / "config" / "mcp_servers.restored.json"
+        for original, restored in (
+            (active_mcp, "mcp_servers.restored.json"),
+            (pending_mcp, "mcp_servers.prior-restore.json" if active_mcp.is_file() else "mcp_servers.restored.json"),
+        ):
+            if original.is_file():
+                configuration.mkdir(parents=True, exist_ok=True)
+                staged_mcp = _prepare_local_copy(original, configuration)
+                copy_stages.append(staged_mcp)
+                _swap_path(staged_mcp, configuration / restored, rollback_root, restored, actions)
 
         succeeded = True
         recovery_snapshot = None
@@ -549,7 +597,7 @@ def restore_backup(source: Path) -> dict[str, object]:
             "safety_backup_skipped_reason": safety_backup_skipped_reason,
             "application_version": manifest["application_version"],
             "restored_schema_version": _schema_version(app_database),
-            "backup_format_version": FORMAT_VERSION,
+            "backup_format_version": backup_version,
         }
     except (zipfile.BadZipFile, OSError) as error:
         _rollback_swaps(actions)

@@ -29,5 +29,5 @@ export function executionErrorText(error: unknown): string {
     const nextStep = error.code ? MODEL_ERROR_GUIDANCE[error.code] : undefined;
     return `${error.message}${nextStep ? ` ${nextStep}` : ''}`;
   }
-  return (error as Error)?.message || 'Execution failed';
+  return (typeof error === 'string' ? error : (error as Error)?.message) || 'Execution failed';
 }

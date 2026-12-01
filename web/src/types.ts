@@ -4,6 +4,14 @@ export type WorkspaceMode = 'chat' | 'board' | 'split';
 export type AuraWorkMode = 'auto' | 'research' | 'code' | 'write';
 export type ContextScope = 'branch' | 'project' | 'selection' | 'library';
 export type NodeDensity = 'collapsed' | 'compact' | 'full';
+
+export interface ExecutionConstraints {
+  local_only?: boolean;
+  no_files?: boolean;
+  no_code_changes?: boolean;
+  approval_required?: boolean;
+}
+
 export type AuraNodeKind =
   | 'user'
   | 'answer'
@@ -463,6 +471,9 @@ export interface StudyCardRecord {
 
 export type StudyCardRating = 'again' | 'remembered' | 'easy';
 
+export type LibraryPrivacy = 'public' | 'internal' | 'confidential' | 'local_only';
+export type LibraryStorageStatus = 'desktop' | 'requires_original' | 'browser_local';
+
 export interface WorkspaceLibraryReferenceRecord {
   id: string;
   name: string;
@@ -473,6 +484,9 @@ export interface WorkspaceLibraryReferenceRecord {
   project_names: string[];
   size?: number | null;
   mime_type?: string | null;
+  file_name?: string | null;
+  privacy_policy?: LibraryPrivacy;
+  storage_status?: LibraryStorageStatus;
   revision: number;
   created_at: string;
   updated_at: string;

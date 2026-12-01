@@ -1,0 +1,9 @@
+Kuractus Desktop bundles a quantized ONNX conversion of multilingual-e5-small.
+
+Original model: intfloat/multilingual-e5-small
+https://huggingface.co/intfloat/multilingual-e5-small
+ONNX conversion: Xenova/multilingual-e5-small (MIT)
+https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78
+
+The original model card identifies the license as MIT. See the original model
+card for authorship, citations and usage details.

@@ -1,0 +1,1 @@
+Use workspace reads to establish the current behavior and the expected change. Keep edits scoped to the user's project and request. When execution is authorized, run focused tests in an isolated backend and inspect the results. Report any checks that could not run.

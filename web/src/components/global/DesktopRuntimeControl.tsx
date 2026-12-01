@@ -9,6 +9,7 @@ import { Activity, Archive, CircleAlert, Cog, Database, FolderSync, Power, Refre
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { toDesktopDroppedFile, type DesktopDroppedFilePayload } from '../../lib/desktopDrop';
+import { migrateDesktopLibrary } from '../../lib/localFiles';
 import { api, setApiToken } from '../../services/api';
 import type { ModelCatalog } from '../../types';
 import { friendlyModelName } from '../../lib/modelName';
@@ -21,14 +22,15 @@ interface RuntimeSnapshot {
   phase: RuntimePhase;
   message: string;
   apiUrl: string;
-  dockerAvailable: boolean;
   legacyDataDetected: boolean;
+  legacyImportCompleted: boolean;
   provider: ProviderType;
   baseUrl: string;
   model: string;
   closeToTray: boolean;
   autostart: boolean;
   notifications: boolean;
+  researchMode?: 'offline' | 'live';
   globalShortcut: string;
   hasProviderKey: boolean;
   providerConnections?: ApiConnection[];
@@ -63,6 +65,7 @@ interface DesktopRuntimeControlProps {
   providerSettingsRequest?: number;
   onModelsChanged?: (catalog: ModelCatalog) => void;
   onRuntimePhaseChange?: (phase: RuntimePhase | null) => void;
+  onBackupRestored?: () => void;
   onDroppedFiles?: (files: File[]) => void | Promise<void>;
   onDropError?: (message: string) => void;
 }
@@ -76,12 +79,15 @@ const providerPresets: Record<Exclude<ProviderType, 'unconfigured' | 'mock'>, { 
   local: { label: 'Local model', name: 'Local model', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-default' },
 };
 
-export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
+export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onBackupRestored, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
   const [open, setOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'provider' | 'desktop'>('desktop');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [memoryIndexStatus, setMemoryIndexStatus] = useState('');
   const [provider, setProvider] = useState<ProviderType>('unconfigured');
   const [connectionId, setConnectionId] = useState('__new__');
   const [providerName, setProviderName] = useState('');
@@ -94,6 +100,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const [closeToTray, setCloseToTray] = useState(true);
   const [autostart, setAutostart] = useState(false);
   const [notifications, setNotifications] = useState(false);
+  const [researchMode, setResearchMode] = useState<'offline' | 'live'>('offline');
   const [globalShortcut, setGlobalShortcut] = useState('CommandOrControl+Alt+A');
   const previousReady = useRef(false);
   const previousRunEvents = useRef(new Map<string, { status: string; approvalPending: boolean }>());
@@ -130,6 +137,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       setCloseToTray(next.closeToTray);
       setAutostart(next.autostart);
       setNotifications(next.notifications);
+      setResearchMode(next.researchMode ?? 'offline');
       setGlobalShortcut(next.globalShortcut ?? 'CommandOrControl+Alt+A');
       settingsHydrated.current = true;
     }
@@ -251,22 +259,34 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   };
 
   const importLegacyPostgres = async () => {
-    const accepted = await confirm(
-      'Kuractus will read the existing PostgreSQL database and create a new SQLite database only if no SQLite database exists. The original PostgreSQL volume, workspace, checkpoints, credentials and settings are preserved. Docker is needed for this one-time import.',
-      { title: 'Import existing Kuractus data', kind: 'warning' },
-    );
-    if (!accepted) return;
     setBusy(true);
     setError(null);
-    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
+    setImportError(null);
     try {
+      const accepted = await confirm(
+        'Kuractus will read the existing PostgreSQL database and create a new SQLite database only if no SQLite database exists. The original PostgreSQL volume, workspace, checkpoints, credentials and settings are preserved. Docker is needed for this one-time import.',
+        { title: 'Import existing Kuractus data', kind: 'warning', okLabel: 'Import data' },
+      );
+      if (!accepted) return;
+      window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
       const next = await invoke<RuntimeSnapshot>('desktop_import_legacy_postgres');
       setSnapshot(next);
       setApiToken(await invoke<string>('desktop_api_token'));
     } catch (cause) {
       window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setImportError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the migration error visible. */ }
+    } finally { setBusy(false); }
+  };
+
+  const stopLegacyPostgres = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      setNotice(await invoke<string>('desktop_stop_legacy_postgres'));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setBusy(false); }
   };
 
@@ -278,11 +298,34 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     finally { setBusy(false); }
   };
 
+  const reindexMemories = async () => {
+    setBusy(true);
+    setError(null);
+    setMemoryIndexStatus('Reindexing with the local model…');
+    try {
+      let updated = 0;
+      let remaining: number;
+      do {
+        const result = await api.reindexLocalMemories();
+        updated += result.updated;
+        remaining = result.remaining;
+        setMemoryIndexStatus(`Updated ${updated} memories. ${remaining} remaining.`);
+        if (!result.updated) break;
+      } while (remaining > 0);
+    } catch (failure) {
+      setMemoryIndexStatus('');
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const createBackup = async () => {
     setBusy(true);
     setError(null);
     window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
     try {
+      await migrateDesktopLibrary();
       setSnapshot(await invoke<RuntimeSnapshot>('desktop_create_backup'));
     } catch (cause) {
       window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
@@ -292,19 +335,19 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   };
 
   const restoreBackup = async () => {
-    const accepted = await confirm(
-      'Restoring replaces the Kuractus database, workspace files and checkpoints with the selected backup. Kuractus creates a safety backup when the current databases are readable; if they are damaged or missing, remaining local files are preserved in a recovery folder. Continue?',
-      { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
-    );
-    if (!accepted) return;
     setBusy(true);
     setError(null);
-    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
     try {
-      setSnapshot(await invoke<RuntimeSnapshot>('desktop_restore_backup'));
-      setApiToken(await invoke<string>('desktop_api_token'));
+      const accepted = await confirm(
+        'Restoring replaces the Kuractus database, workspace files, imported Library copies, and checkpoints. Kuractus saves a safety backup or keeps the previous files in a recovery folder. Continue?',
+        { title: 'Restore Kuractus Desktop backup', kind: 'warning' },
+      );
+      if (!accepted) return;
+      const restored = await invoke<RuntimeSnapshot | null>('desktop_restore_backup');
+      if (!restored) return;
+      setSnapshot(restored);
+      onBackupRestored?.();
     } catch (cause) {
-      window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the restore error visible. */ }
     } finally { setBusy(false); }
@@ -325,6 +368,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
         autostart,
         notifications,
         globalShortcut,
+        researchMode,
       });
       setSnapshot(next);
       if (notifications) {
@@ -514,21 +558,32 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <button type="button" role="tab" aria-selected={settingsSection === 'desktop'} className={settingsSection === 'desktop' ? 'is-active' : ''} onClick={() => setSettingsSection('desktop')}>Desktop</button>
             </nav>
             {error ? <div className="desktop-panel-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div> : null}
+            {notice ? <p role="status">{notice}</p> : null}
             {settingsSection === 'desktop' ? <>
             <div className={`desktop-runtime-summary desktop-runtime-summary--${phase}`}>
               <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
             </div>
             <div className="desktop-runtime-actions">
               <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
-              <button className="secondary-button" type="button" disabled={busy || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
+              <button className="secondary-button" type="button" disabled={busy || snapshot?.legacyDataDetected || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
             </div>
             <div className="desktop-backup-actions">
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void createBackup()}><Archive size={14} /> Create local backup</button>
-              <button className="secondary-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
+              <button className="secondary-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping'} onClick={() => void restoreBackup()}><FolderSync size={14} /> Restore backup</button>
+              <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void reindexMemories()}><Database size={14} /> Reindex semantic memory</button>
               <small>Includes the SQLite database, checkpoints, workspace files and settings. Windows Credential Manager secrets are excluded.</small>
             </div>
-            {snapshot?.legacyDataDetected ? <div className="desktop-prerequisite"><p>Existing PostgreSQL data is waiting to be imported. Import reads the legacy database into a new SQLite file and leaves the old Docker volume in place.</p><button className="secondary-button" type="button" disabled={busy || !snapshot.dockerAvailable} onClick={() => void importLegacyPostgres()}><Database size={14} /> Import existing data</button>{!snapshot.dockerAvailable ? <small>Start Docker Desktop for this one-time import. Normal Kuractus use does not require Docker.</small> : null}</div> : null}
-            {phase === 'ready' && !snapshot?.dockerAvailable ? <p className="desktop-prerequisite">Docker is optional. Kuractus works normally without it; only isolated code execution is unavailable.</p> : null}
+            {snapshot?.legacyDataDetected ? (
+              <div className="desktop-prerequisite desktop-import">
+                <p>{snapshot.message} Docker is needed for this one-time import only.</p>
+                <button className="primary-soft-button" type="button" disabled={busy} onClick={() => void importLegacyPostgres()}>
+                  <Database size={14} /> {busy ? 'Please wait…' : 'Import existing data'}
+                </button>
+              </div>
+            ) : null}
+            {importError ? <div className="desktop-panel-error" role="alert"><CircleAlert size={15} /><span>{importError}</span></div> : null}
+            {snapshot?.legacyImportCompleted ? <div className="desktop-prerequisite"><p>SQLite import completed and verified. The original PostgreSQL volume is preserved. Once you have confirmed Kuractus starts from SQLite, you can stop its container.</p><button className="secondary-button" type="button" disabled={busy} onClick={() => void stopLegacyPostgres()}><Power size={14} /> Stop legacy PostgreSQL</button></div> : null}
+            {memoryIndexStatus ? <p role="status">{memoryIndexStatus}</p> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
             </> : null}
             <form className="desktop-settings-form" onSubmit={(event) => { if (settingsSection === 'provider') event.preventDefault(); else void saveSettings(event); }}>
@@ -568,6 +623,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
                 <label><span><strong>Start with Windows</strong><small>Disabled by default.</small></span><input type="checkbox" checked={autostart} onChange={(event) => setAutostart(event.target.checked)} /></label>
                 <label><span><strong>Desktop notifications</strong><small>Uses generic text; no chat content is included.</small></span><input type="checkbox" checked={notifications} onChange={(event) => setNotifications(event.target.checked)} /></label>
                 <label><span><strong>Global shortcut</strong><small>Show the Kuractus window.</small></span><select value={globalShortcut} onChange={(event) => setGlobalShortcut(event.target.value)}><option value="CommandOrControl+Alt+A">Ctrl + Alt + A</option><option value="CommandOrControl+Shift+A">Ctrl + Shift + A</option><option value="none">Disabled</option></select></label>
+                <label><span><strong>Research sources</strong><small>Live research sends allowed queries to Semantic Scholar, arXiv and Crossref.</small></span><select aria-label="Research sources" value={researchMode} onChange={(event) => setResearchMode(event.target.value === 'live' ? 'live' : 'offline')}><option value="offline">Offline workspace context</option><option value="live">Live scholarly search</option></select></label>
               </div>
               <footer className="desktop-panel__footer"><span><Cog size={14} /> PostgreSQL data stays in its existing Docker volume.</span><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save desktop settings'}</button></footer>
               </>}

@@ -4,8 +4,8 @@ from typing import Optional
 
 from app.core.logging import logger
 from app.core.settings import settings
-from app.research.corpus import DeterministicResearchProvider, corpus_engine
-from app.research.provider import ResearchSourceProvider
+from app.research.corpus import corpus_engine
+from app.research.provider import OfflineResearchProvider, ResearchSourceProvider
 from app.research.providers.composite import CompositeResearchProvider
 from app.research.providers.crossref import CrossrefResearchProvider
 
@@ -14,10 +14,13 @@ def create_research_provider(mode: Optional[str] = None) -> ResearchSourceProvid
     """Create and return the active ResearchSourceProvider.
     
     Modes:
+    - 'offline': Workspace context only; no search provider.
     - 'deterministic': Offline indexed fixture corpus for deterministic testing & CI.
     - 'live': Real scholarly network provider combining Semantic Scholar, arXiv, and Crossref metadata.
     """
     effective_mode = mode or getattr(settings, "RESEARCH_PROVIDER_MODE", "deterministic")
+    if effective_mode == "offline":
+        return OfflineResearchProvider()
     if effective_mode == "live":
         logger.info("Initializing Live CompositeResearchProvider (Semantic Scholar + arXiv + Crossref metadata)")
         return CompositeResearchProvider(crossref_provider=CrossrefResearchProvider())

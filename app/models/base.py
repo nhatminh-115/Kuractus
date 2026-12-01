@@ -84,6 +84,7 @@ class RoutingContext(BaseModel):
     
     # Capability Filtering
     requires_tools: bool = False
+    require_verified_tools: bool = False
     requires_vision: bool = False
     requires_structured_output: bool = False
     requires_long_context: bool = False
@@ -131,3 +132,4 @@ class ModelResponse(BaseModel):
     tool_calls: list[ToolCallRequest] = Field(default_factory=list)
     usage: ModelUsage = Field(default_factory=ModelUsage)
     finish_reason: Literal["stop", "tool_calls", "length", "error"] = "stop"
+    applied_reasoning: str | None = None

@@ -2,6 +2,7 @@
 param(
     [string]$ApiBaseUrl = "http://127.0.0.1:17890",
     [string]$AppExePath = (Join-Path $env:LOCALAPPDATA "Kuractus\kuractus-desktop.exe"),
+    [string]$DataDirectory = (Join-Path $env:LOCALAPPDATA "Kuractus"),
     [string]$ArtifactZip,
     [string]$ExpectedArtifactSha256,
     [string]$BackupPath,
@@ -17,6 +18,10 @@ $jsonPath = Join-Path $OutputDirectory "snapshot-$stamp.json"
 $lines = [System.Collections.Generic.List[string]]::new()
 $snapshotChecks = [System.Collections.Generic.List[object]]::new()
 $checks = [System.Collections.Generic.List[object]]::new()
+$apiUri = [uri]$ApiBaseUrl
+if (-not $apiUri.IsLoopback -or $apiUri.Scheme -ne "http") {
+    throw "The Desktop snapshot requires a loopback HTTP API URL."
+}
 
 function Add-Check {
     param(
@@ -84,34 +89,21 @@ try {
     Add-ReadOnlySnapshot "api_ready" "FAIL" $apiEvidence
 }
 
-$dockerAvailable = $false
-$containerLines = @()
-try {
-    $dockerCommand = Get-Command docker -ErrorAction Stop
-    $containerLines = @(& $dockerCommand.Source ps -a --filter "name=aura-desktop-postgres-1" --format "{{.Names}}|{{.Status}}|{{.Ports}}" 2>&1)
-    $dockerExitCode = $LASTEXITCODE
-    if ($dockerExitCode -eq 0) {
-        $dockerAvailable = $true
-        $containerEvidence = if ($containerLines.Count) { $containerLines -join "; " } else { "Docker CLI reachable; Kuractus PostgreSQL container is not running (legacy container ID retained)" }
-        Add-ReadOnlySnapshot "kuractus_postgres_container" $(if ($containerLines.Count -and ($containerLines -join " ") -match "healthy") { "PASS" } elseif ($containerLines.Count) { "FAIL" } else { "FAIL" }) $containerEvidence
-    } else {
-        Add-ReadOnlySnapshot "kuractus_postgres_container" "UNAVAILABLE" "Docker CLI returned exit code $dockerExitCode"
-    }
-} catch {
-    Add-ReadOnlySnapshot "kuractus_postgres_container" "UNAVAILABLE" "Docker CLI or engine could not be queried: $($_.Exception.GetType().Name)"
-}
+$dbFile = Test-Path -LiteralPath (Join-Path $DataDirectory "kuractus.sqlite3") -PathType Leaf
+$checkpointFile = Test-Path -LiteralPath (Join-Path $DataDirectory "checkpoints\aura_checkpoints.db") -PathType Leaf
+Add-ReadOnlySnapshot "sqlite_storage" $(if ($dbFile -and $checkpointFile) { "PASS" } else { "UNAVAILABLE" }) "applicationDatabase=$dbFile; checkpointDatabase=$checkpointFile"
 
 $listeners = @()
 $listenerQueryAvailable = $false
 try {
-    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -in @(17890, 15432) } | ForEach-Object {
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $apiUri.Port } | ForEach-Object {
         [pscustomobject]@{ localAddress = $_.LocalAddress; localPort = $_.LocalPort; processId = $_.OwningProcess }
     })
     $listenerQueryAvailable = $true
     $listenerEvidence = if ($listeners.Count) {
         ($listeners | ForEach-Object { "$($_.localAddress):$($_.localPort)/pid=$($_.processId)" }) -join "; "
     } else {
-        "no Kuractus runtime listeners on ports 17890 or 15432"
+        "no Kuractus API listener on port $($apiUri.Port)"
     }
     Add-ReadOnlySnapshot "kuractus_port_listeners" "PASS" $listenerEvidence
 } catch {
@@ -136,16 +128,17 @@ if ($BackupPath) {
         try {
             $entryNames = @($archive.Entries | ForEach-Object FullName)
             $manifestEntry = $archive.GetEntry("manifest.json")
-            $databaseEntry = $archive.GetEntry("database/aura.dump")
-            $unsafeNames = @($entryNames | Where-Object { $_ -match '(?i)(^|/)(credentials?|mcp_servers\.json|\.env|api[_-]?token|provider[_-]?key)(/|$|\.)' })
+            $databaseEntry = $archive.GetEntry("database/kuractus.sqlite3")
+            $checkpointEntry = $archive.GetEntry("database/aura_checkpoints.db")
+            $unsafeNames = @($entryNames | Where-Object { $_ -match '(?i)(^|/)(credentials?|\.env|api[_-]?token|provider[_-]?key)(/|$|\.)' })
             $manifestValid = $false
-            if ($manifestEntry) {
+            if ($manifestEntry -and $manifestEntry.Length -le 2MB) {
                 $reader = [System.IO.StreamReader]::new($manifestEntry.Open())
                 try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
-                $manifestValid = ($manifest.format -eq "aura-desktop-backup" -and $manifest.format_version -eq 1)
+                $manifestValid = ($manifest.format -eq "kuractus-desktop-backup" -and $manifest.backup_format_version -in @(2, 3))
             }
-            $backupStructure = if ($manifestValid -and $databaseEntry -and $unsafeNames.Count -eq 0) { "PASS" } else { "FAIL" }
-            Add-ReadOnlySnapshot "backup_archive_structure" $backupStructure "manifestValid=$manifestValid; databaseDumpPresent=$([bool]$databaseEntry); forbiddenEntryNames=$($unsafeNames.Count); memberCount=$($entryNames.Count)"
+            $backupStructure = if ($manifestValid -and $databaseEntry -and $checkpointEntry -and $unsafeNames.Count -eq 0) { "PASS" } else { "FAIL" }
+            Add-ReadOnlySnapshot "backup_archive_structure" $backupStructure "manifestValid=$manifestValid; appDb=$([bool]$databaseEntry); checkpointDb=$([bool]$checkpointEntry); forbiddenEntryNames=$($unsafeNames.Count); memberCount=$($entryNames.Count)"
         } finally {
             $archive.Dispose()
         }
@@ -160,25 +153,24 @@ if ($listenerQueryAvailable -and $listeners.Count) {
     $loopbackOnly = @($listeners | Where-Object { $_.localAddress -notin @("127.0.0.1", "::1") }).Count -eq 0
 }
 
-$d1Status = if (-not $appFile -or -not $appProcesses.Count -or -not $apiReady) { "FAIL" } else { "BLOCKED" }
-$d1Blocker = if ($d1Status -eq "FAIL") { "installed process or ready API is missing" } else { "Start Menu launch and visible production UI require an isolated VM check" }
-Add-Check "D1 fresh install and runtime" $d1Status "installedApp=$([bool]$appFile); processCount=$($appProcesses.Count); $apiEvidence" $d1Blocker
-Add-Check "D2 tray, quit, relaunch, persistence" "BLOCKED" "no process or window actions were performed" "requires an isolated Windows VM/session; primary desktop is excluded"
-Add-Check "D3 connected folder and selected file flow" "BLOCKED" "metadata/index/file-access unit tests run in Windows CI" "select/send interaction requires an isolated UI test session"
-Add-Check "D4 Windows notifications" "BLOCKED" "notification settings and event UI were not exercised" "real OS toast delivery requires an isolated Windows session"
-Add-Check "D5 failure injection" "NOT TESTED" "read-only Docker/API snapshot collected; no ports, processes, or containers were altered" "port conflict, API termination, and Docker outage scenarios need isolated fixtures"
-Add-Check "D6 backup and restore" $(if ($backupStructure -eq "PASS") { "BLOCKED" } elseif ($BackupPath) { "FAIL" } else { "BLOCKED" }) "backup structure=$backupStructure; no restore or uninstall was attempted" "restore/uninstall persistence requires disposable profile, volume, and VM"
-$d7Status = if ($listenerQueryAvailable -and $listeners.Count -and -not $loopbackOnly) { "FAIL" } else { "BLOCKED" }
+Add-Check "D1 fresh install and runtime" "NOT VERIFIED" "installedApp=$([bool]$appFile); processCount=$($appProcesses.Count); $apiEvidence" "fresh install and first launch require an isolated Windows profile"
+Add-Check "D2 tray, quit, relaunch, persistence" "NOT VERIFIED" "read-only process snapshot collected" "requires an isolated Windows UI session"
+Add-Check "D3 connected folder and selected file flow" "NOT VERIFIED" "file interaction requires an installed UI session" "use a disposable folder and select text in the installed UI"
+Add-Check "D4 Windows notifications" "NOT VERIFIED" "notification delivery requires an interactive Windows session" "enable notifications in an isolated Windows profile"
+Add-Check "D5 failure recovery" "NOT VERIFIED" "read-only API and SQLite snapshot collected" "inject a port conflict or sidecar failure in an isolated profile"
+Add-Check "D6 backup and restore" "NOT VERIFIED" "backup structure=$backupStructure" "restore into a second isolated profile and compare the data"
+$d7Status = if ($listenerQueryAvailable -and $listeners.Count -and -not $loopbackOnly) { "FAIL" } else { "NOT VERIFIED" }
 Add-Check "D7 security and loopback" $d7Status "listenerQueryAvailable=$listenerQueryAvailable; listenerCount=$($listeners.Count); loopbackOnly=$loopbackOnly" "loopback snapshot is limited to running listeners; full filesystem, renderer, and credential verification is separate"
 
 $finishedAt = Get-Date
 $report = [pscustomobject]@{
-    schemaVersion = 1
+    schemaVersion = 2
     startedAt = $startedAt.ToString("o")
     finishedAt = $finishedAt.ToString("o")
     appVersion = $appVersion
     apiReady = $apiReady
-    dockerAvailable = $dockerAvailable
+    sqliteDatabasePresent = $dbFile
+    checkpointDatabasePresent = $checkpointFile
     listeners = $listeners
     snapshotChecks = $snapshotChecks
     checks = $checks

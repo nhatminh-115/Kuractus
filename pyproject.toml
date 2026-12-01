@@ -1,6 +1,6 @@
 [project]
 name = "kuractus"
-version = "0.2.0"
+version = "0.3.0"
 description = "Kuractus — Personal Intelligence Workspace"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,12 +20,12 @@ dependencies = [
     "python-multipart>=0.0.12",
     "mcp>=2.0.0",
     "jsonschema>=4.26.0",
-    "docker>=7.0.0",
     "pypdf>=4.0.0",
     "tzdata>=2025.1",
 ]
 
 [project.optional-dependencies]
+sandbox = ["docker>=7.0.0"]
 dev = [
     "pytest>=8.3.3",
     "pytest-asyncio>=0.24.0",
@@ -40,6 +40,9 @@ build-backend = "setuptools.build_meta"
 where = ["."]
 include = ["app*"]
 exclude = ["docker*", "workspace*", "migrations*", "tests*", "docs*", "scripts*"]
+
+[tool.setuptools.package-data]
+"app.orchestrator" = ["skills/*.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

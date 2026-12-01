@@ -3,6 +3,9 @@
 import json
 import time
 from typing import Any, Dict, List, Optional
+import jsonschema
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphInterrupt
 from langgraph.types import interrupt
@@ -10,7 +13,7 @@ from sqlalchemy import select
 
 from app.approvals.policy import PermissionDecision, permission_policy
 from app.approvals.service import ApprovalService
-from app.core.errors import ContextSelectionError, WorkspaceEscapeError
+from app.core.errors import ContextSelectionError, ToolError, WorkspaceEscapeError
 from app.core.logging import logger
 from app.core.settings import settings
 from app.db.models import RoutingConfirmationModel, RunModel, RunStatus
@@ -38,8 +41,11 @@ from app.models.base import ChatMessage, ModelRequest, ModelRole, RoutingContext
 from app.models.router import ModelRouter, model_router
 from app.observability.tracer import TraceService
 from app.orchestrator.state import AgentState
+from app.orchestrator.task_policy import ExecutionConstraints
+from app.orchestrator.task_skills import CONTROLS, PREPARE_TASK, VERIFY_STEP, prepare_task, scoped_tool_names, skill_catalog, verify_step
+from app.research.models import ResearchState
 
-from app.tools.base import RiskLevel
+from app.tools.base import RiskLevel, Tool, ToolResult
 from app.capabilities.registry import UnresolvedCapabilitiesError
 from app.tools.registry import ToolRegistry, tool_registry
 
@@ -123,10 +129,11 @@ def _retrieved_context_message(retrieved_context: list[str]) -> Optional[str]:
 def _build_model_messages(
     state: AgentState,
     retrieved_context: list[str] | None = None,
+    task_instruction: str = "",
 ) -> List[ChatMessage]:
     """Build policy and conversation messages, keeping retrieved content out of system role."""
     chat_messages = [
-        ChatMessage(role=ModelRole.SYSTEM, content=_root_system_instruction())
+        ChatMessage(role=ModelRole.SYSTEM, content=_root_system_instruction() + task_instruction)
     ]
     state_messages = list(state.get("messages", []))
     context_message = _retrieved_context_message(
@@ -274,6 +281,10 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
         if not project_name or db is None:
             raise ContextSelectionError("Selected workspace context requires a project-scoped database session.")
         compiled_context = await WorkspaceContextCompiler(db).compile(project_name, selected_object_ids)
+        if (state.get("execution_constraints") or {}).get("no_files") and any(
+            item.object_type == "file_reference" for item in compiled_context.objects
+        ):
+            raise ContextSelectionError("This turn disallows file access. Remove file references from its selected context.")
         if (
             compiled_context.privacy_requirement
             or compiled_context.required_capabilities
@@ -604,6 +615,50 @@ def _available_context_capabilities(
     return available
 
 
+def _constraints(state: AgentState) -> ExecutionConstraints:
+    controls = state.get("execution_constraints") or {}
+    return ExecutionConstraints.model_validate(controls).model_copy(update={
+        "local_only": controls.get("local_only", False) or _state_privacy_policy(state) in {"local_only", "confidential"},
+    })
+
+
+def _authorized_tool(state: AgentState, registry: ToolRegistry, name: str) -> Tool | None:
+    tool = registry.get(name)
+    if tool is None or _constraints(state).blocks(tool):
+        return None
+    if state.get("autonomous_task"):
+        required_names = (state.get("metadata") or {}).get("required_tool_names", [])
+        if name not in scoped_tool_names(state, registry) and name not in required_names:
+            return None
+    return tool
+
+
+def _active_control(state: AgentState, name: str):
+    if not state.get("autonomous_task") or (name == VERIFY_STEP.name and not (state.get("task_assessment") or {}).get("steps")):
+        return None
+    return CONTROLS.get(name)
+
+
+def _invalid_arguments(arguments: Any, schema: dict[str, Any]) -> str | None:
+    if not isinstance(arguments, dict):
+        return "Tool arguments must be a JSON object."
+    try:
+        if schema:
+            jsonschema.validate(arguments, schema, registry=Registry())
+    except jsonschema.ValidationError:
+        return "Tool arguments do not match the declared schema."
+    except (jsonschema.SchemaError, Unresolvable):
+        return "The registered tool schema is invalid."
+    return None
+
+
+def _permission(state: AgentState, tool: Tool) -> PermissionDecision:
+    names = (state.get("metadata") or {}).get("require_approval_for", [])
+    if _constraints(state).approval_required or (isinstance(names, list) and tool.name in names):
+        return PermissionDecision.REQUIRES_APPROVAL
+    return permission_policy.evaluate(tool.required_capabilities, tool.risk_level.value)
+
+
 async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Invoke the model layer to plan, answer, or decide on tool execution."""
     services = _get_services(config)
@@ -624,9 +679,24 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         item for item in context_candidates if item.explicitly_selected or item.required
     ])
     mandatory_context = [render_context_item(item) for item in mandatory_candidates]
-    chat_messages = _build_model_messages(state, mandatory_context)
+    assessment = state.get("task_assessment") or {}
+    task_instruction = ""
+    if state.get("autonomous_task"):
+        task_instruction = "\n\n" + skill_catalog(registry)
+        task_instruction += "\nRuntime limits: " + _constraints(state).model_dump_json()
+        if assessment:
+            statuses = ", ".join(f"{index}: {step['status']}" for index, step in enumerate(assessment["steps"], 1))
+            task_instruction += "\nRecorded plan status: " + (statuses or "no plan")
+    chat_messages = _build_model_messages(state, mandatory_context, task_instruction)
 
-    tool_defs = registry.get_tool_definitions()
+    tool_defs = [
+        definition for definition in registry.get_tool_definitions()
+        if _authorized_tool(state, registry, definition.name)
+    ]
+    if state.get("autonomous_task"):
+        tool_defs.append(PREPARE_TASK)
+        if assessment.get("steps"):
+            tool_defs.append(VERIFY_STEP)
 
     # This is checkpointed run state; keep decisions scoped to this execution.
     # Temporary approval must never mutate a persisted routing profile.
@@ -637,7 +707,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     rc_dict = meta.get("routing_context_dict") or state.get("routing_context_dict")
     if rc_dict:
         routing_ctx = RoutingContext(**rc_dict)
-        routing_ctx.requires_tools = routing_ctx.requires_tools or bool(tool_defs)
+        routing_ctx.requires_tools = routing_ctx.requires_tools or bool(tool_defs and (not state.get("autonomous_task") or assessment))
     else:
         # Fallback for older tests / runs without pre-resolved profiles
         routing_ctx = RoutingContext(
@@ -655,6 +725,12 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             run_id=state["run_id"],
             requires_tools=bool(tool_defs) or bool(meta.get("requires_tools") or delegation.get("requires_tools")),
         )
+    if assessment:
+        routing_ctx.complexity = assessment["complexity"]
+        if assessment.get("skills"):
+            routing_ctx.task_type = assessment["skills"][0]
+    if state.get("autonomous_task"):
+        routing_ctx.require_verified_tools = True
 
     # Keep an approved route for later model calls in this run only.
     # Delegated children resolve their own role policy and confirmation.
@@ -795,10 +871,15 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     if hasattr(privacy_value, "value"):
         privacy_value = privacy_value.value
     project_name = state.get("project_name") or meta.get("project_name")
-    base_messages = _build_model_messages(state, [])
+    if state.get("autonomous_task") and not routing_ctx.requires_tools:
+        provider_metadata = router.get_provider_metadata(selection.provider_name)
+        if provider_metadata and provider_metadata.tool_support.get(selection.model_name) != "supported":
+            tool_defs = []
+            task_instruction = "\n\nThis model has no verified tool support. Answer directly when possible and disclose any action or check you cannot perform."
+    base_messages = _build_model_messages(state, [], task_instruction)
     estimator = create_token_estimator(selection.model_name)
     fixed_input_tokens = _estimate_prompt_tokens(base_messages, tool_defs, selection.model_name)
-    empty_context_messages = _build_model_messages(state, [""])
+    empty_context_messages = _build_model_messages(state, [""], task_instruction)
     context_wrapper_tokens = max(
         0,
         _estimate_prompt_tokens(empty_context_messages, tool_defs, selection.model_name) - fixed_input_tokens,
@@ -842,7 +923,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                 project_id=project_name if isinstance(project_name, str) else None,
                 available_capabilities=available_capabilities,
             )
-            chat_messages = _build_model_messages(state, context_package.rendered_context)
+            chat_messages = _build_model_messages(state, context_package.rendered_context, task_instruction)
             final_estimate = _estimate_prompt_tokens(chat_messages, tool_defs, selection.model_name)
             margin = context_package.manifest.budget.safety_margin_tokens
             if final_estimate + reserved_output_tokens + margin <= effective_context_window:
@@ -928,20 +1009,6 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             },
         )
 
-        await trace_service.record_event(
-            run_id=state["run_id"],
-            session_id=state["session_id"],
-            event_type="reasoning_effort_selected",
-            payload={
-                "policy_mode": routing_ctx.reasoning_policy.value if hasattr(routing_ctx.reasoning_policy, "value") else str(routing_ctx.reasoning_policy) if routing_ctx.reasoning_policy else None,
-                "configured_bounds": {
-                    "min": routing_ctx.reasoning_effort_min.value if hasattr(routing_ctx.reasoning_effort_min, "value") else str(routing_ctx.reasoning_effort_min) if routing_ctx.reasoning_effort_min else None,
-                    "max": routing_ctx.reasoning_effort_max.value if hasattr(routing_ctx.reasoning_effort_max, "value") else str(routing_ctx.reasoning_effort_max) if routing_ctx.reasoning_effort_max else None,
-                },
-                "selected_effort": selection.reasoning_effort_selected,
-            },
-        )
-
         if routing_ctx.fallback_policy:
             fb_val = routing_ctx.fallback_policy.value if hasattr(routing_ctx.fallback_policy, "value") else str(routing_ctx.fallback_policy)
             if fb_val != "none":
@@ -1000,6 +1067,22 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     model_duration_ms = max(0, round((time.perf_counter() - model_started_at) * 1000))
     if trace_service:
         usage = response.usage
+        reported_effort = response.applied_reasoning
+        if reported_effort is None and selection.reasoning_effort_selected in {"fixed_by_model", "unsupported", "unknown"}:
+            reported_effort = selection.reasoning_effort_selected
+        await trace_service.record_event(
+            run_id=state["run_id"],
+            session_id=state["session_id"],
+            event_type="reasoning_effort_selected",
+            payload={
+                "policy_mode": routing_ctx.reasoning_policy.value if routing_ctx.reasoning_policy else None,
+                "configured_bounds": {
+                    "min": routing_ctx.reasoning_effort_min.value if routing_ctx.reasoning_effort_min else None,
+                    "max": routing_ctx.reasoning_effort_max.value if routing_ctx.reasoning_effort_max else None,
+                },
+                "selected_effort": reported_effort,
+            },
+        )
         await trace_service.record_event(
             run_id=state["run_id"],
             session_id=state["session_id"],
@@ -1020,7 +1103,33 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
 
     messages = list(state.get("messages", []))
 
+    if response.finish_reason in {"length", "error"}:
+        return {
+            "final_response": "The model did not finish its response. Any incomplete tool calls were discarded.",
+            "execution_status": RunStatus.FAILED.value,
+            "termination_reason": "incomplete_model_response",
+            "tool_requests": [],
+            "metadata": meta,
+        }
+
     if response.tool_calls:
+        call_ids = [call.id for call in response.tool_calls]
+        previous_ids = {
+            call["id"] for message in messages for call in message.get("tool_calls") or []
+        }
+        if (
+            len(call_ids) != len(set(call_ids)) or set(call_ids) & previous_ids
+            or any(not call_id for call_id in call_ids)
+            or state.get("total_tool_calls", 0) + len(call_ids) > state.get("max_tool_calls", 25)
+            or (state.get("autonomous_task") and len(call_ids) > 1 and any(call.name == "delegate_task" for call in response.tool_calls))
+        ):
+            return {
+                "final_response": "The model returned invalid tool calls or exceeded the tool budget.",
+                "execution_status": RunStatus.FAILED.value,
+                "termination_reason": "invalid_tool_request",
+                "tool_requests": [],
+                "metadata": meta,
+            }
         formatted_calls = [
             {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
             for tc in response.tool_calls
@@ -1053,6 +1162,15 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             "execution_status": RunStatus.FAILED.value,
             "termination_reason": "empty_model_response",
             "errors": [*state.get("errors", []), "empty_model_response"],
+            "metadata": meta,
+        }
+
+    planned_steps = assessment.get("steps", [])
+    if any(step["status"] != "verified" for step in planned_steps):
+        return {
+            "final_response": "Some plan steps could not be verified.\n\n" + response_text,
+            "execution_status": RunStatus.FAILED.value,
+            "termination_reason": "incomplete_verification",
             "metadata": meta,
         }
 
@@ -1106,17 +1224,19 @@ async def route_decision_node(state: AgentState, config: Optional[RunnableConfig
     tool_approvals = dict(state.get("tool_approvals", {}))
 
     # 1. Mark all AUTOMATIC tool calls as auto-authorized
-    require_approval_for = (state.get("metadata") or {}).get("require_approval_for", [])
     for tc in tool_requests:
         cid = tc.get("id", "")
         if cid not in tool_approvals:
-            tool = registry.get(tc["name"])
-            risk_level = tool.risk_level.value if tool else RiskLevel.HIGH.value
-            capabilities = tool.required_capabilities if tool else []
-            if tc["name"] in require_approval_for:
-                decision = PermissionDecision.REQUIRES_APPROVAL
-            else:
-                decision = permission_policy.evaluate(capabilities, risk_level)
+            tool = _authorized_tool(state, registry, tc["name"])
+            control = _active_control(state, tc["name"])
+            if not tool and not control:
+                tool_approvals[cid] = {"status": "blocked", "error": "Tool is outside the active scope."}
+                continue
+            schema = control.parameters if control else tool.parameters_schema
+            if error := _invalid_arguments(tc.get("arguments"), schema):
+                tool_approvals[cid] = {"status": "blocked", "error": error}
+                continue
+            decision = PermissionDecision.AUTOMATIC if control else _permission(state, tool)
             if decision == PermissionDecision.AUTOMATIC:
                 tool_approvals[cid] = {"status": "auto", "arguments": tc["arguments"]}
 
@@ -1129,7 +1249,8 @@ async def route_decision_node(state: AgentState, config: Optional[RunnableConfig
             target_tc = tc
             tool = registry.get(tc["name"])
             target_risk_level = tool.risk_level.value if tool else RiskLevel.HIGH.value
-            if tc["name"] in require_approval_for:
+            required_approvals = (state.get("metadata") or {}).get("require_approval_for", [])
+            if _constraints(state).approval_required or (isinstance(required_approvals, list) and tc["name"] in required_approvals):
                 target_risk_level = RiskLevel.HIGH.value
             break
 
@@ -1290,6 +1411,9 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
     tool_results = []
     errors = list(state.get("errors", []))
     messages = list(state.get("messages", []))
+    assessment = dict(state.get("task_assessment") or {})
+    research_state = state.get("research_state")
+    successful_observations = list(state.get("successful_observations", []))
 
     for tc in tool_requests:
         cancellation = await _cancellation_result(state, services)
@@ -1305,13 +1429,15 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
         approval_info = tool_approvals.get(tool_call_id, {})
         approval_status = approval_info.get("status")
 
-        tool = registry.get(tool_name)
-        risk_level = tool.risk_level.value if tool else RiskLevel.HIGH.value
-        capabilities = tool.required_capabilities if tool else []
-        decision = permission_policy.evaluate(capabilities, risk_level)
+        tool = _authorized_tool(state, registry, tool_name)
+        control = _active_control(state, tool_name)
+        decision = _permission(state, tool) if tool else PermissionDecision.AUTOMATIC
+        tool_input = approval_info.get("arguments", tc["arguments"]) if approval_status == "edited" else tc["arguments"]
+        schema = control.parameters if control else tool.parameters_schema if tool else None
+        invalid_arguments = _invalid_arguments(tool_input, schema) if schema is not None else None
 
         # Defense-in-depth: If tool requires approval, check its explicit approval status
-        if decision == PermissionDecision.REQUIRES_APPROVAL:
+        if approval_status == "rejected" or (decision == PermissionDecision.REQUIRES_APPROVAL and invalid_arguments is None):
             if approval_status == "rejected":
                 error_msg = f"Action for tool '{tool_name}' (call_id: {tool_call_id}) was rejected by user. Tool execution cancelled."
                 result_payload = {
@@ -1356,12 +1482,6 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                 })
                 continue
 
-            # Tool is authorized: if edited, use the edited arguments!
-            tool_input = approval_info.get("arguments", tc["arguments"])
-        else:
-            # Auto-permitted tool
-            tool_input = tc["arguments"]
-
         if trace_service:
             await trace_service.record_event(
                 run_id=state["run_id"],
@@ -1370,11 +1490,14 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                 payload={"tool": tool_name, "arguments": tool_input, "tool_call_id": tool_call_id},
             )
 
-        if not tool:
+        if not tool and not control:
             error_category = "tool_failure"
-            error_msg = f"Tool '{tool_name}' not found."
+            error_msg = f"Tool '{tool_name}' is unavailable in the active scope."
             result_payload = {"success": False, "output": "", "error": error_msg, "error_category": error_category}
             errors.append(error_msg)
+        elif invalid_arguments:
+            errors.append(invalid_arguments)
+            result_payload = {"success": False, "output": "", "error": invalid_arguments, "error_category": "invalid_arguments"}
         else:
             try:
                 tool_context = {
@@ -1383,13 +1506,37 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                     "tool_call_id": tool_call_id,
                     "db": services.get("db"),
                     "services": services,
-                    "research_state": state.get("research_state"),
+                    "research_state": research_state,
                     "metadata": state.get("metadata"),
+                    "execution_constraints": _constraints(state).model_dump(),
                 }
                 if tool_name == "delegate_task":
                     # Delegation scope is authoritative runtime context, never a model argument.
                     tool_context["project_name"] = state.get("project_name")
-                result = await tool.execute(tool_input, context=tool_context)
+                if control:
+                    control_state = {**state, "task_assessment": assessment, "successful_observations": successful_observations}
+                    if control.name == PREPARE_TASK.name:
+                        assessment, output = prepare_task(control_state, tool_input, registry)
+                        if "research" in assessment["skills"] and research_state is None:
+                            research_state = ResearchState().to_dict()
+                    else:
+                        assessment = verify_step(control_state, tool_input)
+                        output = "Plan updated."
+                    result = ToolResult(success=True, output=output)
+                    if trace_service:
+                        await trace_service.record_event(
+                            run_id=state["run_id"], session_id=state["session_id"],
+                            event_type="task_prepared" if control.name == PREPARE_TASK.name else "task_step_recorded",
+                            payload=assessment,
+                        )
+                else:
+                    if tool_name == "delegate_task" and state.get("autonomous_task") and (
+                        tool_input.get("specialist_name") not in assessment.get("skills", [])
+                    ):
+                        raise ToolError("Load the specialist's skill before delegating work to it.")
+                    result = await tool.execute(tool_input, context=tool_context)
+                    if state.get("autonomous_task") and result.success:
+                        successful_observations.append(tool_call_id)
                 error_cat = None
                 if not result.success:
                     if "ACCESS DENIED" in (result.error or ""):
@@ -1405,6 +1552,9 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                     "error_category": error_cat,
                     "metadata": result.metadata,
                 }
+            except ToolError as e:
+                errors.append(e.message)
+                result_payload = {"success": False, "output": "", "error": e.message, "error_category": "tool_failure"}
             except WorkspaceEscapeError as e:
                 error_cat = "permission_failure"
                 errors.append(f"permission_failure: {e}")
@@ -1432,6 +1582,8 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
 
         # Append canonical tool message
         tool_content = result_payload["output"] if result_payload["success"] else f"Error ({result_payload.get('error_category', 'tool_failure')}): {result_payload['error']}"
+        if state.get("autonomous_task") and tool and result_payload["success"]:
+            tool_content = f"Observation ID: {tool_call_id}\n{tool_content}"
         messages.append({
             "role": "tool",
             "name": tool_name,
@@ -1466,7 +1618,9 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
         "errors": errors,
         "total_tool_calls": total_tool_calls,
         "consecutive_failures": consecutive_failures,
-        "research_state": state.get("research_state"),
+        "research_state": research_state,
+        "task_assessment": assessment,
+        "successful_observations": successful_observations,
     }
 
 
