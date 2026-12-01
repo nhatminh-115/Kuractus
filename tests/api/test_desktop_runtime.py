@@ -116,7 +116,19 @@ async def test_desktop_memory_reindex_keeps_old_data_on_failure_and_resumes_in_b
         assert (await client.post(path)).json()["updated"] == 0
 
 
-@pytest.mark.parametrize(("outcome", "expected"), [(200, 200), (401, 502), (429, 429), ("malformed", 502), ("timeout", 504)])
+@pytest.mark.parametrize(("outcome", "expected"), [
+    (200, 200),
+    (400, 502),
+    (401, 502),
+    (422, 502),
+    (429, 429),
+    (432, 402),
+    (433, 402),
+    (434, 503),
+    (503, 503),
+    ("malformed", 502),
+    ("timeout", 504),
+])
 def test_desktop_tavily_connection_is_authenticated_and_sanitized(monkeypatch, outcome, expected):
     from app.web_search.provider import TavilySearch
     from app.api.routes import desktop
