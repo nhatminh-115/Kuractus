@@ -137,7 +137,7 @@ class OpenAICompatibleProvider(ModelProvider):
                 if response.status_code >= 400:
                     raise ProviderError(
                         f"Provider {self._name} returned status {response.status_code}.",
-                        details={"status_code": response.status_code},
+                        details={"provider": self._name, "status_code": response.status_code},
                     )
 
                 data = response.json()
@@ -188,10 +188,19 @@ class OpenAICompatibleProvider(ModelProvider):
                     applied_reasoning=request.selected_reasoning if effort is not None else None,
                 )
         except httpx.RequestError as error:
-            if deepseek and isinstance(error, httpx.TimeoutException):
-                raise ProviderError("The DeepSeek request timed out.") from None
+            if isinstance(error, httpx.TimeoutException):
+                raise ProviderError(
+                    f"Request to provider {self._name} timed out.",
+                    details={"provider": self._name, "failure_kind": "timeout"},
+                ) from None
             logger.error("HTTP request to model provider '%s' failed.", self._name)
-            raise ProviderError(f"Connection to provider {self._name} failed.") from None
+            raise ProviderError(
+                f"Connection to provider {self._name} failed.",
+                details={"provider": self._name, "failure_kind": "connection"},
+            ) from None
         except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
-            raise ProviderError(f"Provider {self._name} returned an invalid completion or tool call.") from None
+            raise ProviderError(
+                f"Provider {self._name} returned an invalid completion or tool call.",
+                details={"provider": self._name, "failure_kind": "invalid_response"},
+            ) from None
 
