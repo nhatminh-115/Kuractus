@@ -1,378 +1,272 @@
-# Kuractus — Personal Intelligence Workspace
+# Kuractus
 
-> **Production-grade personal AI agent runtime with persistent memory, capability-based security, durable LangGraph orchestration, and native human-in-the-loop authorization.**
+> **A persistent personal AI workspace and governed agent runtime for long-running knowledge work.**
 
-The product vision, v1 objectives, release acceptance criteria, and finite roadmap are defined in [Kuractus Product Vision and Personal v1 Roadmap](docs/PRODUCT_VISION_AND_V1_ROADMAP.md).
+Kuractus brings a project-based workspace and a stateful AI execution runtime into one environment. It is designed for work that spans conversations and sessions: keeping project context connected, researching and organizing knowledge, producing useful artifacts, and delegating bounded tasks to models and tools without losing control of what the system can access or change.
 
----
+Rather than treating every chat as an isolated prompt, Kuractus connects conversations, selected context, workspace objects, research, notes, automations, and execution history into persistent state that can be inspected and recovered.
 
-## Architecture Overview
-
-Kuractus is designed as a stateful, predictable operating process rather than an ephemeral completion chatbot.
-
-The web app presents a persistent workspace with **Home, Library, Notes, Study,
-Automations, and Projects**. A project is one reusable workspace tab; its
-Overview, Chat, Board, Split, and Files are views within that project. Chat and
-Board share the persisted project conversation graph. External Library files
-are referenced and indexed rather than moved into a Kuractus-managed vault.
-
-```
-                                      +---------------------------------------------+
-                                      |            FastAPI Gateway (/v1)            |
-                                      +---------------------------------------------+
-                                                             |
-                                                             v
-+------------------------+             +---------------------------------------------+
-|    PostgreSQL 16       |<----------->|        LangGraph Personal Orchestrator      |
-|  (Memory, Runs, Trace) |             |  (Checkpointer: AsyncSqliteSaver / Memory)   |
-+------------------------+             +---------------------------------------------+
-                                                |                   |             |
-                                                v                   v             v
-                                     +--------------------+ +---------------+ +------------------+
-                                     | ModelRouter (LLM)  | | MemoryService | | CapabilityEngine |
-                                     | (OpenAI/Mock/Local)| | (5-Tier Store)| | & Approval Layer |
-                                     +--------------------+ +---------------+ +------------------+
-                                                                                  |
-                                                                                  v
-                                                                      +-----------------------+
-                                                                      | Tool Runtime & Sandbox|
-                                                                      | (Strict Path Jail)    |
-                                                                      +-----------------------+
-```
-
-### Core Subsystems
-
-1. **Personal Orchestrator (LangGraph):**
-   - Pure state machine compiling discrete nodes: `load_context` -> `reason` -> `route_decision` -> `execute_tool` -> `verify_result` -> `update_memory`.
-   - **Durable Interruption:** Approval-gated actions call `interrupt()`, persisting LangGraph state to `AsyncSqliteSaver`. Kuractus resumes through `Command(resume=...)` using the run ID as the graph thread ID.
-   - **Canonical Message Schema:** True multi-turn conversation turns (`system`, `user`, `assistant(tool_calls=...)`, `tool(tool_call_id=...)`, `assistant`).
-
-2. **Multi-Tier Memory Architecture:**
-   - **Working Memory:** Active session conversation history and turn state.
-   - **Episodic Memory:** Structured chronological summaries of past turns and tool executions.
-   - **Semantic Memory:** Declarative knowledge base with vector embeddings (`pgvector`).
-   - **Profile Memory:** Persistent user preferences and identity facts.
-   - **Project Memory:** Contextual facts scoped to specific workspaces.
-
-3. **Capability & Human-in-the-Loop Approval:**
-   - Tools declare required capabilities (`filesystem.read`, `filesystem.write`, `shell.execute`).
-   - Low-risk read actions execute automatically; high-risk write/mutation actions trigger approval.
-   - Idempotent approval creation and single-terminal event guarantee.
-
-4. **Hardened Workspace Sandbox:**
-   - Confined strictly to `AURA_WORKSPACE_ROOT`.
-   - Rejects null bytes (`\0`), absolute path escapes, nested traversals (`../../`), and Windows junction/symlink escapes.
-
-5. **Observability & Audit Tracing:**
-   - Granular event timeline (`run_events` table) tracking `request_received`, `context_loaded`, `model_called`, `approval_requested`, `approval_granted`, `tool_executed`, `response_generated`, `memory_updated`, `run_completed`.
-   - Explicit failure categorization: `tool_failure`, `provider_failure`, `permission_failure`, `approval_rejection`, `graph_failure`.
+The product is designed primarily as a **single-person desktop workspace**. The Windows Desktop app stores application data locally by default. Hosted model providers and external research services are supported, but local storage does not imply that every inference or search stays on-device; privacy and routing policy govern those boundaries.
 
 ---
 
-## Quickstart & Setup
+## What Kuractus brings together
 
-### Prerequisites
-- Docker with the Docker Compose plugin for the all-in-one local application
-- Python 3.12+ and PostgreSQL with `pgvector` (or SQLite) for direct backend development
-- Node.js and npm for frontend development with Vite
+### A persistent workspace
 
-### Installation
-```powershell
-# Clone repository
-git clone https://github.com/nhatminh-115/Kuractus.git kuractus
-cd kuractus
+Kuractus organizes work around projects rather than isolated chat threads.
 
-# Create a Python 3.12 virtual environment
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+- **Home and Projects** provide an entry point into ongoing work.
+- Each project brings together **Overview, Conversation, Board, Split, and Files** views.
+- Conversation and Board operate on the same persisted project conversation graph. A user can branch a conversation from a selected message and keep the branch independent from its source.
+- **Library** references and indexes material without silently moving the user's external files into a Kuractus-owned vault.
+- **Notes** preserve durable knowledge, while **Study** turns supported findings into sessions and reviewable learning cards.
+- **Automations** provide scheduled and event-triggered workflows with persistent run history.
 
-# Install dependencies
-pip install -e .
-```
+### Context that stays scoped and inspectable
 
-### Configuration
-Create or modify `.env` (the setting is named `DATABASE_URL`):
-```env
-DATABASE_URL=sqlite+aiosqlite:///./aura.db
-AURA_WORKSPACE_ROOT=./workspace
-MODEL_PROVIDER=mock
-OPENAI_API_KEY=
-```
+Kuractus does not treat the entire workspace as one prompt.
 
-For hosted inference, set `MODEL_PROVIDER=openai` and put a real key in
-`OPENAI_API_KEY`. Keep it empty for mock or local-provider use; a placeholder
-string is treated as a configured credential by the model catalog.
-OpenAI-compatible chat requests use `MODEL_REQUEST_TIMEOUT_SECONDS` (60
-seconds by default, maximum 600) to accommodate slower local inference when
-needed.
+- Project and session scope are resolved before a run starts.
+- The Context Compiler assembles bounded context from conversation history, memory, and explicitly selected or linked workspace objects.
+- Context selection observes privacy classifications, source scope, model context budgets, and provenance.
+- Context Bridges and context sets make deliberate handoffs between saved workspace material and a new run.
+- Manual context compaction can reduce the context sent on a later turn without deleting the original conversation transcript.
 
-For PostgreSQL, set `DATABASE_URL` to a `postgresql+asyncpg://...` URL. The
-included Docker Compose file builds the React frontend into the API image, starts
-PostgreSQL and the API service, serves the frontend from the same origin, applies
-Alembic migrations to `head`, and then starts the API. This automatic migration
-step is scoped to the single-service Compose setup; deployments using the image
-directly should run `python -m alembic upgrade head` as a separate release step.
-Compose reads this `.env` file and forwards the model, embedding, research, and
-CORS settings to the API container. The model provider stays `mock` unless you
-configure a live provider. `OPENAI_API_KEY` is passed only to the API container;
-it is not available to the web app. For Ollama or LM Studio running on the host,
-set `OLLAMA_BASE_URL` or `LMSTUDIO_BASE_URL` to a `host.docker.internal` URL;
-Compose maps that hostname to the host so discovery keeps these providers
-classified as local. After changing provider settings, recreate the API container with
-`docker compose up -d --force-recreate aura-app` so it receives the new values.
-Compose persists PostgreSQL data, LangGraph checkpoints, and sandbox workspace
-files in separate named volumes (`postgres_data`, `checkpoint_data`, and
-`workspace_data`). The database and checkpoint are required to restore a
-durable run; include all three volumes to recover the full workspace.
+### A governed agent runtime
 
-For a production-style local run with the browser interface, start the stack with:
+Kuractus uses a **single root orchestrator** to coordinate model reasoning, tool execution, and bounded specialist work.
 
-```powershell
-docker compose up -d --build
-```
+- A provider-neutral Model Router resolves model calls using routing profiles, provider capabilities, and execution constraints.
+- The root runtime can answer directly or follow an ordered plan that uses scoped tools and specialist child runs.
+- Coding and Research specialists inherit the parent run's scope and limits; they are not an unrestricted peer-agent swarm.
+- A capability registry and permission policy control which tools are available and under what conditions.
+- Consequential operations can pause for explicit approval and resume from the saved execution state.
 
-Then open `http://localhost:8000`. The API container serves both the built Kuractus UI
-and its `/v1` API, so a separate Vite server is not needed for this setup. Stop the
-services with `docker compose down`; named data volumes remain available for the
-next start.
+### Research, learning, and artifacts
 
-Create and verify a point-in-time archive of all three stores with
-[`scripts/backup_compose.py`](scripts/backup_compose.py). See
-[`docs/compose-backup.md`](docs/compose-backup.md) for the restore procedure.
-When running directly against the default local SQLite configuration, use
-[`scripts/backup_local.py`](scripts/backup_local.py) instead; see
-[`docs/local-backup.md`](docs/local-backup.md) for its offline backup and
-restore procedure.
+- Research workflows can combine public web search with scholarly discovery from sources such as Semantic Scholar and arXiv, with Crossref used for bibliographic metadata fallback.
+- Research artifacts preserve source, evidence, claim, and provenance relationships in the workspace.
+- Research Radar provides a read-only view over saved research objects.
+- Verified findings can feed Study sessions, reflections, and reviewable learning cards.
+- Conversations support rich Markdown, code, tables, charts, Mermaid diagrams, file previews, and saved document artifacts.
+
+### Durable automations and execution history
+
+- A transactional event outbox and persistent scheduler support one-shot, recurring, and webhook-triggered work.
+- Runs retain their status, trace events, approval state, and checkpointed execution state.
+- Interrupted work can be recovered or resumed where the run's state and operation allow it.
+- Chat retries use stable turn identity to avoid accidentally executing an already-admitted turn twice.
+- Stop requests are cooperative: an in-flight model or tool call may finish before the runtime observes cancellation.
+- The Inspector and Board Execution Graph expose operational progress and safe diagnostics without turning hidden model reasoning into telemetry.
 
 ---
 
-## Running the Server
+## Architecture overview
 
-Start the FastAPI application with Uvicorn:
-```powershell
-$env:PYTHONPATH="."
-uvicorn app.api.server:app --host 127.0.0.1 --port 8000 --reload
+The diagram shows the main runtime boundaries and how workspace context, policy, tools, persistence, recovery, and observability interact. It is a conceptual map of the current implementation, not a sequence of every internal function call.
+
+```mermaid
+flowchart TB
+  subgraph CONTEXT["MEMORY & CONTEXT"]
+    direction LR
+    History["Conversation history"]
+    Memory["User and project memory"]
+    WorkspaceGraph["Workspace Object Graph<br/>selected Board items · notes · context links"]
+    Compiler["Context Compiler<br/>scope · privacy · token budget · provenance"]
+    History --> Compiler
+    Memory --> Compiler
+    WorkspaceGraph --> Compiler
+  end
+
+  subgraph GOVERNANCE["MODEL ROUTING & EXECUTION POLICY"]
+    direction LR
+    Router["ModelRouter<br/>provider and model selection"]
+    Constraints["Run constraints<br/>privacy · local-only · project scope"]
+    Capabilities["Capability registry<br/>tool scope and permission policy"]
+    Approval["Approval service<br/>approve · reject · edit"]
+  end
+
+  subgraph INTEGRATIONS["TOOLS & SPECIALIST RUNTIMES"]
+    direction LR
+    WorkspaceTools["Workspace tools<br/>files · artifacts · workspace objects"]
+    MCP["Configured MCP servers"]
+    Research["Web search and academic research"]
+    Sandbox["Optional Docker execution sandbox"]
+    Specialists["Bounded Coding and Research<br/>specialist child runs"]
+  end
+
+  UI["React and TypeScript workspace<br/>packaged in the Tauri Desktop app"]
+  API["FastAPI application API"]
+  Tauri["Tauri desktop shell<br/>supervises the native Python sidecar"]
+
+  UI --> API
+  Tauri -. process lifecycle .-> API
+  API --> Load["load_context"]
+
+  subgraph CORE["DURABLE AGENT RUNTIME · LANGGRAPH STATEGRAPH"]
+    direction LR
+    Load --> Reason["reason<br/>model invocation"]
+    Reason --> Decision["route_decision"]
+    Decision -->|Direct response| Update["update_memory"]
+    Decision -->|Tool or specialist work| Execute["execute_tool"]
+    Execute --> Observe["observe"]
+    Observe -->|Continue the task| Reason
+    Observe -->|Complete the task| Update
+  end
+
+  Compiler --> Load
+  Reason -. selected provider .-> Router
+  Constraints -. constrain context and execution .-> Compiler
+  Capabilities -. authorize tool calls .-> Execute
+  Execute -->|Approval required| Approval
+  Approval -->|Resume the same run| Execute
+
+  Execute --> WorkspaceTools
+  Execute --> MCP
+  Execute --> Research
+  Execute --> Sandbox
+  Execute --> Specialists
+  WorkspaceTools --> Observe
+  MCP --> Observe
+  Research --> Observe
+  Sandbox --> Observe
+  Specialists --> Observe
+
+  subgraph DATA["APPLICATION DATA & WORKSPACE STORAGE"]
+    direction LR
+    AppDB["Application database<br/>SQLite on Windows Desktop<br/>PostgreSQL for server deployments"]
+    Checkpoints["Separate LangGraph checkpoint store<br/>SQLite"]
+    LibraryFiles["Library file storage<br/>Desktop app storage or browser IndexedDB"]
+    Scheduler["Transactional event outbox<br/>persistent scheduler and webhook events"]
+  end
+
+  Update --> AppDB
+  WorkspaceGraph <--> AppDB
+  API <--> Scheduler
+  CORE -. checkpointed run state .-> Checkpoints
+  Approval -. pending approval state .-> Checkpoints
+  WorkspaceGraph -. file references .-> LibraryFiles
+
+  subgraph OPERATIONS["RECOVERY & OBSERVABILITY"]
+    direction LR
+    Recovery["Recovery and continuation<br/>resume · retry · cooperative Stop"]
+    Trace["Run trace and safe diagnostics"]
+    Inspector["Inspector and Board<br/>Execution Graph"]
+  end
+
+  Execute --> Trace
+  Observe --> Trace
+  Update --> Trace
+  Checkpoints --> Recovery
+  Recovery --> API
+  Trace --> Inspector
+
+  classDef teal fill:#102d2a,stroke:#36b99a,color:#e8fff8,stroke-width:1.5px;
+  classDef amber fill:#332617,stroke:#e8a23a,color:#fff4df,stroke-width:1.5px;
+  classDef blue fill:#142b3b,stroke:#55b8ec,color:#eaf7ff,stroke-width:1.5px;
+  classDef neutral fill:#20282b,stroke:#83949a,color:#f0f4f5,stroke-width:1.2px;
+
+  class History,Memory,WorkspaceGraph,Compiler,AppDB,LibraryFiles teal;
+  class Router,Constraints,Capabilities,Approval,Reason,Decision,Execute,Update,Checkpoints amber;
+  class MCP,Research,Sandbox,Specialists,Trace,Inspector blue;
+  class UI,API,Tauri,Load,Observe,WorkspaceTools,Scheduler,Recovery neutral;
 ```
 
-For frontend development with Vite hot reload, start the web app in a second terminal:
-```powershell
-cd web
-npm ci
-npm run dev
-```
+### How a run progresses
 
-Open `http://localhost:5173`. Vite proxies `/v1` requests to the API at
-`http://127.0.0.1:8000`.
+The root LangGraph StateGraph is built around a compact execution loop:
 
-The API and PostgreSQL ports in Docker Compose are also bound to loopback.
-`CORS_ALLOWED_ORIGINS` accepts a comma-separated list for the browser UI; its
-default allows the local Vite origins only. By default, Kuractus is an unauthenticated
-single-user local service and should stay on loopback. For a deployment that
-accepts network requests, configure a strong shared `AURA_API_TOKEN` with at
-least 32 ASCII characters matching [HTTP Bearer token syntax](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1), and TLS. Generate a
-random token with:
+1. **Load context** — resolve the current conversation, project scope, selected workspace context, and effective constraints.
+2. **Reason** — invoke the selected model through the provider-neutral routing layer.
+3. **Route the result** — either produce a direct response or continue with a tool-backed or delegated task.
+4. **Execute under policy** — validate the requested capability and tool scope; pause for approval when required.
+5. **Observe** — record the tool result and determine whether the task needs another reasoning step.
+6. **Update and persist** — save the outcome, workspace changes, and run events.
 
-    python -c "import secrets; print(secrets.token_urlsafe(32))"
-
-Store the generated value in the environment or a secret manager; do not commit
-it to Git. When configured, the token protects API, OpenAPI, and documentation routes,
-except automation webhook URLs, which keep using their own per-automation bearer
-secrets. `/health`, `/ready`, and CORS preflight remain available for probes
-and browser setup. When the production UI is packaged, its shell and static assets
-remain public so the token-entry dialog can load; the API, OpenAPI, and documentation
-routes stay protected. The web app asks for the token and keeps it in the current
-tab's session storage. The shared token is an access gate, not separate user
-identity or project isolation. Requests with bodies larger than 10 MiB are
-rejected with HTTP 413 before endpoint parsing. Responses under `/v1/` send
-`Cache-Control: no-store`, including authorization and validation errors, so
-browser and intermediary caches do not retain personal API responses.
-
-Before using sandbox execution, build the trusted local image once:
-```powershell
-docker build -t aura-coding-sandbox:latest -f docker/coding_sandbox.Dockerfile .
-```
-Kuractus does not pull a missing sandbox image automatically. If you set
-`AURA_SANDBOX_IMAGE`, build or provide that trusted image locally first.
-
-Interactive OpenAPI documentation is available at:
-- Swagger UI: `http://localhost:8000/docs`
-- ReDoc: `http://localhost:8000/redoc`
+A direct answer can finish without a tool call. Tool-backed work loops from observation back to reasoning until the task is complete or the run reaches a blocked, failed, cancelled, or approval-paused state.
 
 ---
 
-## Running Tests
+## Engineering foundations
 
-The test suite uses the development dependencies declared in `pyproject.toml`. In the active Python 3.12 environment, install that extra before running pytest:
+### Orchestration and delegation
 
-```powershell
-pip install -e ".[dev]"
-```
+- **LangGraph StateGraph** provides the root execution state machine and checkpoint integration.
+- The root orchestrator owns the effective project scope, privacy constraints, available capabilities, and final outcome.
+- Specialist runs are bounded children for work such as Coding and Research. They inherit the parent's execution boundaries and cannot recursively delegate.
+- Ordered task plans distinguish completed, pending, and blocked work. A tool-backed step is not treated as verified until its result has been observed.
 
-Run the complete test suite:
-```powershell
-pytest -v
-```
+### Context engineering and workspace graph
 
-Run specific test categories:
-```powershell
-# Unit tests
-pytest tests/unit/ -v
+- Workspace objects represent durable conversations, notes, context handoffs, context sets, branches, research artifacts, learning objects, and execution provenance where supported.
+- Explicit edges describe relationships and context flow. Board layout is stored separately from semantic relationships.
+- The Context Compiler applies project scope, explicit selection, privacy classification, source limits, and token budgets before model invocation.
+- A provenance manifest records which workspace objects informed a run.
+- Context compaction changes the context used by a later request; it does not rewrite or delete the original transcript.
 
-# Integration tests (including restart durability across processes)
-pytest tests/integration/ -v
+### Model routing and tool governance
 
-# End-to-end flows
-pytest tests/e2e/ -v
-```
+- Routing profiles can be resolved at system, project, and session scope, with per-message or temporary overrides where supported.
+- Provider capability metadata distinguishes supported, unsupported, and unknown capabilities. Autonomous tool use requires verified function-calling support.
+- Tools are registered with explicit capabilities and exposed only within the current runtime scope.
+- Unknown capabilities do not silently receive permission. High-risk operations and capabilities such as filesystem writes, shell execution, network access, and external side effects are subject to the approval policy.
+- Local-only and confidential constraints are enforced at external provider boundaries, not merely displayed as UI preferences.
 
-Run live vertical slice verification (Phase 1):
-```powershell
-$env:PYTHONPATH="."
-python scripts/verify_live.py
-```
+### Durable state and recovery
 
-Run Phase 2 capability verification (Memory, MCP, Docker Sandbox, Event Scheduler):
-```powershell
-$env:PYTHONPATH="."
-python scripts/verify_phase2.py
-```
+- Windows Desktop stores application data in a local SQLite database and LangGraph checkpoints in a separate SQLite store.
+- PostgreSQL remains available for server deployments; semantic memory uses the corresponding SQLite or pgvector store.
+- Approval pauses preserve the run state so a decision can resume the same execution.
+- The event outbox and scheduler persist automation triggers and execution history.
+- Recovery, idempotent turn admission, and cooperative cancellation are designed for interruption as normal runtime conditions.
 
----
+### Isolation and privacy
 
-## API Usage Examples (cURL)
-
-### 1. Direct Chat (Automatic Tool Execution)
-Request the agent to read a file inside the workspace:
-```bash
-curl -X POST http://localhost:8000/v1/chat \
-  -H "Content-Type: application/json" \
-  -d '{"session_id": "session-1", "message": "Read notes.txt"}'
-```
-Response:
-```json
-{
-  "run_id": "8f39575e-...",
-  "session_id": "session-1",
-  "response": "Based on the tool output: ...",
-  "status": "completed",
-  "approval_id": null
-}
-```
-
-### 2. High-Risk Action (Suspension for Approval)
-Request the agent to write a file to the workspace:
-```bash
-curl -X POST http://localhost:8000/v1/chat \
-  -H "Content-Type: application/json" \
-  -d '{"session_id": "session-1", "message": "Write Hello World to hello.txt"}'
-```
-Response (Agent halts execution and checkpoints state):
-```json
-{
-  "run_id": "ef3b5bb3-...",
-  "session_id": "session-1",
-  "response": "Action requires human approval before execution.",
-  "status": "waiting_for_approval",
-  "approval_id": "3ec064f4-..."
-}
-```
-
-### 3. Inspect Pending Approvals
-```bash
-curl -X GET http://localhost:8000/v1/approvals/pending
-```
-
-### 4. Approve, Reject, or Edit and Resume Execution
-Resumes the suspended LangGraph execution from the exact SQLite checkpoint via `POST /v1/approvals/{approval_id}/decision`:
-
-**Approve:**
-```bash
-curl -X POST http://localhost:8000/v1/approvals/3ec064f4-.../decision \
-  -H "Content-Type: application/json" \
-  -d '{"decision": "approved", "decision_notes": "Approved by developer"}'
-```
-
-**Reject:**
-```bash
-curl -X POST http://localhost:8000/v1/approvals/3ec064f4-.../decision \
-  -H "Content-Type: application/json" \
-  -d '{"decision": "rejected", "decision_notes": "Denied by user"}'
-```
-
-**Edit Input:**
-```bash
-curl -X POST http://localhost:8000/v1/approvals/3ec064f4-.../decision \
-  -H "Content-Type: application/json" \
-  -d '{"decision": "edited", "edited_input": {"path": "hello.txt", "content": "Edited Hello World"}}'
-```
-
-Response:
-```json
-{
-  "approval_id": "3ec064f4-...",
-  "status": "approved",
-  "run_id": "ef3b5bb3-...",
-  "execution_status": "completed",
-  "final_response": "Based on the tool output: Successfully wrote 11 characters to hello.txt."
-}
-```
-
-### 5. Inspect Complete Audit Trace for a Run
-```bash
-curl -X GET http://localhost:8000/v1/runs/ef3b5bb3-...
-```
+- Workspace file operations are confined to the configured workspace root.
+- The optional Docker sandbox runs code in a constrained container with a non-root user, a read-only root filesystem, disabled networking by default, and resource limits.
+- External MCP tools are discovered from configured servers, validated against their advertised schemas, and still pass through Kuractus capability and permission checks.
+- Research and web retrieval treat external content as untrusted reference data. Privacy policy can block external search or model routes before workspace content is sent.
+- Operational traces use sanitized payloads and safe provider diagnostics; raw credentials, provider response bodies, and hidden reasoning are not intended for telemetry.
 
 ---
 
-## Technical Details
+## Technology
 
-### Model Routing & `RoutingContext`
-All model invocations pass through `ModelRouter.route(ModelRequest)`. Each request carries an explicit, typed `RoutingContext` (`app.models.base.RoutingContext`):
-- `task_type`: Optional category or classification of task being routed (`str | None`).
-- `complexity`: Problem complexity rating (`"simple" | "medium" | "complex" | None`).
-- `privacy_requirement`: Privacy constraint (`"public" | "internal" | "confidential" | None`).
-- `latency_preference`: Latency sensitivity (`"low" | "normal" | None`).
-- `cost_preference`: Cost budget preference (`"low" | "normal" | "high_quality" | None`).
-- `required_capabilities`: List of required tool capabilities (`List[str]`, default `[]`).
-
-
-### Checkpoint Security (`LANGGRAPH_STRICT_MSGPACK`)
-Kuractus enforces `LANGGRAPH_STRICT_MSGPACK=true` in `app/core/settings.py`. This restricts LangGraph msgpack deserialization strictly to `SAFE_MSGPACK_TYPES`, preventing remote code execution via untrusted callables stored in checkpoint databases.
-
-### Phase 2 Platform Capabilities
-1. **Production Long-Term Memory & Vector Persistence:**
-   - Multi-tier memory synthesis: Working, Episodic, Semantic, Profile, Project.
-   - Dialect-aware vector store: PostgreSQL uses `pgvector` (cosine distance `<=>` with an HNSW index); Windows Desktop stores embeddings as SQLite JSON arrays and ranks exact cosine similarity in Python.
-   - Provider-neutral embeddings (`MockEmbeddingProvider`, `OpenAIEmbeddingProvider`, `EmbeddingRouter`).
-   - Conservative candidate extraction pipeline with strict fact superseding and audit lineage (`is_active`, `supersedes_id`, `superseded_by_id`).
-
-2. **Model Context Protocol (MCP) Tool Bus:**
-   - Official Python MCP SDK v2 (`mcp>=2.0.0`) integration supporting stdio, SSE, and Streamable HTTP; tools are discovered via `tools/list` and dispatched via `tools/call`.
-   - Capability mappings are explicit; undiscovered provider tools do not satisfy specialist capability requests.
-   - Kuractus applies a conservative risk policy to external MCP tools, validates inputs against JSON schema, and still applies per-tool permissions and approvals. Read-only and auto-approval behavior must be explicitly configured.
-   - See the [optional code graph provider guide](docs/capabilities/code-graph-providers.md) for setup boundaries and candidate notes.
-   - Server-level crash and fault isolation: external server failures produce structured error results without crashing the orchestrator.
-
-3. **Isolated Docker Execution Sandbox:**
-   - Ephemeral container sandbox (`sandbox_shell_execute`, `sandbox_python_execute`).
-   - Hardened security defaults: non-root (`user: "1000:1000"`), read-only rootfs (`read_only=True`), network disabled (`network_mode="none"`), memory quota (512MB), CPU quota (1.0 core), PID limit (64), workspace mount only.
-   - Governed by human-in-the-loop approval (`RiskLevel.HIGH`).
-
-4. **Event Infrastructure & Persistent Scheduler:**
-   - Transactional Event Outbox (`events` table) with structured `AURAEvent` taxonomy (`timer.fired`, `cron.tick`, `webhook.received`).
-   - Persistent Scheduler (`scheduled_jobs` table) supporting durable one-shot timers and recurring schedules that survive system restarts.
-   - `EventToAgentBridge`: Deterministic triggering bridge connecting scheduled events to Personal Orchestrator runs.
+| Layer | Technologies |
+| --- | --- |
+| Desktop application | Tauri 2, React, TypeScript |
+| Backend and API | Python, FastAPI, SQLAlchemy |
+| Agent orchestration | LangGraph StateGraph |
+| Application persistence | SQLite on Windows Desktop; PostgreSQL for server deployments |
+| Execution checkpoints | Separate SQLite-backed LangGraph checkpointer |
+| Context and retrieval | Workspace Object Graph, embedding providers, SQLite semantic retrieval, pgvector |
+| Tool integrations | Capability-scoped native tools, MCP, web search, academic research |
+| Isolated execution | Optional Docker sandbox |
+| Frontend build and testing | Vite, TypeScript, Vitest |
 
 ---
 
-## Architecture Decision Records (ADRs)
-- [Current Runtime Architecture](docs/architecture/current-runtime.md)
+## Repository structure
+
+| Path | Responsibility |
+| --- | --- |
+| `app/` | Backend API, orchestration, model routing, memory, tools, approvals, events, research, sandbox, and observability |
+| `web/` | React workspace UI, Conversation, Board, Library, Notes, Study, Automations, and project views |
+| `desktop/` | Tauri desktop shell and native Python sidecar lifecycle |
+| `docs/` | Product direction, current architecture, design decisions, and capability documentation |
+| `tests/` | Backend, frontend, integration, recovery, and end-to-end verification |
+
+---
+
+## Further documentation
+
+- [Product vision and personal workspace roadmap](docs/PRODUCT_VISION_AND_V1_ROADMAP.md)
+- [Current runtime architecture](docs/architecture/current-runtime.md)
 - [Rich responses, artifacts, and Web Search](docs/rich-responses-and-web-search.md)
-- [Phase 0/1 System Architecture Baseline](docs/architecture/system.md)
-- [ADR-001: LangGraph Orchestration Runtime](docs/architecture/adr/ADR-001-langgraph-orchestration.md)
-- [ADR-002: PostgreSQL + pgvector for Long-Term Memory](docs/architecture/adr/ADR-002-postgresql-pgvector-memory.md)
-- [ADR-003: Provider-Neutral Model Interface](docs/architecture/adr/ADR-003-provider-neutral-model-interface.md)
-- [ADR-004: Capability-Based Tool Permissions](docs/architecture/adr/ADR-004-capability-tool-permissions.md)
-- [ADR-005: Workspace Sandbox Isolation](docs/architecture/adr/ADR-005-isolated-execution-sandbox.md)
-- [ADR-006: LangGraph Durable Interruption & Checkpointing](docs/architecture/adr/ADR-006-langgraph-interrupt-checkpointing.md)
-- [ADR-007: pgvector Vector Persistence and Embedding Abstraction](docs/architecture/adr/ADR-007-pgvector-and-embedding-abstraction.md)
+- [Architecture decision records](docs/architecture/adr/)
+- [Live dogfooding and acceptance notes](docs/dogfooding.md)
+
+---
+
+Kuractus is an actively developed personal software project. The README describes the current repository architecture and product surfaces; implementation-level contracts and operational procedures remain in the linked documentation.
