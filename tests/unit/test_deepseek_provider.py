@@ -114,7 +114,7 @@ async def test_deepseek_records_httpx_stream_closed_without_leaking_exception_te
     class BrokenStream(httpx.AsyncByteStream):
         async def __aiter__(self):
             yield b'{"choices":'
-            raise httpx.StreamClosed(f"{KEY} private stream detail")
+            raise httpx.StreamError(f"{KEY} private stream detail")
 
         async def aclose(self):
             return None
@@ -128,7 +128,7 @@ async def test_deepseek_records_httpx_stream_closed_without_leaking_exception_te
     diagnostic = error.value.details
     assert diagnostic["phase"] == "response_body"
     assert diagnostic["failure_kind"] == "response_stream"
-    assert diagnostic["transport_error_type"] == "StreamClosed"
+    assert diagnostic["transport_error_type"] == "StreamError"
     assert KEY not in json.dumps(diagnostic)
 
 
