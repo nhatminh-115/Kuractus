@@ -11,6 +11,9 @@
   </p>
 </div>
 
+> [!WARNING]
+> 🚧 **Kuractus is under active development.** Features, interfaces, and architecture are still evolving; some functionality may be incomplete or change between releases.
+
 ---
 
 Kuractus is a **persistent personal workspace with a stateful AI execution runtime at its core**. It brings projects, conversations, notes, research, learning material, files and automations into one connected environment.
