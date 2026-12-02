@@ -28,6 +28,19 @@ HTTP_FAILURES = {
 }
 REQUEST_ID = re.compile(r"(?:[0-9a-fA-F-]{20,64}|(?:req|request|chatcmpl|ds)[_-][A-Za-z0-9_-]{4,88})\Z")
 
+TRANSPORT_ERROR_TYPES = frozenset({
+    "ConnectError", "ConnectTimeout", "ReadError", "ReadTimeout", "WriteError", "WriteTimeout",
+    "PoolTimeout", "RemoteProtocolError", "LocalProtocolError", "ProxyError", "NetworkError",
+    "CloseError", "UnsupportedProtocol", "DecodingError", "TooManyRedirects", "StreamError",
+})
+
+
+def safe_transport_error_type(error: BaseException) -> str | None:
+    """Return only a known HTTPX exception class name, never its message."""
+    name = type(error).__name__
+    return name if name in TRANSPORT_ERROR_TYPES else None
+
+
 
 def failure_description(kind: str, status: int | None = None) -> tuple[str, str]:
     if status is not None and kind == "http_status":
@@ -66,6 +79,9 @@ def sanitize_model_invocation(payload: dict) -> dict:
     request_id = payload.get("provider_request_id")
     if isinstance(request_id, str) and REQUEST_ID.fullmatch(request_id):
         safe["provider_request_id"] = request_id
+    transport_error_type = payload.get("transport_error_type")
+    if isinstance(transport_error_type, str) and transport_error_type in TRANSPORT_ERROR_TYPES:
+        safe["transport_error_type"] = transport_error_type
     kind = payload.get("failure_kind")
     if isinstance(kind, str) and (kind in FAILURES or kind == "http_status"):
         safe["failure_kind"] = kind
