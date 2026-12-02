@@ -2489,7 +2489,17 @@ mod tests {
             inner.supervisor_expected = true;
             inner.child = Some(child);
         }
-        thread::sleep(Duration::from_millis(150));
+        // The Windows runner may start cmd.exe slowly under a cold release
+        // build. Wait for the test process itself before checking supervision.
+        runtime
+            .0
+            .lock()
+            .unwrap()
+            .child
+            .as_mut()
+            .unwrap()
+            .wait()
+            .unwrap();
 
         runtime.refresh_health();
 
