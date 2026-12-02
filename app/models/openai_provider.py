@@ -20,7 +20,7 @@ from app.models.base import (
     ToolCallRequest,
 )
 from app.models.provider import ModelProvider
-from app.models.provider_diagnostics import failure_description, safe_provider_request_id
+from app.models.provider_diagnostics import failure_description, safe_provider_request_id, safe_transport_error_type
 from app.models.wire_capabilities import OPENAI_HIGH_REASONING, OPENAI_MAX_REASONING, local_endpoint, openai_compatible_settings, wire_effort
 
 
@@ -176,7 +176,8 @@ class OpenAICompatibleProvider(ModelProvider):
                                 info["phase"] = "response_body"
                                 await response.aread()
                             break
-                        except (httpx.ConnectError, httpx.ConnectTimeout):
+                        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+                            info["transport_error_type"] = safe_transport_error_type(error)
                             if attempt or info["phase"] != "request":
                                 raise
                             info["retry_count"] += 1
@@ -185,9 +186,11 @@ class OpenAICompatibleProvider(ModelProvider):
                     info["phase"] = "request"
                     response = await client.post(url, headers=headers, json=payload)
                     record_headers(response)
-        except httpx.TimeoutException:
+        except httpx.TimeoutException as error:
+            info["transport_error_type"] = safe_transport_error_type(error)
             raise failure("timeout", f"Request to provider {self._name} timed out.") from None
-        except httpx.RequestError:
+        except httpx.RequestError as error:
+            info["transport_error_type"] = safe_transport_error_type(error)
             kind = "response_stream" if info["phase"] == "response_body" else "connection"
             logger.error("Model HTTP transport failed for provider '%s'.", self._name)
             message = f"Connection to provider {self._name} failed." if kind == "connection" else failure_description(kind)[1]
