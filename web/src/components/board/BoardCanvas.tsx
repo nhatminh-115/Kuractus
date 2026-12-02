@@ -391,8 +391,9 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
     return () => observer.disconnect();
   }, [fitInitialViewWhenReady]);
 
+  const hasBoardNodes = nodes.length > 0;
   useEffect(() => {
-    if (!compact || !flowReady || !canvasSizeReady || !nodes.length) return;
+    if (!compact || !flowReady || !canvasSizeReady || !hasBoardNodes) return;
     const fitKey = `${boardKey}:${workspaceLoadVersion}`;
     if (compactInitialFitKey.current === fitKey) return;
     compactInitialFitKey.current = fitKey;
@@ -400,7 +401,7 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       void instanceRef.current?.fitView({ padding: 0.2, duration: 0 });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [boardKey, canvasSizeReady, compact, flowReady, nodes.length, workspaceLoadVersion]);
+  }, [boardKey, canvasSizeReady, compact, flowReady, hasBoardNodes, workspaceLoadVersion]);
 
   const refreshRecentWorkspacePage = useCallback(async (fitView = true) => {
     if (!workspaceProjectName) return;
