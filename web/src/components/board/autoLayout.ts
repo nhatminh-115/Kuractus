@@ -309,7 +309,11 @@ export function layoutBoardNodes(nodes: AuraFlowNode[], edges: AuraFlowEdge[]): 
     if (!nodeById.has(edge.source) || !nodeById.has(edge.target) || edge.source === edge.target) continue;
     neighbors.get(edge.source)!.add(edge.target);
     neighbors.get(edge.target)!.add(edge.source);
-    if (edge.data?.edgeKind === 'reply' || edge.data?.edgeKind == null) {
+    const directionalFlow = edge.data?.edgeKind === 'reply'
+      || edge.data?.edgeFamily === 'context'
+      || edge.data?.edgeFamily === 'provenance'
+      || edge.data?.edgeKind == null;
+    if (directionalFlow) {
       outgoing.get(edge.source)!.add(edge.target);
       incoming.get(edge.target)!.add(edge.source);
     }
