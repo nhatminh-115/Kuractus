@@ -14,7 +14,6 @@ describe('execution trace event projection', () => {
     const [step] = mapRunEventsToExecutionSteps([event('model_invocation', {
       round: 3, provider: 'deepseek', model: 'deepseek-flash', status_code: 429,
       phase: 'response_headers', category: 'rate_limit', failure_kind: 'http_status',
-      transport_error_type: 'ReadTimeout',
       message: 'The provider rate limit was reached (HTTP 429).', duration_ms: 200,
       timeout_ms: 500, retry_count: 0, provider_request_id: 'req-1234',
       request_has_reasoning: true, messages_count: 14, tools_count: 15,
@@ -27,9 +26,30 @@ describe('execution trace event projection', () => {
       { label: 'Tool definitions', value: '15' },
       { label: 'Reasoning present in request', value: 'Yes' },
       { label: 'Provider request ID', value: 'req-1234' },
-      { label: 'Transport exception', value: 'ReadTimeout' },
     ]));
     expect(JSON.stringify(step)).not.toContain('Hidden');
+  });
+
+  it('shows the transport exception class for a failed response stream', () => {
+    const [step] = mapRunEventsToExecutionSteps([event('model_invocation', {
+      round: 2,
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      phase: 'response_body',
+      category: 'response_stream',
+      failure_kind: 'response_stream',
+      transport_error_type: 'StreamError',
+      message: 'The provider connection closed or sent invalid data while delivering the response.',
+      duration_ms: 740,
+      retry_count: 0,
+    })]);
+
+    expect(step.status).toBe('failed');
+    expect(step.details).toEqual(expect.arrayContaining([
+      { label: 'Request phase', value: 'response body' },
+      { label: 'Error category', value: 'response stream' },
+      { label: 'Transport exception', value: 'StreamError' },
+    ]));
   });
 
   it('uses the sanitized backend model and provider fields', () => {
