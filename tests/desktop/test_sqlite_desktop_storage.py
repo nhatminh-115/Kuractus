@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy import func, insert, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -117,7 +117,10 @@ def test_import_from_postgres_preserves_source_and_round_trips_vector_and_json(t
                         content="Keep the embedding", embedding=embedding, embedding_dim=1536,
                         metadata_json={"tags": ["retained", 1]}, created_at=when, updated_at=when,
                     ))
-                tables = set(Base.metadata.tables) | {"alembic_version"}
+                # The PostgreSQL fixture deliberately stays on revision 026.
+                # Reflect the old source rather than querying tables added
+                # only by the desktop target's newer schema.
+                tables = await connection.run_sync(lambda conn: inspect(conn).get_table_names())
                 return {
                     name: (await connection.execute(
                         text(f'SELECT row_to_json(source_row)::text FROM "{name}" AS source_row ORDER BY 1')
@@ -138,9 +141,15 @@ def test_import_from_postgres_preserves_source_and_round_trips_vector_and_json(t
         target = tmp_path / "kuractus.sqlite3"
         report = import_legacy_database(password_url, target, REPO_ROOT)
         assert len(before) == 18
-        assert report["source_row_counts"] == {name: len(rows) for name, rows in before.items()}
+        target_only = set(Base.metadata.tables) - before.keys()
+        assert target_only == {"deepseek_message_state"}
+        assert report["source_row_counts"] == {
+            **{name: len(rows) for name, rows in before.items()},
+            **dict.fromkeys(target_only, 0),
+        }
         assert report["imported_row_counts"] == {
-            name: len(rows) if name != "alembic_version" else 0 for name, rows in before.items()
+            **{name: len(rows) if name != "alembic_version" else 0 for name, rows in before.items()},
+            **dict.fromkeys(target_only, 0),
         }
         assert asyncio.run(snapshot_source()) == before
         with sqlite3.connect(target) as connection:
