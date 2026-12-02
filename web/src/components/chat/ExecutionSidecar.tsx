@@ -19,7 +19,7 @@ export function ExecutionSidecar({ title, steps, onClose }: ExecutionSidecarProp
         <div>
           <span className="eyebrow">EXECUTION</span>
           <h3>{title}</h3>
-          <p>Operational trace · no chain-of-thought</p>
+          <p>Select a step to inspect operational details · no chain-of-thought</p>
         </div>
         <button className="icon-button execution-sidecar__close" type="button" onClick={onClose} aria-label="Close execution trace" title="Close execution trace">
           <X size={16} />
