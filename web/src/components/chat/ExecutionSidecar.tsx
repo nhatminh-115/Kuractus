@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Check, ChevronRight, Circle, LoaderCircle, X } from 'lucide-react';
 import type { ExecutionStep } from '../../types';
 
@@ -13,14 +14,14 @@ export function ExecutionSidecar({ title, steps, onClose }: ExecutionSidecarProp
   const current = runningIndex >= 0 ? runningIndex + 1 : Math.min(complete + 1, steps.length);
 
   return (
-    <aside className="execution-sidecar">
+    <aside className="execution-sidecar" aria-label="Execution trace">
       <div className="execution-sidecar__header">
         <div>
           <span className="eyebrow">EXECUTION</span>
           <h3>{title}</h3>
           <p>Operational trace · no chain-of-thought</p>
         </div>
-        <button className="icon-button" type="button" onClick={onClose} aria-label="Close execution">
+        <button className="icon-button execution-sidecar__close" type="button" onClick={onClose} aria-label="Close execution trace" title="Close execution trace">
           <X size={16} />
         </button>
       </div>
@@ -41,8 +42,11 @@ export function ExecutionSidecar({ title, steps, onClose }: ExecutionSidecarProp
 }
 
 function ExecutionStepRow({ step, index, isLast }: { step: ExecutionStep; index: number; isLast: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const canExpand = Boolean(step.details?.length || step.children?.length);
+
   return (
-    <div className={`execution-step ${step.status === 'running' ? 'is-running glow-surface' : ''} ${step.status === 'done' ? 'is-done' : ''}`}>
+    <div className={`execution-step ${step.status === 'running' ? 'is-running glow-surface' : ''} ${step.status === 'done' ? 'is-done' : ''} ${expanded ? 'is-expanded' : ''}`}>
       <div className="execution-step__rail">
         <span className="execution-step__dot">
           {step.status === 'done' ? <Check size={12} /> : null}
@@ -53,18 +57,41 @@ function ExecutionStepRow({ step, index, isLast }: { step: ExecutionStep; index:
         {isLast ? null : <span className="execution-step__line" />}
       </div>
       <div className="execution-step__content">
-        <div className="execution-step__heading">
-          <strong>{step.label}</strong>
-          <small>{step.status}</small>
-        </div>
-        {step.detail ? <span>{step.detail}</span> : null}
-        {step.children?.map((child) => (
-          <div className="execution-child" key={child.id}>
-            <ChevronRight size={11} />
-            <span>{child.label}</span>
-            {child.detail ? <small>{child.detail}</small> : null}
+        <button
+          className="execution-step__toggle"
+          type="button"
+          disabled={!canExpand}
+          aria-expanded={canExpand ? expanded : undefined}
+          aria-label={canExpand ? `${expanded ? 'Hide' : 'Show'} details for ${step.label}` : undefined}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <div className="execution-step__heading">
+            <strong>{step.label}</strong>
+            <span className="execution-step__meta">
+              <small>{step.status}</small>
+              {canExpand ? <ChevronRight size={13} className="execution-step__chevron" /> : null}
+            </span>
           </div>
-        ))}
+          {step.detail ? <span>{step.detail}</span> : null}
+        </button>
+
+        {expanded ? (
+          <div className="execution-step__details" aria-label={`Operational details for ${step.label}`}>
+            {step.details?.map((detail) => (
+              <div className="execution-step__detail" key={detail.label}>
+                <span>{detail.label}</span>
+                <strong>{detail.value}</strong>
+              </div>
+            ))}
+            {step.children?.map((child) => (
+              <div className="execution-child" key={child.id}>
+                <ChevronRight size={11} />
+                <span>{child.label}</span>
+                {child.detail ? <small>{child.detail}</small> : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
       </div>
     </div>
   );
