@@ -404,6 +404,11 @@ export default function App() {
   const [inspectorFocusContextRunId, setInspectorFocusContextRunId] = useState<string | null>(null);
   const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(params.get('focus'));
+  const [focusRequestId, setFocusRequestId] = useState(0);
+  const requestBoardNodeFocus = useCallback((nodeId: string) => {
+    setFocusNodeId(nodeId);
+    setFocusRequestId((current) => current + 1);
+  }, []);
   const [selectedNode, setSelectedNode] = useState<AuraFlowNode | undefined>(() => isDesktopApp ? undefined : initialNodes.find((node) => node.id === params.get('focus')));
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastTimers = useRef(new Map<number, number>());
@@ -1087,8 +1092,8 @@ export default function App() {
       projectId: project.id,
       mode: 'board',
     });
-    setFocusNodeId(objectId);
-  }, [openOrActivateTab, projectCatalog]);
+    requestBoardNodeFocus(objectId);
+  }, [openOrActivateTab, projectCatalog, requestBoardNodeFocus]);
 
   const createProject = useCallback(async (input: { name: string; subtitle: string }) => {
     if (projectCatalog.some((project) => project.name.toLowerCase() === input.name.toLowerCase())) {
@@ -1146,34 +1151,34 @@ export default function App() {
     const project = projectCatalog.find((item) => item.id === projectId);
     if (!project) return;
     openOrActivateTab({ id: `project-${projectId}`, title: project.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId, mode: 'board' });
-    setFocusNodeId(nodeId);
+    requestBoardNodeFocus(nodeId);
     const node = initialNodes.find((item) => item.id === nodeId);
     if (node) setSelectedNode(node);
-  }, [activeProjectId, openOrActivateTab, projectCatalog]);
+  }, [activeProjectId, openOrActivateTab, projectCatalog, requestBoardNodeFocus]);
 
   const projectRootNodeId = useCallback(() => activeProjectId === 'stateful' ? 'root-answer' : activeProjectId ? `${activeProjectId}-root-answer` : 'root-answer', [activeProjectId]);
 
   const handleChatMessageFocus = useCallback((message: ChatMessage) => {
     setFocusedMessageId(message.id ?? null);
-    setFocusNodeId(activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-') ? message.nodeId : projectRootNodeId());
-  }, [activeProjectId, projectRootNodeId]);
+    requestBoardNodeFocus(activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-') ? message.nodeId : projectRootNodeId());
+  }, [activeProjectId, projectRootNodeId, requestBoardNodeFocus]);
 
   const lockApp = useCallback(() => setAppLockOpen(true), []);
 
   const handleBoardNodeFocus = useCallback((messageId: string | null, node: AuraFlowNode) => {
     setSelectedNode(node);
-    setFocusNodeId(node.id);
+    requestBoardNodeFocus(node.id);
     if (messageId) setFocusedMessageId(messageId);
-  }, []);
+  }, [requestBoardNodeFocus]);
 
   const handleChatContextObjectFocus = useCallback((nodeId: string) => {
     if (!activeProjectId || !activeProject) return;
     openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: activeProjectId, mode: 'board' });
     const target = (workspaceGraphProjectName || activeProjectId === 'stateful') ? nodeId : projectRootNodeId();
-    setFocusNodeId(target);
+    requestBoardNodeFocus(target);
     const node = initialNodes.find((item) => item.id === target);
     if (node) setSelectedNode(node);
-  }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, workspaceGraphProjectName]);
+  }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, requestBoardNodeFocus, workspaceGraphProjectName]);
 
   const openAllConversations = useCallback(() => {
     setShowConversationList(true);
@@ -3431,7 +3436,7 @@ export default function App() {
     const project = projectCatalog.find((item) => item.name === projectName);
     if (!project) return;
     setInspectorOpen(false);
-    setFocusNodeId(objectId);
+    requestBoardNodeFocus(objectId);
     openOrActivateTab({ id: `project-${project.id}`, title: project.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: project.id, mode: 'board' });
   };
 
@@ -3810,7 +3815,7 @@ export default function App() {
               workspaceSessionIds={workspaceSessionIds}
               workspaceGraphRevision={workspaceGraphRevision}
               showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'}
-              focusNodeId={focusNodeId}
+              focusNodeId={focusNodeId} focusRequestId={focusRequestId}
               onNodeFocus={handleBoardNodeFocus}
               onToast={pushToast}
               onOpenBranch={handleOpenBranch}
@@ -3872,7 +3877,7 @@ export default function App() {
             </div>
             <div className="split-workspace__board">
               <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
-                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} />
+                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} focusRequestId={focusRequestId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} />
               </Suspense>
             </div>
           </div>
