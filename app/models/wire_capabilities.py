@@ -16,10 +16,18 @@ CLAUDE_MAX_REASONING = {"claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-7
 CLAUDE_HIGH_REASONING = {"claude-opus-4-5", "claude-opus-4-5-20251101"}
 OLLAMA_HIGH_REASONING = {"gpt-oss", "gpt-oss:20b", "gpt-oss:120b", "gpt-oss:latest"}
 GEMINI_HIGH_REASONING = {"gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-pro-preview", "gemini-3-flash-preview"}
+DEEPSEEK_MODELS = {"deepseek-flash", "deepseek-v4-pro"}
+DEEPSEEK_CONTEXT_WINDOW = 1_048_576
+DEEPSEEK_REASONING_EFFORT = {
+    "instant": "none", "low": "low", "medium": "high", "high": "high", "max": "max",
+}
 OPENAI_TEXT_MODELS = {"gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano"}
 
 
 def openai_compatible_settings(provider: str) -> tuple[str, str, str | None]:
+    if provider == "deepseek":
+        key = settings.DEEPSEEK_API_KEY
+        return settings.DEEPSEEK_BASE_URL, settings.DEEPSEEK_MODEL_NAME, key.get_secret_value() if key else None
     if provider == "gemini":
         return settings.GEMINI_BASE_URL, settings.GEMINI_MODEL_NAME, settings.GEMINI_API_KEY
     if provider == "local":
@@ -45,6 +53,8 @@ def local_endpoint(url: str) -> bool:
 
 
 def reasoning_support(provider: str, model: str) -> str:
+    if provider == "deepseek" and model in DEEPSEEK_MODELS:
+        return "max"
     if (provider == "openai" and model in OPENAI_MAX_REASONING) or (
         provider == "anthropic" and model in CLAUDE_MAX_REASONING
     ):
@@ -62,6 +72,8 @@ def reasoning_support(provider: str, model: str) -> str:
 
 
 def tool_support(provider: str, model: str) -> str:
+    if provider == "deepseek" and model in DEEPSEEK_MODELS:
+        return "supported"
     if provider == "openai" and model in OPENAI_TEXT_MODELS | OPENAI_HIGH_REASONING | OPENAI_MAX_REASONING:
         return "supported"
     if provider == "anthropic" and model in CLAUDE_MAX_REASONING | CLAUDE_HIGH_REASONING | {
@@ -76,6 +88,8 @@ def tool_support(provider: str, model: str) -> str:
 
 
 def wire_effort(provider: str, model: str, effort: str | None) -> str | None:
+    if provider == "deepseek":
+        return DEEPSEEK_REASONING_EFFORT.get(effort)
     ceiling = reasoning_support(provider, model)
     if ceiling not in {"high", "max"}:
         return None

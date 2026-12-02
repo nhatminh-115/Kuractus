@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "Kuractus — Personal Intelligence"
-    APP_VERSION: str = "0.3.0"
+    APP_VERSION: str = "0.4.0"
     DEBUG: bool = False
     DESKTOP_MODE: bool = False
     AURA_DESKTOP_LOCAL_DATA_DIR: Path | None = None
@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     LANGGRAPH_STRICT_MSGPACK: bool = True
 
     # Model Provider Settings
-    MODEL_PROVIDER: Literal["mock", "openai", "anthropic", "gemini", "local", "unconfigured"] = "mock"
+    MODEL_PROVIDER: Literal["mock", "openai", "anthropic", "gemini", "deepseek", "local", "unconfigured"] = "mock"
     OPENAI_API_KEY: str | None = None
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     OPENAI_MODEL_NAME: str = "gpt-4o-mini"
@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     GEMINI_MODEL_NAME: str = "gemini-2.5-flash"
     GEMINI_API_KEY: str | None = None
+    DEEPSEEK_API_KEY: SecretStr | None = None
+    DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
+    DEEPSEEK_MODEL_NAME: str = "deepseek-flash"
     LOCAL_MODEL_BASE_URL: str = "http://127.0.0.1:11434/v1"
     LOCAL_MODEL_NAME: str = "llama3.2"
     LOCAL_MODEL_API_KEY: str | None = None

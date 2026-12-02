@@ -21,6 +21,7 @@ import type {
   ExecutionConstraints,
   ExecutionStep,
   ModelCatalog,
+  ReasoningEffort,
   ReasoningSelection,
 } from '../../types';
 import { ApprovalCard } from '../approvals/ApprovalCard';
@@ -83,6 +84,9 @@ export interface ChatPaneProps {
   currentApproval?: ApprovalDetail | null;
   runInProgress?: boolean;
   runCancellationRequested?: boolean;
+  runConnection?: 'reconnecting' | 'disconnected' | null;
+  onReconnectRun?: () => Promise<void>;
+  onRuntimeSettings?: () => void;
   onApprovalDecision?: (
     decision: 'approved' | 'rejected' | 'edited',
     notes?: string,
@@ -149,6 +153,9 @@ export function ChatPane({
   currentApproval,
   runInProgress = false,
   runCancellationRequested = false,
+  runConnection,
+  onReconnectRun,
+  onRuntimeSettings,
   onApprovalDecision,
   isLiveThread = true,
   modelCatalog = { providers: [] },
@@ -177,6 +184,7 @@ export function ChatPane({
   const [stoppingRun, setStoppingRun] = useState(false);
   const timersRef = useRef<number[]>([]);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const sendingLiveTurn = useRef(false);
 
   useEffect(() => {
     if (!messageMenu) return;
@@ -238,16 +246,22 @@ export function ChatPane({
     || !selectedModelInfo
     || selectedModelInfo.reasoning_support === 'unknown';
   const reasoningCeiling = selectedModelInfo?.reasoning_support;
-  const reasoningEfforts = ['low', 'medium', 'high', 'max'] as const;
-  const supportedReasoning = reasoningCeiling && reasoningEfforts.includes(reasoningCeiling as typeof reasoningEfforts[number])
-    ? reasoningEfforts.slice(0, reasoningEfforts.indexOf(reasoningCeiling as typeof reasoningEfforts[number]) + 1)
+  // DeepSeek exposes a real no-thinking mode through thinking: disabled.
+  // Other providers do not share this wire contract, so do not advertise Instant for them.
+  const reasoningEfforts: readonly ReasoningEffort[] = selectedProviderId === 'deepseek'
+    ? ['instant', 'low', 'medium', 'high', 'max']
+    : ['low', 'medium', 'high', 'max'];
+  const supportedReasoning = reasoningCeiling && reasoningEfforts.includes(reasoningCeiling as ReasoningEffort)
+    ? reasoningEfforts.slice(0, reasoningEfforts.indexOf(reasoningCeiling as ReasoningEffort) + 1)
     : [];
   const reasoningOptions = [
     { value: 'auto', label: 'Auto', description: selectedModel ? 'Use the selected model’s default reasoning' : 'Use the default reasoning setting' },
     ...supportedReasoning.map((value) => ({
       value,
       label: value[0].toUpperCase() + value.slice(1),
-      description: value === 'max' ? 'Use maximum reasoning effort' : `Use ${value} reasoning effort`,
+      description: value === 'instant'
+        ? 'Disable DeepSeek thinking for the fastest response'
+        : value === 'max' ? 'Use maximum reasoning effort' : `Use ${value} reasoning effort`,
     })),
   ];
 
@@ -289,6 +303,8 @@ export function ChatPane({
     if (constraints.no_files && includedContext.some((item) => item.fileContentIncluded)) return;
 
     if (onSendMessage && isLiveThread) {
+      if (sendingLiveTurn.current) return;
+      sendingLiveTurn.current = true;
       setDraft('');
       setComposerPopup(null);
       setRunPhase('preparing');
@@ -302,6 +318,7 @@ export function ChatPane({
           selectedReasoning,
         );
       } finally {
+        sendingLiveTurn.current = false;
         setRunPhase(null);
         setStoppingRun(false);
       }
@@ -478,7 +495,7 @@ export function ChatPane({
                         <ChevronRight size={12} />
                       </button>
                     ) : null}
-                    <button
+                    {onBranchFromMessage && message.id ? <button
                       className="message-action"
                       type="button"
                       onClick={(event) => {
@@ -487,7 +504,7 @@ export function ChatPane({
                       }}
                     >
                       <GitBranch size={12} /> Branch from here
-                    </button>
+                    </button> : null}
                   </div>
                 ) : null}
               </div>
@@ -497,6 +514,7 @@ export function ChatPane({
 
         {messageMenu ? <div className="chat-message-context-menu" role="menu" style={{ left: messageMenu.x, top: messageMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
           <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const message = messageMenu.message; setMessageMenu(null); onInspectMessage?.(message); }}>Inspect input, context &amp; run</button>
+          {onBranchFromMessage && messageMenu.message.id ? <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const message = messageMenu.message; setMessageMenu(null); onBranchFromMessage(message); }}>Branch from here</button> : null}
         </div> : null}
 
         {currentApproval ? (
@@ -509,6 +527,13 @@ export function ChatPane({
 
       <div className="chat-composer-wrap">
         {runPhase || runInProgress ? <AIRunStrip phase={runPhase ?? 'preparing'} specialist="Preparing response" onStop={isLiveThread ? onCancelRun ? stopRun : undefined : stopRun} stopping={stoppingRun} stopRequested={runCancellationRequested} /> : null}
+        {runConnection ? (
+          <div className="chat-connection-status" role="status">
+            <span>{runConnection === 'reconnecting' ? 'Reconnecting to this turn…' : 'Connection interrupted. Reconnect to check this turn.'}</span>
+            {runConnection === 'disconnected' && onReconnectRun ? <button type="button" className="secondary-button" onClick={() => void onReconnectRun()}>Reconnect</button> : null}
+            {runConnection === 'disconnected' && onRuntimeSettings ? <button type="button" className="desktop-text-button" onClick={onRuntimeSettings}>Desktop settings</button> : null}
+          </div>
+        ) : null}
         <div className="chat-composer chat-composer--ai">
           {contextOpen ? (
             <AnchoredPopover anchor={contextTrigger} id={`${composerId}-context`} label="Context" width={374} maxHeight={344} className="composer-context-popover" onDismiss={() => setComposerPopup(null)}>
@@ -516,6 +541,8 @@ export function ChatPane({
                 items={contextItems}
                 contextIsLive={contextIsLive}
                 standalone={standalone}
+                sessionId={isLiveThread ? sessionId : null}
+                runActive={Boolean(runPhase || runInProgress || currentApproval)}
                 selectedCount={selectedContextCount}
                 hasMore={contextHasMore}
                 loading={contextLoading}

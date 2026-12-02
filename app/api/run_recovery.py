@@ -4,13 +4,14 @@ from contextlib import AsyncExitStack
 from datetime import timedelta
 from typing import Any, Optional
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.run_resume_lock import try_lock_run_execution, try_lock_run_resume
 from app.core.logging import logger
 from app.db.models import (
     ApprovalModel,
+    DeepSeekMessageStateModel,
     DelegationModel,
     EventRecordModel,
     EventStatus,
@@ -202,6 +203,7 @@ async def _persist_run_messages(db: AsyncSession, run: RunModel, response: str) 
     assistant_messages = [message for message in messages if message.role == "assistant"]
     if assistant_messages:
         message_ids = [message.id for message in assistant_messages]
+        await db.execute(delete(DeepSeekMessageStateModel).where(DeepSeekMessageStateModel.message_id.in_(message_ids)))
         for message in assistant_messages:
             message.content = response
         await db.execute(

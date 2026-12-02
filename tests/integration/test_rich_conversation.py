@@ -1,3 +1,6 @@
+import json
+
+import httpx
 from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid5
 
@@ -179,3 +182,206 @@ async def test_artifact_reopens_after_new_database_connection_and_versions_confl
         hidden = await ReadArtifactTool().execute({"artifact_id": first["id"]}, {**context, "session_id": "elsewhere"})
         assert not hidden.success and "# Updated" not in hidden.output
     await engine.dispose()
+
+
+async def test_deepseek_thinking_resumes_from_sqlite_between_approved_tool_rounds(
+    async_client, public_search, monkeypatch, tmp_path,
+):
+    from app.models.openai_provider import OpenAICompatibleProvider
+    from app.models.routing_policy import ProviderMetadata
+    from app.orchestrator.graph import close_checkpointer, init_checkpointer
+
+    marker = "private chain of thought fixture"
+    final = f"# Async design\n\n[Python docs](cite:{SOURCE_ID})"
+    requests = []
+    tools = [
+        ("prepare_task", {"intent": "Check public evidence", "complexity": "simple", "skills": ["web_research", "artifacts"]}),
+        ("web_search", {"query": "Python asyncio official reference"}),
+        ("web_fetch", {"url": TARGET}),
+        ("create_artifact", {"title": "DeepSeek report", "kind": "report", "format": "html", "content": REPORT}),
+    ]
+
+    async def completion(request):
+        payload = json.loads(request.content)
+        index = len(requests)
+        requests.append(payload)
+        assert payload["model"] == "deepseek-v4-pro"
+        assert payload["reasoning_effort"] == "max"
+        assistant = [item for item in payload["messages"] if item.get("tool_calls")]
+        assert [item["reasoning_content"] for item in assistant] == [f"{marker} {i}" for i in range(index)]
+        results = [item for item in payload["messages"] if item["role"] == "tool"]
+        assert [item["tool_call_id"] for item in results] == [f"deepseek-call-{i}" for i in range(index)]
+        assert all("reasoning_content" not in item for item in results)
+        message = {"reasoning_content": f"{marker} {index}", "content": None}
+        if index < len(tools):
+            name, arguments = tools[index]
+            message["tool_calls"] = [{
+                "id": f"deepseek-call-{index}", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }]
+        else:
+            message["content"] = final
+        return httpx.Response(200, json={"choices": [{
+            "message": message, "finish_reason": "tool_calls" if index < len(tools) else "stop",
+        }]})
+
+    adapter = OpenAICompatibleProvider(provider_name="deepseek", api_key="mock-key", transport=httpx.MockTransport(completion))
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek", privacy_status="cloud", default_model="deepseek-v4-pro",
+        reasoning_support={"deepseek-v4-pro": "max"}, tool_support={"deepseek-v4-pro": "supported"},
+    ))
+    path = tmp_path / "durable.db"
+    try:
+        await init_checkpointer(path)
+        response = await async_client.post("/v1/chat", json={
+            "session_id": "deepseek-durable", "message": "Check current Python docs and create a report.",
+            "model_override": "deepseek:deepseek-v4-pro", "reasoning_override": "max", "execution_constraints": {},
+        })
+        assert response.status_code == 200, response.text
+        turn = response.json()
+        run_id = turn["run_id"]
+        for tool_name in ("web_search", "web_fetch", "create_artifact"):
+            assert marker not in json.dumps(turn)
+            assert turn.get("execution_status", turn.get("status")) == "waiting_for_approval"
+            approval = (await async_client.get(f"/v1/approvals/{turn['approval_id']}")).json()
+            assert approval["tool_name"] == tool_name
+            await close_checkpointer()
+            await init_checkpointer(path)
+            approved = await async_client.post(f"/v1/approvals/{turn['approval_id']}/decision", json={"decision": "approved"})
+            assert approved.status_code == 200, approved.text
+            turn = approved.json()
+        assert len(requests) == 5
+        assert turn["final_response"] == final
+        assert turn["execution_status"] == "completed"
+        artifact, = turn["rich_content"]["artifacts"]
+        for url in ("/v1/sessions/deepseek-durable", f"/v1/runs/{run_id}", f"/v1/sessions/deepseek-durable/artifacts/{artifact['id']}"):
+            response = await async_client.get(url)
+            assert response.status_code == 200, response.text
+            assert marker not in response.text and "reasoning_content" not in response.text
+        assert marker not in json.dumps(turn)
+    finally:
+        await close_checkpointer()
+
+
+@pytest.mark.parametrize("failure", [None, "connection", "timeout"])
+async def test_deepseek_flash_continues_after_three_tavily_results(
+    async_client, test_db_session, monkeypatch, failure,
+):
+    from app.memory.service import SQLMemoryService
+    from app.models.openai_provider import OpenAICompatibleProvider
+    from app.models.routing_policy import ProviderMetadata
+    from app.web_search.provider import TavilySearch
+
+    search_calls = []
+    model_calls = []
+    reasoning = "private inference fixture"
+    key = "mock-model-key"
+    session_id = "deepseek-tavily-follow-up"
+    memory = SQLMemoryService(test_db_session)
+    for index in range(6):
+        await memory.save_message(
+            session_id, "user" if index % 2 == 0 else "assistant", f"Earlier message {index}",
+            metadata={"privacy_policy": "public"},
+            deepseek_reasoning=f"{reasoning} from message {index}" if index % 2 else None,
+        )
+
+    async def search(request):
+        body = json.loads(request.content)
+        assert str(request.url) == "https://api.tavily.com/search"
+        assert "include_domains_mode" not in body
+        search_calls.append(body["query"])
+        return httpx.Response(200, json={"results": [{
+            "url": f"https://example.com/result-{len(search_calls)}",
+            "title": f"Fixture evidence {len(search_calls)}", "content": "Public fixture snippet.",
+        }]})
+
+    monkeypatch.setattr("app.web_search.tools.configured_search_provider",
+                        lambda _: TavilySearch("mock-search-key", transport=httpx.MockTransport(search)))
+
+    def tool(name, identity, **arguments):
+        return {"id": identity, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+
+    async def deepseek(request):
+        body = json.loads(request.content)
+        model_calls.append(body)
+        assert body["model"] == "deepseek-flash" and body["reasoning_effort"] == "high"
+        messages = body["messages"]
+        previous = [message for message in messages if message["content"].startswith("Earlier message") and message["role"] == "assistant"]
+        assert [message["reasoning_content"] for message in previous] == [f"{reasoning} from message {index}" for index in [1, 3, 5]]
+        results = [message for message in messages if message["role"] == "tool"]
+        message = {"content": None, "reasoning_content": f"{reasoning}: {len(results)}"}
+        if not results:
+            message["tool_calls"] = [tool(
+                "prepare_task", "prepare", intent="Research public sources", complexity="complex",
+                skills=["web_research", "research", "writing", "artifacts"],
+                steps=[
+                    {"action": "Collect public results", "check": "Three results returned", "tool_backed": True},
+                    {"action": "Review results", "check": "Evidence inspected", "tool_backed": False},
+                ],
+            )]
+        elif len(results) == 1:
+            message["tool_calls"] = [tool("web_search", f"search-{index}", query=f"Public reference {index}") for index in range(1, 4)]
+        elif len(results) == 4:
+            assert [item["tool_call_id"] for item in results] == ["prepare", "search-1", "search-2", "search-3"]
+            assert all(f"Fixture evidence {index}" in results[index]["content"] for index in range(1, 4))
+            assert [item["reasoning_content"] for item in messages if item.get("tool_calls")] == [f"{reasoning}: 0", f"{reasoning}: 1"]
+            if failure == "timeout":
+                raise httpx.ReadTimeout(f"{key} {reasoning}", request=request)
+            if failure == "connection" and len(model_calls) == 3:
+                raise httpx.ConnectError(f"{key} {reasoning}", request=request)
+            message["tool_calls"] = [
+                tool("verify_task_step", "verify-1", step=1, status="verified", finding="Three results returned", observations=["search-1", "search-2", "search-3"]),
+                tool("verify_task_step", "verify-2", step=2, status="verified", finding="Evidence inspected"),
+            ]
+        else:
+            assert [item["tool_call_id"] for item in results][-2:] == ["verify-1", "verify-2"]
+            message["content"] = "Public search continuation completed."
+        return httpx.Response(200, headers={"x-request-id": "req-public-search"}, json={"choices": [{
+            "message": message, "finish_reason": "tool_calls" if "tool_calls" in message else "stop",
+        }]})
+
+    adapter = OpenAICompatibleProvider(
+        provider_name="deepseek", api_key=key, transport=httpx.MockTransport(deepseek), request_timeout_seconds=0.5,
+    )
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek", privacy_status="cloud", default_model="deepseek-flash",
+        reasoning_support={"deepseek-flash": "max"}, tool_support={"deepseek-flash": "supported"},
+        model_context_windows={"deepseek-flash": 1_048_576},
+    ))
+
+    turn = {
+        "session_id": session_id, "client_turn_id": "public-search-turn", "message": "Find three public references.",
+        "model_override": "deepseek:deepseek-flash", "reasoning_override": "high", "execution_constraints": {},
+    }
+    started = await async_client.post("/v1/chat", json=turn)
+    assert started.status_code == 200, started.text
+    run_id = started.json()["run_id"]
+    approvals, result = await approve_until_complete(async_client, started.json())
+    assert approvals == ["web_search"] * 3
+    assert result["execution_status"] == ("failed" if failure == "timeout" else "completed")
+    if failure != "timeout":
+        assert result["final_response"] == "Public search continuation completed."
+    assert len(model_calls) == {"connection": 5, "timeout": 3, None: 4}[failure]
+    if failure == "connection":
+        assert model_calls[2] == model_calls[3]
+    assert search_calls == [f"Public reference {index}" for index in range(1, 4)]
+    replay = await async_client.post("/v1/chat", json=turn)
+    assert replay.json()["run_id"] == run_id and len(search_calls) == 3
+    run = await async_client.get(f"/v1/runs/{run_id}")
+    assert reasoning not in run.text and key not in run.text and "Public reference" not in run.text
+    events = run.json()["events"]
+    invocation, = [
+        item["payload"] for item in events
+        if item["event_type"] == "model_invocation" and item["payload"]["round"] == 3
+    ]
+    assert invocation["round"] == 3 and invocation["model"] == "deepseek-flash"
+    assert invocation["messages_count"] == len(model_calls[2]["messages"]) == 14
+    assert invocation["tools_count"] == len(model_calls[2]["tools"]) == 15
+    assert invocation["request_tool_calls"] == 4 and invocation["request_has_reasoning"]
+    assert invocation["timeout_ms"] == 500 and invocation["retry_count"] == int(failure == "connection")
+    if failure == "timeout":
+        assert invocation["category"] == "timeout"
+    else:
+        assert invocation["status_code"] == 200 and invocation["provider_request_id"] == "req-public-search"

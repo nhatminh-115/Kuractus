@@ -70,11 +70,24 @@ Manager secrets and external folder contents are excluded.
 
 These version numbers are separate:
 
-- **Application version:** Kuractus Desktop `0.3.0`.
+- **Application version:** Kuractus Desktop `0.4.0`.
 - **Database schema version:** Alembic revision in `alembic_version`.
 - **Backup format version:** `backup_format_version` in the archive manifest.
 
+## DeepSeek and Tavily
+
+- Open **Preferences > AI Provider**, select **DeepSeek**, and enter your DeepSeek API key. **Connect and discover models** reads the account's available models from `https://api.deepseek.com/models`. Kuractus prefers `deepseek-flash` by default and lists `deepseek-v4-pro` when the API reports it.
+- DeepSeek **Instant** disables thinking. **Low**, **Medium / High**, and **Max** send the corresponding DeepSeek efforts `low`, `high`, and `max`. Private reasoning for interrupted tool exchanges stays in the run checkpoint so it can be replayed to DeepSeek when the run resumes. The conversation, audit trace, and generated artifacts expose only the normal result.
+- Open **Preferences > Desktop Settings > Web Search** to enter a Tavily API key and enable public web search. Save, then use **Test Connection** to send a small fixed public query and see the result count. Saving changes that affect a running sidecar restarts it. Turning search off keeps the key for later. **Remove Key** removes it from Windows Credential Manager and turns search off. Backups carry the enable preference without the key.
+- Enabling Tavily preserves public-context and approval requirements. Local-only runs and runs with private context cannot use external search. This setting is separate from scholarly research.
+- On a standalone backend use `MODEL_PROVIDER=deepseek` with `DEEPSEEK_API_KEY`. Optional `DEEPSEEK_BASE_URL` and `DEEPSEEK_MODEL_NAME` override the defaults. For server-side Tavily use the existing `WEB_SEARCH_PROVIDER=tavily` and `TAVILY_API_KEY` environment settings.
+
+
 ## Build
+
+See [Conversation recovery and context](../docs/conversation-recovery.md) for
+manual compaction, independent branches and the provider diagnostics in the
+Execution Inspector.
 
 Windows CI builds the frozen Python sidecar and unsigned per-user NSIS
 installer. A local Windows build requires Python 3.12, Node 24, Rust stable,

@@ -77,6 +77,17 @@ class MessageModel(Base):
     )
 
 
+class DeepSeekMessageStateModel(Base):
+    """Private provider history associated with a completed assistant message."""
+
+    __tablename__ = "deepseek_message_state"
+
+    message_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    reasoning: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class RunModel(Base):
     """An execution run invoked by user message or external trigger."""
 

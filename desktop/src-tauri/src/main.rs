@@ -60,6 +60,7 @@ fn main() {
             runtime::desktop_stop,
             runtime::desktop_save_preferences,
             runtime::desktop_save_windows_preferences,
+            runtime::desktop_configure_web_search,
             runtime::desktop_set_provider_mode,
             runtime::desktop_save_provider_connection,
             runtime::desktop_forget_provider_key,

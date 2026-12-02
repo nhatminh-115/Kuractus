@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import socket
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 import uvicorn
 
 
@@ -23,7 +25,8 @@ async def serve() -> None:
         "AURA_WORKSPACE_ROOT": str(root / "workspace"),
         "MCP_CONFIG_PATH": str(root / "no-servers.json"),
         "DESKTOP_MODE": "false",
-        "MODEL_PROVIDER": "mock",
+        "MODEL_PROVIDER": "deepseek",
+        "DEEPSEEK_API_KEY": "test-deepseek-key",
         "EMBEDDING_PROVIDER": "disabled",
         "WEB_SEARCH_PROVIDER": "disabled",
         "TAVILY_API_KEY": "",
@@ -32,7 +35,8 @@ async def serve() -> None:
 
     from app.api.server import app
     from app.models.base import ModelResponse, ToolCallRequest
-    from app.models.discovery import ModelCatalogResponse, model_discovery_service
+    from app.models.discovery import ModelCatalogResponse, ProviderEntry, model_discovery_service
+    from app.models.openai_provider import OpenAICompatibleProvider
     from app.models.router import model_router
     from app.web_search import tools as web_tools
     from app.web_search.sources import WebSource, source_id
@@ -41,14 +45,43 @@ async def serve() -> None:
         return None
 
     async def mock_catalog(*args, **kwargs):
-        return ModelCatalogResponse(providers=[model_discovery_service.get_mock_provider()])
+        return ModelCatalogResponse(providers=[ProviderEntry(
+            id="deepseek", label="DeepSeek", kind="cloud", available=True,
+            base_url="https://api.deepseek.com", privacy_status="cloud",
+            models=[model_discovery_service._deepseek_entry("deepseek-flash", {})],
+        )])
 
     model_discovery_service.register_discovered_providers = skip_discovery
     model_discovery_service.discover_all = mock_catalog
-    provider = model_router.get_provider("mock")
+    completions = deque()
 
-    def tool(name, arguments):
-        provider.queue_response(ModelResponse(tool_calls=[
+    async def deepseek_api(request):
+        body = json.loads(request.content)
+        assert body["model"] == "deepseek-flash"
+        assert request.url.path == "/chat/completions"
+        for message in body["messages"]:
+            if message.get("tool_calls"):
+                assert message["reasoning_content"] == "private browser reasoning fixture"
+        if body["messages"][-1]["content"] == "Recover this branch turn":
+            assert any(message.get("content", "").startswith("## Coroutine basics") for message in body["messages"])
+            assert not any("Concurrency comparison" in message.get("content", "") for message in body["messages"])
+            completion = ModelResponse(content="## Recovered branch response")
+        else:
+            completion = completions.popleft()
+        response = {"content": completion.content, "reasoning_content": "private browser reasoning fixture"}
+        if completion.tool_calls:
+            response["tool_calls"] = [
+                {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}}
+                for call in completion.tool_calls
+            ]
+        return httpx.Response(200, json={"choices": [{"message": response, "finish_reason": completion.finish_reason}]})
+
+    model_router.register_provider(OpenAICompatibleProvider(
+        provider_name="deepseek", transport=httpx.MockTransport(deepseek_api),
+    ))
+
+    def tool(name, arguments, *, queue=completions.append):
+        queue(ModelResponse(tool_calls=[
             ToolCallRequest(id=name, name=name, arguments=arguments),
         ], finish_reason="tool_calls"))
 
@@ -72,7 +105,7 @@ async def serve() -> None:
 
     web_tools.configured_search_provider = lambda _: Search()
     web_tools.PublicPageFetcher = Fetch
-    provider.queue_response(ModelResponse(content="## Coroutine basics\n\nA coroutine can **pause and resume**."))
+    completions.append(ModelResponse(content="## Coroutine basics\n\nA coroutine can **pause and resume**."))
     tool("prepare_task", {"intent": "Verify public documentation and create a report", "complexity": "medium", "skills": ["web_research", "artifacts"]})
     tool("web_search", {"query": "Python asyncio documentation"})
     tool("web_fetch", {"url": url})
@@ -91,17 +124,19 @@ async def serve() -> None:
             '<script>window.untrusted = true</script><a href="https://sandbox.invalid/navigation">Outside</a>'
         ),
     })
-    provider.queue_response(ModelResponse(content="\n\n".join([
+    completions.append(ModelResponse(content="\n\n".join([
         f"# Concurrency comparison\n\nAsyncio supports concurrency. [Official docs](cite:{source.source_id}).",
         "| Approach | Illustrative ms |\n| --- | --- |\n| Coroutine | 3 |\n| Thread | 8 |",
+        fence("python", "async def fetch():\n    return 3"),
         fence("chart", '{"type":"bar","title":"Illustrative latency","labels":["Coroutine","Thread"],"series":[{"name":"ms","values":[3,8]}]}'),
         fence("mermaid", "flowchart LR\n A[Caller] --> B[Event loop]"),
         fence("mermaid", "sequenceDiagram\n participant Client\n participant Scheduler\n Client->>Scheduler: Schedule work\n Scheduler-->>Client: Return"),
         fence("mermaid", "flowchart LR\n A -->"),
     ])))
-    tool("prepare_task", {"intent": "Check privacy scope", "complexity": "simple", "skills": ["web_research"]})
-    tool("web_search", {"query": "Sensitive workspace note"})
-    provider.queue_response(ModelResponse(content="**Web Search blocked** by the local-only privacy policy."))
+    queue_local = model_router.get_provider("mock").queue_response
+    tool("prepare_task", {"intent": "Check privacy scope", "complexity": "simple", "skills": ["web_research"]}, queue=queue_local)
+    tool("web_search", {"query": "Sensitive workspace note"}, queue=queue_local)
+    queue_local(ModelResponse(content="**Web Search blocked** by the local-only privacy policy."))
 
     tauri = Path("desktop/src-tauri/tauri.conf.json")
     csp = json.loads(tauri.read_text(encoding="utf-8"))["app"]["security"]["csp"]

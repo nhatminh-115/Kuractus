@@ -13,6 +13,7 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 const SERVICE_NAME: &str = "com.aura.personal.desktop";
+const TAVILY_SECRET_KEY: &str = "tavily_api_key";
 const API_PORT: u16 = 17890;
 const COMPOSE_PROJECT: &str = "aura-desktop";
 const LEGACY_POSTGRES_VOLUME: &str = "aura_desktop_postgres_data";
@@ -21,12 +22,13 @@ const APPLICATION_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_RUNTIME_LOG_BYTES: u64 = 1024 * 1024;
 const RUNTIME_LOG_BACKUPS: usize = 3;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimePhase {
     Stopped,
     Starting,
     Ready,
+    Reconnecting,
     Degraded,
     Stopping,
     Error,
@@ -49,6 +51,8 @@ pub struct RuntimeSnapshot {
     pub notifications: bool,
     pub research_mode: String,
     pub has_provider_key: bool,
+    pub web_search_enabled: bool,
+    pub has_tavily_key: bool,
     pub provider_connections: Vec<ProviderConnectionStatus>,
     pub active_provider_connection_id: Option<String>,
     pub logs: Vec<String>,
@@ -91,6 +95,7 @@ pub struct DesktopPreferences {
     pub notifications: bool,
     pub research_mode: String,
     pub global_shortcut: String,
+    pub web_search_enabled: bool,
     #[serde(default)]
     pub provider_connections: Vec<ProviderConnection>,
     #[serde(default)]
@@ -107,6 +112,7 @@ impl Default for DesktopPreferences {
             autostart: false,
             notifications: false,
             research_mode: "offline".into(),
+            web_search_enabled: false,
             global_shortcut: "CommandOrControl+Alt+A".into(),
             provider_connections: Vec::new(),
             active_provider_connection_id: None,
@@ -121,6 +127,7 @@ struct RuntimeInner {
     legacy_import_completed: bool,
     storage_migration_report_logged: bool,
     supervisor_expected: bool,
+    missed_readiness_probes: u8,
     child: Option<Child>,
     api_token: Option<String>,
     #[cfg(windows)]
@@ -143,6 +150,7 @@ impl Default for DesktopRuntime {
                 legacy_import_completed: false,
                 storage_migration_report_logged: false,
                 supervisor_expected: false,
+                missed_readiness_probes: 0,
                 child: None,
                 api_token: None,
                 #[cfg(windows)]
@@ -227,7 +235,7 @@ impl DesktopRuntime {
                 .unwrap_or("legacy");
             if matches!(
                 preferences.provider.as_str(),
-                "openai" | "anthropic" | "gemini" | "local"
+                "openai" | "anthropic" | "gemini" | "deepseek" | "local"
             ) && !connections
                 .iter()
                 .any(|connection| connection.id == active_id)
@@ -244,7 +252,7 @@ impl DesktopRuntime {
         }
         if matches!(
             preferences.provider.as_str(),
-            "openai" | "anthropic" | "gemini" | "local"
+            "openai" | "anthropic" | "gemini" | "deepseek" | "local"
         ) {
             return vec![ProviderConnection {
                 id: "legacy".into(),
@@ -449,7 +457,7 @@ impl DesktopRuntime {
             .or_else(|| {
                 matches!(
                     preferences.provider.as_str(),
-                    "openai" | "anthropic" | "gemini" | "local"
+                    "openai" | "anthropic" | "gemini" | "deepseek" | "local"
                 )
                 .then(|| "legacy".into())
             });
@@ -475,6 +483,11 @@ impl DesktopRuntime {
                         .flatten()
                 })
                 .is_some(),
+            web_search_enabled: preferences.web_search_enabled,
+            has_tavily_key: Self::read_secret(TAVILY_SECRET_KEY)
+                .ok()
+                .flatten()
+                .is_some_and(|key| !key.is_empty()),
             provider_connections,
             active_provider_connection_id,
             logs: inner.logs.iter().cloned().collect(),
@@ -508,6 +521,7 @@ impl DesktopRuntime {
             "api_token".to_owned(),
             "postgres_password".to_owned(),
             "provider_api_key".to_owned(),
+            TAVILY_SECRET_KEY.to_owned(),
         ];
         keys.extend(
             preferences
@@ -548,6 +562,7 @@ impl DesktopRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.phase = phase;
         inner.message = message.into();
+        inner.missed_readiness_probes = 0;
     }
 
     fn set_legacy_data_detected(&self, detected: bool) {
@@ -584,12 +599,20 @@ impl DesktopRuntime {
     }
 
     pub fn refresh_health(&self) {
+        // A probe may finish after the user asks to stop or restart. Serialize
+        // it with those operations and skip overlapping status polls.
+        let Ok(_operation) = self.1.try_lock() else {
+            return;
+        };
         let (child_state, supervisor_expected, migration_required) = {
             let mut inner = self
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !matches!(&inner.phase, RuntimePhase::Ready | RuntimePhase::Degraded) {
+            if !matches!(
+                &inner.phase,
+                RuntimePhase::Ready | RuntimePhase::Reconnecting | RuntimePhase::Degraded
+            ) {
                 return;
             }
             (
@@ -617,7 +640,9 @@ impl DesktopRuntime {
                         RuntimePhase::Error,
                         "The Kuractus API process is no longer supervised. Restart the runtime to recover.",
                     );
-                    self.log("The Kuractus API process handle was lost while the runtime was active.");
+                    self.log(
+                        "The Kuractus API process handle was lost while the runtime was active.",
+                    );
                 }
             }
             Some(Err(error)) => self.set_phase(
@@ -644,27 +669,110 @@ impl DesktopRuntime {
                 let message = format!(
                     "The Kuractus API stopped unexpectedly (exit code {code}). Restart the runtime to recover."
                 );
-                self.set_phase(
-                    RuntimePhase::Error,
-                    message.clone(),
-                );
+                self.set_phase(RuntimePhase::Error, message.clone());
                 self.log(message);
             }
-            Some(Ok(None)) => match request_ready() {
-                Ok(true) => self.set_phase(
-                    RuntimePhase::Ready,
-                    "Kuractus is ready. Your data stays on this PC.",
-                ),
-                Ok(false) => self.set_phase(
-                    RuntimePhase::Degraded,
-                    "The Kuractus API is running, but its local SQLite database or checkpoint store is not ready. Check the runtime log, then restart.",
-                ),
-                Err(_) => self.set_phase(
-                    RuntimePhase::Degraded,
-                    "The Kuractus API is running, but the local readiness check failed. Check the runtime log, then restart if needed.",
-                ),
-            },
+            Some(Ok(None)) => self.record_readiness(request_ready()),
         }
+    }
+
+    fn record_readiness(&self, result: Result<bool, String>) {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (phase, message) = match result {
+            Ok(true) => (RuntimePhase::Ready, "Kuractus is ready. Your data stays on this PC."),
+            Ok(false) => (
+                RuntimePhase::Degraded,
+                "The local API is responding, but its storage is unavailable. Kuractus will check again.",
+            ),
+            Err(_) => {
+                inner.missed_readiness_probes = inner.missed_readiness_probes.saturating_add(1);
+                if inner.missed_readiness_probes < 2 {
+                    return;
+                }
+                (
+                    RuntimePhase::Reconnecting,
+                    "The local API process is still running. Kuractus is checking for a response.",
+                )
+            }
+        };
+        let changed = inner.phase != phase || inner.message != message;
+        inner.phase = phase;
+        inner.message = message.into();
+        if result.is_ok() {
+            inner.missed_readiness_probes = 0;
+        }
+        drop(inner);
+        if changed {
+            self.log(message);
+        }
+    }
+
+    fn configure_web_search(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+        api_key: Option<String>,
+        remove_key: bool,
+    ) -> Result<RuntimeSnapshot, String> {
+        let _operation = self.lock_runtime_operation();
+        let new_key = api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty());
+        if new_key
+            .is_some_and(|key| key.len() > 4096 || !key.bytes().all(|byte| byte.is_ascii_graphic()))
+        {
+            return Err("Enter a valid Tavily API key.".into());
+        }
+
+        let credential = Self::entry(TAVILY_SECRET_KEY)?;
+        let old_key = Self::read_secret(TAVILY_SECRET_KEY)?.filter(|key| !key.is_empty());
+        let next_key = if remove_key {
+            None
+        } else {
+            new_key.or(old_key.as_deref())
+        };
+        if enabled && next_key.is_none() {
+            return Err("Add a Tavily API key before enabling Web Search.".into());
+        }
+        let mut preferences = self.settings();
+        let key_changed = next_key != old_key.as_deref();
+        let enabled_changed = enabled != preferences.web_search_enabled;
+        if !enabled_changed && !key_changed {
+            return Ok(self.snapshot());
+        }
+
+        // Stop before replacing or deleting the old credential, including when
+        // a previous sidecar is degraded. A stopped runtime stays stopped.
+        let restart = (preferences.web_search_enabled || enabled) && self.child_alive();
+        if restart {
+            self.stop_runtime()?;
+        }
+
+        preferences.web_search_enabled = enabled;
+        let saved = (|| {
+            if key_changed {
+                write_tavily_credential(&credential, next_key)?;
+            }
+            if let Err(error) = Self::save_preferences(app, &preferences) {
+                if key_changed {
+                    write_tavily_credential(&credential, old_key.as_deref())?;
+                }
+                return Err(error);
+            }
+            self.apply_preferences(preferences);
+            Ok(())
+        })();
+        if restart {
+            let started = self.start_runtime(app);
+            saved?;
+            return started;
+        }
+        saved?;
+        Ok(self.snapshot())
     }
 
     pub fn restart(&self, app: &AppHandle) -> Result<RuntimeSnapshot, String> {
@@ -786,6 +894,17 @@ impl DesktopRuntime {
         self.apply_preferences(Self::load_preferences(app));
         let settings = self.settings();
         let provider_key = Self::active_provider_key(&settings)?;
+        let tavily_key = if settings.web_search_enabled {
+            match Self::read_secret(TAVILY_SECRET_KEY) {
+                Ok(key) => key,
+                Err(message) => {
+                    self.set_phase(RuntimePhase::Error, message.clone());
+                    return Err(message);
+                }
+            }
+        } else {
+            None
+        };
         let sidecar = resource_dir.join("kuractus-api.exe");
         if !sidecar.is_file() {
             let message = format!(
@@ -828,13 +947,14 @@ impl DesktopRuntime {
                         "offline"
                     },
                 );
-            for prefix in ["OPENAI", "ANTHROPIC", "GEMINI", "LOCAL_MODEL"] {
+            for prefix in ["OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "LOCAL_MODEL"] {
                 command.env(format!("{prefix}_API_KEY"), "");
             }
             let prefix = match settings.provider.as_str() {
                 "openai" => Some("OPENAI"),
                 "anthropic" => Some("ANTHROPIC"),
                 "gemini" => Some("GEMINI"),
+                "deepseek" => Some("DEEPSEEK"),
                 "local" => Some("LOCAL_MODEL"),
                 _ => None,
             };
@@ -853,6 +973,7 @@ impl DesktopRuntime {
         let migration = Command::new(&sidecar);
         let mut migration = migration;
         sidecar_env(&mut migration);
+        configure_web_search_env(&mut migration, None);
         let migration_output = migration
             .arg("--desktop-migrate")
             .output()
@@ -880,6 +1001,7 @@ impl DesktopRuntime {
 
         let mut process = Command::new(&sidecar);
         sidecar_env(&mut process);
+        configure_web_search_env(&mut process, tavily_key.as_deref());
         let process = process
             .args(["--desktop-serve", "--host", "127.0.0.1", "--port", "17890"])
             .stdin(Stdio::null())
@@ -1553,7 +1675,19 @@ fn request_ready() -> Result<bool, String> {
     stream
         .read_to_string(&mut response)
         .map_err(|error| error.to_string())?;
-    Ok(response.starts_with("HTTP/1.1 200") && response.contains("\"status\":\"ready\""))
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "Incomplete API readiness response".to_string())?;
+    let payload: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "Invalid API readiness response".to_string())?;
+    match (
+        headers.split_whitespace().nth(1),
+        payload["status"].as_str(),
+    ) {
+        (Some("200"), Some("ready")) => Ok(true),
+        (Some("503"), Some("not_ready")) => Ok(false),
+        _ => Err("Unexpected API readiness response".into()),
+    }
 }
 
 fn request_identifies_desktop_api() -> Result<bool, String> {
@@ -1834,7 +1968,7 @@ pub async fn desktop_set_provider_mode(
     runtime.apply_preferences(preferences);
     if matches!(
         runtime.snapshot().phase,
-        RuntimePhase::Ready | RuntimePhase::Degraded
+        RuntimePhase::Ready | RuntimePhase::Reconnecting | RuntimePhase::Degraded
     ) {
         tauri::async_runtime::spawn_blocking(move || runtime.restart(&app))
             .await
@@ -1872,10 +2006,17 @@ pub async fn desktop_save_provider_connection(
     if name.is_empty() || name.len() > 80 {
         return Err("Give this API connection a name of 1–80 characters.".into());
     }
-    if !matches!(provider_type, "openai" | "anthropic" | "gemini" | "local") {
+    if !matches!(
+        provider_type,
+        "openai" | "anthropic" | "gemini" | "deepseek" | "local"
+    ) {
         return Err(
-            "Choose Claude, Gemini, ChatGPT, or a local OpenAI-compatible provider.".into(),
+            "Choose Claude, Gemini, ChatGPT, DeepSeek, or a local OpenAI-compatible provider."
+                .into(),
         );
+    }
+    if provider_type == "deepseek" && !base_url.starts_with("https://") {
+        return Err("DeepSeek requires a secure HTTPS API endpoint.".into());
     }
     if model.is_empty() || model.len() > 200 {
         return Err("Enter the exact model ID reported by this endpoint.".into());
@@ -1961,6 +2102,46 @@ pub async fn desktop_forget_provider_key(
         let _ = entry.delete_credential();
     }
     Ok(runtime.snapshot())
+}
+
+fn write_tavily_credential(entry: &Entry, key: Option<&str>) -> Result<(), String> {
+    match key {
+        Some(value) => entry
+            .set_password(value)
+            .map_err(|_| "Could not save the Tavily key in Windows Credential Manager.".into()),
+        None => match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => {
+                Err("Could not remove the Tavily key from Windows Credential Manager.".into())
+            }
+        },
+    }
+}
+
+fn configure_web_search_env(command: &mut Command, key: Option<&str>) {
+    command.env_remove("TAVILY_API_KEY");
+    command.env("WEB_SEARCH_PROVIDER", "disabled");
+    if let Some(key) = key.filter(|key| !key.is_empty()) {
+        command
+            .env("WEB_SEARCH_PROVIDER", "tavily")
+            .env("TAVILY_API_KEY", key);
+    }
+}
+
+#[tauri::command]
+pub async fn desktop_configure_web_search(
+    enabled: bool,
+    api_key: Option<String>,
+    remove_key: bool,
+    runtime: State<'_, DesktopRuntime>,
+    app: AppHandle,
+) -> Result<RuntimeSnapshot, String> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime.configure_web_search(&app, enabled, api_key, remove_key)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2096,6 +2277,91 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn supervised_runtime_reconnects_after_transport_misses() {
+        let runtime = DesktopRuntime::default();
+        runtime.set_phase(RuntimePhase::Ready, "Ready");
+
+        runtime.record_readiness(Err("probe timed out".into()));
+        assert_eq!(runtime.snapshot().phase, RuntimePhase::Ready);
+        runtime.record_readiness(Err("probe timed out again".into()));
+        let reconnecting = runtime.snapshot();
+        assert_eq!(reconnecting.phase, RuntimePhase::Reconnecting);
+        assert!(reconnecting.message.contains("process is still running"));
+        runtime.record_readiness(Ok(true));
+        assert_eq!(runtime.snapshot().phase, RuntimePhase::Ready);
+        runtime.record_readiness(Err("isolated timeout".into()));
+        assert_eq!(runtime.snapshot().phase, RuntimePhase::Ready);
+        runtime.record_readiness(Ok(false));
+        let unavailable = runtime.snapshot();
+        assert_eq!(unavailable.phase, RuntimePhase::Degraded);
+        assert!(unavailable.message.contains("storage is unavailable"));
+    }
+
+    #[test]
+    fn web_search_is_disabled_until_configured_and_never_serializes_the_key() {
+        use super::configure_web_search_env;
+        use std::process::Command;
+
+        let preferences: DesktopPreferences =
+            serde_json::from_str(r#"{"provider":"deepseek"}"#).unwrap();
+        assert!(!preferences.web_search_enabled);
+        let mut preferences = preferences;
+        preferences.web_search_enabled = true;
+        let json = serde_json::to_value(preferences).unwrap();
+        assert_eq!(json["web_search_enabled"], true);
+        assert!(!json
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|key| key.contains("tavily") || key.contains("api_key")));
+
+        let mut process = Command::new("kuractus-api.exe");
+        process.env("TAVILY_API_KEY", "inherited-credential");
+        configure_web_search_env(&mut process, None);
+        let env = |process: &Command, name: &str| {
+            process
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+        };
+        assert_eq!(
+            env(&process, "WEB_SEARCH_PROVIDER"),
+            Some(Some("disabled".into()))
+        );
+        assert_eq!(env(&process, "TAVILY_API_KEY"), Some(None));
+        configure_web_search_env(&mut process, Some("mock-tavily-key"));
+        assert_eq!(
+            env(&process, "WEB_SEARCH_PROVIDER"),
+            Some(Some("tavily".into()))
+        );
+        assert_eq!(
+            env(&process, "TAVILY_API_KEY"),
+            Some(Some("mock-tavily-key".into()))
+        );
+        configure_web_search_env(&mut process, None);
+        assert_eq!(env(&process, "TAVILY_API_KEY"), Some(None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tavily_credential_can_be_read_from_a_new_handle_and_removed() {
+        use super::{write_tavily_credential, DesktopRuntime, TAVILY_SECRET_KEY};
+
+        let isolated_name = format!("{TAVILY_SECRET_KEY}-test-{}", uuid::Uuid::new_v4());
+        let entry = DesktopRuntime::entry(&isolated_name).unwrap();
+        let saved = write_tavily_credential(&entry, Some("mock-tavily-key"));
+        let persisted = DesktopRuntime::read_secret(&isolated_name);
+        let removed = write_tavily_credential(&entry, None);
+        saved.unwrap();
+        assert_eq!(persisted.unwrap().as_deref(), Some("mock-tavily-key"));
+        removed.unwrap();
+        assert!(DesktopRuntime::read_secret(&isolated_name)
+            .unwrap()
+            .is_none());
+        assert!(write_tavily_credential(&entry, None).is_ok());
+    }
+
+    #[test]
     fn concurrent_api_token_requests_share_one_credential() {
         const THREADS: usize = 8;
         let runtime = DesktopRuntime::default();
@@ -2223,7 +2489,17 @@ mod tests {
             inner.supervisor_expected = true;
             inner.child = Some(child);
         }
-        thread::sleep(Duration::from_millis(150));
+        // The Windows runner may start cmd.exe slowly under a cold release
+        // build. Wait for the test process itself before checking supervision.
+        runtime
+            .0
+            .lock()
+            .unwrap()
+            .child
+            .as_mut()
+            .unwrap()
+            .wait()
+            .unwrap();
 
         runtime.refresh_health();
 

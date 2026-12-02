@@ -100,6 +100,8 @@ try {
   await page.getByRole('heading', { name: 'Concurrency comparison' }).waitFor();
   assert.equal(await page.getByRole('link', { name: 'Official docs' }).getAttribute('href'), 'https://docs.python.org/3/library/asyncio.html');
   await page.getByRole('table').first().waitFor();
+  await page.locator('pre').filter({ hasText: 'async def fetch():' }).waitFor();
+  assert.equal(await page.getByText('private browser reasoning fixture', { exact: false }).count(), 0);
   await page.getByRole('img', { name: 'Illustrative latency' }).waitFor();
   for (const name of ['Flowchart', 'Sequence diagram']) {
     const diagram = page.getByRole('img', { name, exact: true });
@@ -140,12 +142,35 @@ try {
   await click(page.getByRole('button', { name: /Latency explorer/ }));
   await frame.getByRole('heading', { name: 'Latency dashboard' }).waitFor();
   await click(page.getByRole('button', { name: 'Close artifact preview' }));
+  await click(page.getByRole('button', { name: 'Run limits' }));
+  await page.getByRole('checkbox', { name: 'Local models only' }).check();
+  await page.keyboard.press('Escape');
   await composer.fill('Keep this local. Check current information only if permitted.');
   await click(page.getByRole('button', { name: 'Send', exact: true }));
   await page.getByText('Web Search blocked', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Approve Execution' }).count(), 0);
   assert.ok(!unexpected.some(url => url.includes('sandbox.invalid')));
-  console.log('Browser acceptance passed for Markdown, tools and citations, chart and diagrams, isolated artifact, reload, and local-only policy.');
+
+  const fork = page.locator('.chat-message').filter({ has: page.getByRole('heading', { name: 'Coroutine basics' }) });
+  await click(fork.getByRole('button', { name: 'Branch from here' }));
+  await page.getByText('Branch of Explain a coroutine in a short Markdown answer.', { exact: true }).first().waitFor();
+  await page.getByRole('heading', { name: 'Coroutine basics' }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Concurrency comparison' }).count(), 0);
+
+  let sends = 0;
+  await page.route('**/v1/chat', async (route) => {
+    sends += 1;
+    const committed = await route.fetch();
+    assert.ok(committed.ok(), await committed.text());
+    await route.abort('connectionreset');
+  });
+  await composer.fill('Recover this branch turn');
+  await click(page.getByRole('button', { name: 'Send', exact: true }));
+  await page.getByRole('heading', { name: 'Recovered branch response' }).waitFor();
+  assert.equal(sends, 1);
+  assert.equal(await page.getByText('Recover this branch turn', { exact: true }).count(), 1);
+  console.log('Browser acceptance verified a real branch snapshot and recovery after losing the accepted POST response.');
+  console.log('Mocked DeepSeek browser acceptance passed for Markdown, tables and code, tools and citations, charts and Mermaid, isolated artifact, reload, and local-only policy.');
 } finally {
   await browser?.close();
   await stopServer();

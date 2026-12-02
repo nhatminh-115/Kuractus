@@ -9,8 +9,9 @@ from app.api.dependencies import get_trace_service
 from app.api.pagination import decode_timestamp_id_cursor, set_next_cursor_header
 from app.api.run_resume_lock import lock_run_resume
 from app.api.schemas import CancelChatTurnRequest, CancelChatTurnResponse, ResearchInspectorResponse, RunDetailResponse, RunEventResponse
-from app.db.models import DelegationModel, RunModel, RunEventModel, RunStatus, utc_now
+from app.db.models import DelegationModel, RunModel, RunEventModel, RunStatus, generate_uuid, utc_now
 from app.db.session import get_db
+from app.db.session_turns import lock_session_turns
 from app.observability.tracer import TraceService
 from app.observability.payloads import sanitize_trace_payload
 from app.orchestrator.graph import get_compiled_graph
@@ -25,12 +26,34 @@ async def request_chat_turn_cancellation(
     db: AsyncSession = Depends(get_db),
 ) -> CancelChatTurnResponse:
     """Persist a cooperative cancellation request for an active idempotent chat turn."""
-    run = await db.scalar(select(RunModel).where(
+    turn_query = select(RunModel).where(
         RunModel.session_id == body.session_id,
         RunModel.client_turn_id == body.client_turn_id,
-    ))
+    )
+    run = await db.scalar(turn_query)
     if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat turn not found.")
+        if not await lock_session_turns(db, body.session_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
+        run = await db.scalar(turn_query)
+        if run is None:
+            run_id = generate_uuid()
+            # Stop won the race with a delayed first POST. Reserve its turn ID
+            # before releasing admission so a late submission cannot start it.
+            db.add(RunModel(
+                id=run_id,
+                session_id=body.session_id,
+                client_turn_id=body.client_turn_id,
+                status=RunStatus.CANCELLED.value,
+                user_message="",
+                cancel_requested_at=utc_now(),
+                routing_snapshot_json={"execution_source": "chat_cancelled_before_admission"},
+            ))
+            await db.commit()
+            return CancelChatTurnResponse(run_id=run_id, status="cancellation_requested")
+        await db.commit()
+
+    if run.status == RunStatus.CANCELLED.value and run.cancel_requested_at is not None:
+        return CancelChatTurnResponse(run_id=run.id, status="cancellation_requested", already_requested=True)
 
     child_run_ids = list((await db.scalars(
         select(RunModel.id).where(RunModel.parent_run_id == run.id)
@@ -207,11 +230,13 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
     if event_type == "context_window_blocked":
         return pick(payload, ("provider", "model", "estimated_input_tokens", "reserved_output_tokens", "context_window"))
     if event_type == "model_called":
-        safe = pick(payload, ("messages_count", "tools_count", "estimated_input_tokens", "context_window"))
+        safe = pick(payload, ("round", "messages_count", "tools_count", "estimated_input_tokens", "context_window"))
         decision = payload.get("routing_decision")
         if isinstance(decision, dict):
             safe["routing_decision"] = pick(decision, ("provider", "model", "reason"))
         return safe
+    if event_type == "model_invocation":
+        return sanitize_trace_payload(event_type, payload)
     if event_type == "model_response_received":
         safe = pick(payload, ("provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"))
         for key in ("prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"):

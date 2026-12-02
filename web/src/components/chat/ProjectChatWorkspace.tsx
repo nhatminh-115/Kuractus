@@ -116,6 +116,9 @@ export interface ProjectChatWorkspaceProps {
   currentApproval?: ApprovalDetail | null;
   runInProgress?: boolean;
   runCancellationRequested?: boolean;
+  runConnection?: 'reconnecting' | 'disconnected' | null;
+  onReconnectRun?: () => Promise<void>;
+  onRuntimeSettings?: () => void;
   onApprovalDecision?: (
     decision: 'approved' | 'rejected' | 'edited',
     notes?: string,
@@ -157,6 +160,9 @@ export function ProjectChatWorkspace({
   currentApproval,
   runInProgress = false,
   runCancellationRequested = false,
+  runConnection,
+  onReconnectRun,
+  onRuntimeSettings,
   onApprovalDecision,
   modelCatalog,
   selectedModel,
@@ -362,6 +368,7 @@ export function ProjectChatWorkspace({
       <div className="project-chat-workspace__main">
         {activeThread ? (
           <ChatPane
+            key={activeThread.id}
             compact={compact}
             standalone={!activeThread.projectId && !activeThread.projectName}
             projectName={projectName ?? activeThread.projectName ?? 'Standalone conversation'}
@@ -387,7 +394,7 @@ export function ProjectChatWorkspace({
             focusedMessageId={focusedMessageId}
             onMessageFocus={onMessageFocus}
             onInspectMessage={onInspectMessage}
-            onBranchFromMessage={project ? onBranchFromMessage : undefined}
+            onBranchFromMessage={activeThread.sessionId ? onBranchFromMessage : undefined}
             onContextObjectFocus={onContextObjectFocus}
             onAttachRequest={project ? onAttachRequest : undefined}
             onSendMessage={onSendMessage}
@@ -405,6 +412,9 @@ export function ProjectChatWorkspace({
             currentApproval={currentApproval}
             runInProgress={runInProgress}
             runCancellationRequested={runCancellationRequested}
+            runConnection={runConnection}
+            onReconnectRun={onReconnectRun}
+            onRuntimeSettings={onRuntimeSettings}
             onApprovalDecision={onApprovalDecision}
             isLiveThread={activeThread.source === 'live' || Boolean(activeThread.sessionId)}
           />

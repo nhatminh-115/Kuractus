@@ -54,13 +54,17 @@ class TavilySearch:
             "topic": "general",
             "search_depth": "basic",
             "max_results": request.limit,
-            "include_domains": request.domains,
-            "include_domains_mode": "restrict",
             "include_published_date": True,
             "include_answer": False,
             "include_raw_content": False,
             "auto_parameters": False,
         }
+        # Tavily returns HTTP 400 when include_domains_mode is supplied without
+        # a non-empty include_domains filter. Do not send either field for a
+        # normal unrestricted public search.
+        if request.domains:
+            body["include_domains"] = request.domains
+            body["include_domains_mode"] = "restrict"
         if request.recency:
             body["time_range"] = request.recency
         try:
@@ -73,12 +77,39 @@ class TavilySearch:
                         "Accept-Encoding": "identity",
                     },
                 ) as response:
-                    if response.status_code in {429, 432, 433}:
-                        raise WebError("rate_limited", "Tavily search quota or rate limit reached. Try again later.")
-                    if response.status_code in {401, 403}:
-                        raise WebError("provider_unavailable", "Tavily rejected the configured credentials.")
-                    if response.status_code != 200:
-                        raise WebError("provider_unavailable", "Tavily search is temporarily unavailable.")
+                    status_code = response.status_code
+                    if status_code == 429:
+                        raise WebError("rate_limited", "Tavily rate limit reached (HTTP 429). Try again later.")
+                    if status_code in {432, 433}:
+                        raise WebError(
+                            "quota_exceeded",
+                            f"Tavily account usage limit reached (HTTP {status_code}). Check your plan and usage.",
+                        )
+                    if status_code == 434:
+                        raise WebError(
+                            "plan_unavailable",
+                            "Tavily live search is temporarily unavailable for this plan (HTTP 434). Check plan availability or retry later.",
+                        )
+                    if status_code in {401, 403}:
+                        raise WebError(
+                            "invalid_credentials",
+                            f"Tavily rejected the saved API key (HTTP {status_code}). Check that the key is active.",
+                        )
+                    if status_code in {400, 422}:
+                        raise WebError(
+                            "invalid_request",
+                            f"Tavily rejected the search request (HTTP {status_code}).",
+                        )
+                    if 500 <= status_code <= 599:
+                        raise WebError(
+                            "upstream_error",
+                            f"Tavily service returned HTTP {status_code}. Retry later.",
+                        )
+                    if status_code != 200:
+                        raise WebError(
+                            "provider_unavailable",
+                            f"Tavily returned an unexpected HTTP {status_code} response.",
+                        )
                     if response.headers.get("content-encoding", "identity").lower() != "identity":
                         raise WebError("provider_response", "Tavily returned an unsupported response encoding.")
                     data = bytearray()

@@ -3,6 +3,12 @@
 from typing import Any, Dict, List, Optional, TypedDict
 
 
+class DeepSeekToolState(TypedDict):
+    model: str
+    effort: str | None
+    reasoning_by_call_id: Dict[str, str]
+
+
 class AgentState(TypedDict, total=False):
     """
     Explicit, typed state container passed through the LangGraph runtime.
@@ -48,6 +54,9 @@ class AgentState(TypedDict, total=False):
     presented_artifacts: List[Dict[str, Any]]
     public_web_tainted: bool
     rich_content: Dict[str, Any]
+    deepseek_tool_state: DeepSeekToolState | None
+    deepseek_history: dict[str, str]
+    deepseek_final_reasoning: str | None
 
 
 def create_initial_agent_state(

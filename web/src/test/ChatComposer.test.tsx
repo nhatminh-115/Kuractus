@@ -13,6 +13,67 @@ const renderChat = (props: Partial<ChatPaneProps> = {}) => render(<ChatPane
 />);
 
 describe('Chat composer', () => {
+  it('exposes Instant for DeepSeek and forwards the selection to the turn', () => {
+    const onSelectReasoning = vi.fn();
+    renderChat({
+      modelCatalog: {
+        providers: [{
+          id: 'deepseek',
+          label: 'DeepSeek',
+          kind: 'cloud',
+          available: true,
+          base_url: 'https://api.deepseek.com',
+          privacy_status: 'cloud',
+          models: [{
+            id: 'deepseek-flash',
+            label: 'DeepSeek V4 1 Flash',
+            capabilities: ['reasoning'],
+            tool_support: 'supported',
+            reasoning_support: 'max',
+          }],
+        }],
+      },
+      selectedModel: 'deepseek:deepseek-flash',
+      onSelectReasoning,
+    });
+
+    const settings = screen.getByRole('group', { name: 'Message settings' });
+    fireEvent.click(within(settings).getByRole('button', { name: 'Conversation reasoning' }));
+    const options = screen.getByRole('listbox', { name: 'Conversation reasoning' });
+    const instant = within(options).getByRole('option', { name: 'Instant' });
+    expect(instant).toHaveTextContent('Disable DeepSeek thinking');
+    fireEvent.click(instant);
+    expect(onSelectReasoning).toHaveBeenCalledWith('instant');
+  });
+
+  it('does not advertise Instant for providers without a no-thinking wire mode', () => {
+    renderChat({
+      modelCatalog: {
+        providers: [{
+          id: 'openai',
+          label: 'OpenAI',
+          kind: 'cloud',
+          available: true,
+          base_url: 'https://api.openai.com/v1',
+          privacy_status: 'cloud',
+          models: [{
+            id: 'o3-mini',
+            label: 'o3-mini',
+            capabilities: ['reasoning'],
+            tool_support: 'supported',
+            reasoning_support: 'max',
+          }],
+        }],
+      },
+      selectedModel: 'openai:o3-mini',
+    });
+
+    const settings = screen.getByRole('group', { name: 'Message settings' });
+    fireEvent.click(within(settings).getByRole('button', { name: 'Conversation reasoning' }));
+    const options = screen.getByRole('listbox', { name: 'Conversation reasoning' });
+    expect(within(options).queryByRole('option', { name: 'Instant' })).not.toBeInTheDocument();
+  });
+
   it('keeps the main input and send action apart from settings and preserves local-only constraints', async () => {
     const onSendMessage = vi.fn().mockResolvedValue(undefined);
     const onAttachRequest = vi.fn();

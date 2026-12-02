@@ -296,7 +296,7 @@ select:focus-visible,
 .sidebar-runtime-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #85827c; box-shadow: 0 0 0 3px rgba(133, 130, 124, .08); }
 .sidebar-runtime-dot--ready { background: #9dbead; box-shadow: 0 0 0 3px rgba(157, 190, 173, .11); }
 .sidebar-runtime-dot--starting,.sidebar-runtime-dot--stopping { background: #d1c6b6; box-shadow: 0 0 0 3px rgba(209, 198, 182, .10); }
-.sidebar-runtime-dot--degraded,.sidebar-runtime-dot--error { background: #bda497; box-shadow: 0 0 0 3px rgba(189, 164, 151, .11); }
+.sidebar-runtime-dot--degraded,.sidebar-runtime-dot--reconnecting,.sidebar-runtime-dot--error { background: #bda497; box-shadow: 0 0 0 3px rgba(189, 164, 151, .11); }
 
 .conversation-v16__header { width: 100%; min-height: 52px; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 8px clamp(16px,2vw,28px); border-bottom: 1px solid rgba(242, 240, 235, .07); background: rgba(19, 18, 16, .74); }
 .conversation-v16__controls-toggle { min-height: 34px; display: inline-flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid rgba(242, 240, 235, .09); border-radius: 9px; color: #c6c1b7; background: rgba(255, 255, 255, .025); font-size: 9px; cursor: pointer; }

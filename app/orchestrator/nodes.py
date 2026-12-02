@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.approvals.policy import PermissionDecision, permission_policy
 from app.approvals.service import ApprovalService
 from app.conversation_content import RichContent
-from app.core.errors import ContextSelectionError, ToolError, WorkspaceEscapeError
+from app.core.errors import ContextSelectionError, ProviderError, ToolError, WorkspaceEscapeError
 from app.core.logging import logger
 from app.core.settings import settings
 from app.db.models import RoutingConfirmationModel, RunModel, RunStatus
@@ -173,6 +173,9 @@ def _build_model_messages(
                 len(state_messages),
             )
 
+    deepseek = state.get("deepseek_tool_state")
+    reasoning_by_call_id = deepseek["reasoning_by_call_id"] if deepseek else {}
+    reasoning_by_position = state.get("deepseek_history") or {}
     for index, message in enumerate(state_messages):
         if context_message is not None and index == context_index:
             chat_messages.append(ChatMessage(role=ModelRole.USER, content=context_message))
@@ -192,6 +195,7 @@ def _build_model_messages(
                     role=ModelRole.ASSISTANT,
                     content=message.get("content", ""),
                     tool_calls=tool_calls,
+                    reasoning_content=reasoning_by_call_id.get(tool_calls[0].id) if tool_calls else reasoning_by_position.get(str(index)),
                 )
             )
         elif role_str == "tool":
@@ -222,6 +226,7 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
     semantic_memory_ids: list[list[str]] = []
     episode_memory_ids: list[str] = []
     memory_privacy_requirement: str | None = None
+    deepseek_history: dict[str, str] = {}
     memory_privacy_sources: list[dict[str, str]] = []
     initial_metadata = dict(state.get("metadata") or {})
     initial_routing_context = initial_metadata.get("routing_context_dict")
@@ -257,6 +262,7 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
 
         if not messages and assembled.working_messages:
             messages.extend(assembled.working_messages)
+            deepseek_history = getattr(assembled, "deepseek_history", {})
 
         assembled_candidates = getattr(assembled, "context_candidates", None)
         if isinstance(assembled_candidates, list):
@@ -493,6 +499,7 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
 
     return {
         "messages": messages,
+        "deepseek_history": deepseek_history,
         # Candidate text is compiled only after routing selects the model and its
         # actual context-window metadata is available.
         "retrieved_context": [],
@@ -510,6 +517,11 @@ def _estimate_prompt_tokens(
     """Estimate serialized prompt tokens, using tiktoken when compatible and installed."""
     estimator = create_token_estimator(model_name)
     message_tokens = sum(estimator.count(message.model_dump_json()) for message in messages)
+    if model_name and model_name.lower().startswith("deepseek"):
+        message_tokens += sum(
+            estimator.count(message.reasoning_content.get_secret_value())
+            for message in messages if message.reasoning_content is not None
+        )
     tool_tokens = sum(estimator.count(tool.model_dump_json()) for tool in tool_defs)
     return message_tokens + tool_tokens + (len(messages) * 8) + (len(tool_defs) * 16)
 
@@ -766,6 +778,12 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     if state.get("autonomous_task"):
         routing_ctx.require_verified_tools = True
 
+    # A thinking-mode tool exchange must continue on the same DeepSeek model.
+    # The normal router still checks the explicit route against the privacy policy.
+    deepseek = state.get("deepseek_tool_state")
+    if deepseek:
+        routing_ctx.explicit_model_override = f"deepseek:{deepseek['model']}"
+
     # Keep an approved route for later model calls in this run only.
     # Delegated children resolve their own role policy and confirmation.
     meta["routing_context_dict"] = routing_ctx.model_dump(mode="json")
@@ -1012,7 +1030,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         max_tokens=reserved_output_tokens,
         routing_context=routing_ctx,
         selected_model=selection.model_name,
-        selected_reasoning=selection.reasoning_effort_selected,
+        selected_reasoning=deepseek["effort"] if deepseek else selection.reasoning_effort_selected,
     )
     if trace_service:
         agent_role = delegation.get("specialist_name") or ("root" if not delegation else "specialist")
@@ -1078,12 +1096,21 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             details=details,
         )
 
+    invocation = {
+        "round": 1 + sum(bool(message.tool_calls) for message in chat_messages),
+        "provider": selection.provider_name,
+        "model": selection.model_name,
+        "messages_count": len(chat_messages),
+        "tools_count": len(tool_defs),
+        "request_tool_calls": sum(len(message.tool_calls or []) for message in chat_messages),
+    }
     if trace_service:
         await trace_service.record_event(
             run_id=state["run_id"],
             session_id=state["session_id"],
             event_type="model_called",
             payload={
+                "round": invocation["round"],
                 "messages_count": len(chat_messages),
                 "tools_count": len(tool_defs),
                 "estimated_input_tokens": estimated_input_tokens,
@@ -1097,10 +1124,35 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         )
 
     model_started_at = time.perf_counter()
-    response = await router.route(model_req, provider_name=selection.provider_name)
+    try:
+        response = await router.route(model_req, provider_name=selection.provider_name)
+    except ProviderError as error:
+        if trace_service:
+            details = error.details if isinstance(error.details, dict) else {}
+            failure_kind = details.get("failure_kind") or ("http_status" if details.get("status_code") else "provider_error")
+            await trace_service.record_event(
+                run_id=state["run_id"], session_id=state["session_id"], event_type="model_invocation",
+                payload={
+                    "phase": "request",
+                    "retry_count": 0,
+                    "duration_ms": round((time.perf_counter() - model_started_at) * 1000),
+                    **details, **invocation, "failure_kind": failure_kind,
+                },
+            )
+        raise
     model_duration_ms = max(0, round((time.perf_counter() - model_started_at) * 1000))
     if trace_service:
         usage = response.usage
+        await trace_service.record_event(
+            run_id=state["run_id"], session_id=state["session_id"], event_type="model_invocation",
+            payload={
+                "phase": "complete",
+                "duration_ms": model_duration_ms,
+                "retry_count": 0,
+                **response.provider_diagnostics, **invocation,
+                "response_tool_calls": len(response.tool_calls),
+            },
+        )
         reported_effort = response.applied_reasoning
         if reported_effort is None and selection.reasoning_effort_selected in {"fixed_by_model", "unsupported", "unknown"}:
             reported_effort = selection.reasoning_effort_selected
@@ -1174,8 +1226,18 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             "content": response.content or "",
             "tool_calls": formatted_calls,
         })
+        continuation = deepseek
+        if selection.provider_name == "deepseek" and response.reasoning_content is not None:
+            reasoning_by_call_id = dict(deepseek["reasoning_by_call_id"]) if deepseek else {}
+            reasoning_by_call_id[call_ids[0]] = response.reasoning_content.get_secret_value()
+            continuation = {
+                "model": selection.model_name,
+                "effort": model_req.selected_reasoning,
+                "reasoning_by_call_id": reasoning_by_call_id,
+            }
         return {
             "messages": messages,
+            "deepseek_tool_state": continuation,
             "tool_requests": formatted_calls,
             "current_plan": f"Plan to invoke tools: {[tc['name'] for tc in formatted_calls]}",
             "metadata": meta,
@@ -1225,6 +1287,9 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     return {
         "messages": messages,
         "final_response": response_text,
+        "deepseek_tool_state": None,
+        "deepseek_final_reasoning": response.reasoning_content.get_secret_value()
+        if selection.provider_name == "deepseek" and response.reasoning_content is not None else None,
         "execution_status": RunStatus.COMPLETED.value,
         "metadata": meta,
     }
@@ -1843,6 +1908,7 @@ async def update_memory_node(state: AgentState, config: Optional[RunnableConfig]
 
         # Save assistant final response if run completed or cancelled
         if state.get("execution_status") in {RunStatus.COMPLETED.value, RunStatus.CANCELLED.value}:
+            reasoning = state.get("deepseek_final_reasoning") if state["execution_status"] == RunStatus.COMPLETED.value else None
             assistant_message = await mem_service.save_message(
                 state["session_id"],
                 role="assistant",
@@ -1851,6 +1917,7 @@ async def update_memory_node(state: AgentState, config: Optional[RunnableConfig]
                     "run_id": state["run_id"], "privacy_policy": privacy_policy,
                     **({"rich_content": state["rich_content"]} if state.get("rich_content") else {}),
                 },
+                **({"deepseek_reasoning": reasoning} if reasoning else {}),
             )
             persisted_assistant_message_id = assistant_message.id
 

@@ -15,8 +15,8 @@ import type { ModelCatalog } from '../../types';
 import { friendlyModelName } from '../../lib/modelName';
 import { CustomSelect } from '../ui/CustomSelect';
 
-type RuntimePhase = 'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error';
-type ProviderType = 'unconfigured' | 'mock' | 'openai' | 'anthropic' | 'gemini' | 'local';
+export type RuntimePhase = 'stopped' | 'starting' | 'ready' | 'reconnecting' | 'degraded' | 'stopping' | 'error';
+type ProviderType = 'unconfigured' | 'mock' | 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'local';
 
 interface RuntimeSnapshot {
   phase: RuntimePhase;
@@ -33,6 +33,8 @@ interface RuntimeSnapshot {
   researchMode?: 'offline' | 'live';
   globalShortcut: string;
   hasProviderKey: boolean;
+  webSearchEnabled?: boolean;
+  hasTavilyKey?: boolean;
   providerConnections?: ApiConnection[];
   activeProviderConnectionId?: string | null;
   logs: string[];
@@ -74,6 +76,7 @@ const isDesktop = isTauri();
 const AUTO_RELOAD_KEY = 'aura:desktop-awaiting-api-ready';
 const providerPresets: Record<Exclude<ProviderType, 'unconfigured' | 'mock'>, { label: string; name: string; baseUrl: string; model: string }> = {
   anthropic: { label: 'Claude', name: 'Claude', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
+  deepseek: { label: 'DeepSeek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
   gemini: { label: 'Gemini', name: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
   openai: { label: 'ChatGPT', name: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   local: { label: 'Local model', name: 'Local model', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-default' },
@@ -81,8 +84,9 @@ const providerPresets: Record<Exclude<ProviderType, 'unconfigured' | 'mock'>, { 
 
 export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onBackupRestored, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
+  const [bridgeUnavailable, setBridgeUnavailable] = useState(false);
   const [open, setOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<'provider' | 'desktop'>('desktop');
+  const [settingsSection, setSettingsSection] = useState<'provider' | 'web-search' | 'desktop'>('desktop');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -97,6 +101,11 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const [selectedProviderModel, setSelectedProviderModel] = useState('');
   const [providerConnectionStatus, setProviderConnectionStatus] = useState<string | null>(null);
   const [providerKey, setProviderKey] = useState('');
+  const [tavilyKey, setTavilyKey] = useState('');
+  const [webSearchDraftEnabled, setWebSearchDraftEnabled] = useState<boolean | null>(null);
+  const [webSearchStatus, setWebSearchStatus] = useState('');
+  const webSearchEnabled = webSearchDraftEnabled ?? !!snapshot?.webSearchEnabled;
+  const webSearchDirty = !!tavilyKey.trim() || webSearchEnabled !== !!snapshot?.webSearchEnabled;
   const [closeToTray, setCloseToTray] = useState(true);
   const [autostart, setAutostart] = useState(false);
   const [notifications, setNotifications] = useState(false);
@@ -157,6 +166,8 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   useEffect(() => {
     if (!isDesktop) return;
     let active = true;
+    let bridgeMisses = 0;
+    let timer: number | undefined;
     let unlistenOpen: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
     let unlistenDropRejected: (() => void) | undefined;
@@ -170,11 +181,22 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       }
     };
     const poll = async () => {
-      try { if (active) await refresh(); }
-      catch (cause) { if (active) setError(cause instanceof Error ? cause.message : String(cause)); }
+      if (!active) return;
+      try {
+        await refresh();
+        bridgeMisses = 0;
+        if (active) setBridgeUnavailable(false);
+      } catch {
+        bridgeMisses += 1;
+        if (active && bridgeMisses >= 2) setBridgeUnavailable(true);
+      } finally {
+        if (active) {
+          const delay = Math.min(2_000 * 2 ** bridgeMisses, 10_000);
+          timer = window.setTimeout(() => void poll(), delay);
+        }
+      }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 2_000);
     void listen('desktop:open-settings', () => { setSettingsSection('desktop'); setOpen(true); }).then((unlisten) => {
       unlistenOpen = unlisten;
       if (!active) unlisten();
@@ -192,7 +214,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     });
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
       unlistenOpen?.();
       unlistenDrop?.();
       unlistenDropRejected?.();
@@ -241,18 +263,57 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     previousAutomationRuns.current = currentAutomationRuns;
   }, [automationRuns, notify, runEvents]);
 
+  useEffect(() => {
+    if (!open || settingsSection !== 'web-search') {
+      setTavilyKey('');
+      setWebSearchDraftEnabled(null);
+      setWebSearchStatus('');
+    }
+  }, [open, settingsSection]);
+
   if (!isDesktop) return null;
+
+  const configureWebSearch = async (removeKey: boolean) => {
+    setBusy(true);
+    setError(null);
+    setWebSearchStatus('');
+    try {
+      const next = await invoke<RuntimeSnapshot>('desktop_configure_web_search', {
+        enabled: !removeKey && webSearchEnabled,
+        apiKey: removeKey ? null : tavilyKey.trim() || null,
+        removeKey,
+      });
+      setSnapshot(next);
+      setWebSearchDraftEnabled(null);
+      setTavilyKey('');
+      setWebSearchStatus(removeKey ? 'Tavily key removed. Web Search is disabled.' : 'Web Search settings saved.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      try { await refresh(); } catch { /* Keep the configuration error visible. */ }
+    } finally { setBusy(false); }
+  };
+
+  const testWebSearch = async () => {
+    setBusy(true);
+    setError(null);
+    setWebSearchStatus('');
+    try {
+      setApiToken(await invoke<string>('desktop_api_token'));
+      const { result_count: count } = await api.testDesktopWebSearch();
+      setWebSearchStatus(`Tavily connected. ${count} public search result${count === 1 ? '' : 's'} returned.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setBusy(false); }
+  };
 
   const start = async (restart = false) => {
     setBusy(true);
     setError(null);
-    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
     try {
       const token = await invoke<string>('desktop_api_token');
       setApiToken(token);
       setSnapshot(await invoke<RuntimeSnapshot>(restart ? 'desktop_restart' : 'desktop_start'));
     } catch (cause) {
-      window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the actionable startup error. */ }
     } finally { setBusy(false); }
@@ -538,9 +599,10 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     } finally { setBusy(false); }
   };
 
-  const phase = snapshot?.phase ?? 'starting';
-  const phaseLabel = phase === 'ready' ? 'Ready' : phase === 'starting' ? 'Starting' : phase === 'stopping' ? 'Stopping' : phase === 'degraded' ? 'Degraded' : phase === 'error' ? 'Needs attention' : 'Stopped';
-  const StatusIcon = phase === 'error' || phase === 'degraded' ? CircleAlert : phase === 'ready' ? Activity : Database;
+  const phase = bridgeUnavailable ? 'reconnecting' : snapshot?.phase ?? 'starting';
+  const phaseLabel = phase === 'ready' ? 'Connected' : phase === 'starting' ? 'Starting' : phase === 'stopping' ? 'Stopping' : phase === 'reconnecting' ? 'Reconnecting' : phase === 'degraded' ? 'Degraded' : phase === 'error' ? 'Needs attention' : 'Stopped';
+  const StatusIcon = ['error', 'degraded', 'reconnecting'].includes(phase) ? CircleAlert : phase === 'ready' ? Activity : Database;
+  const restartRuntime = !snapshot?.legacyDataDetected && ['ready', 'reconnecting', 'degraded'].includes(phase);
 
   useEffect(() => { onRuntimePhaseChange?.(isDesktop ? phase : null); }, [onRuntimePhaseChange, phase]);
 
@@ -550,22 +612,23 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
         <div className="desktop-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
           <section className="desktop-panel" role="dialog" aria-modal="true" aria-labelledby="desktop-runtime-title">
             <header className="desktop-panel__header">
-              <div><span className="eyebrow">KURACTUS SETTINGS</span><h2 id="desktop-runtime-title">{settingsSection === 'provider' ? 'AI Provider' : 'Desktop Settings'}</h2><p>{settingsSection === 'provider' ? 'Connect a model provider for your conversations.' : 'Runtime and Windows app behavior.'}</p></div>
+              <div><span className="eyebrow">KURACTUS SETTINGS</span><h2 id="desktop-runtime-title">{settingsSection === 'provider' ? 'AI Provider' : settingsSection === 'web-search' ? 'Web Search' : 'Desktop Settings'}</h2><p>{settingsSection === 'provider' ? 'Connect a model provider for your conversations.' : settingsSection === 'web-search' ? 'Configure Tavily for public web queries.' : 'Runtime and Windows app behavior.'}</p></div>
               <button className="icon-button" type="button" aria-label="Close desktop settings" onClick={() => setOpen(false)}><X size={17} /></button>
             </header>
             <nav className="desktop-settings-tabs" role="tablist" aria-label="Kuractus settings">
               <button type="button" role="tab" aria-selected={settingsSection === 'provider'} className={settingsSection === 'provider' ? 'is-active' : ''} onClick={() => setSettingsSection('provider')}>AI Provider</button>
+              <button type="button" role="tab" aria-selected={settingsSection === 'web-search'} className={settingsSection === 'web-search' ? 'is-active' : ''} onClick={() => { setError(null); setSettingsSection('web-search'); }}>Web Search</button>
               <button type="button" role="tab" aria-selected={settingsSection === 'desktop'} className={settingsSection === 'desktop' ? 'is-active' : ''} onClick={() => setSettingsSection('desktop')}>Desktop</button>
             </nav>
             {error ? <div className="desktop-panel-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div> : null}
             {notice ? <p role="status">{notice}</p> : null}
             {settingsSection === 'desktop' ? <>
             <div className={`desktop-runtime-summary desktop-runtime-summary--${phase}`}>
-              <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
+              <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{bridgeUnavailable ? 'Kuractus is retrying the desktop connection.' : snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
             </div>
             <div className="desktop-runtime-actions">
-              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
-              <button className="secondary-button" type="button" disabled={busy || snapshot?.legacyDataDetected || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
+              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(restartRuntime)}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{restartRuntime ? 'Restart runtime' : 'Start runtime'}</button>
+              <button className="secondary-button" type="button" disabled={busy || snapshot?.legacyDataDetected || !['ready', 'reconnecting', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
             </div>
             <div className="desktop-backup-actions">
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void createBackup()}><Archive size={14} /> Create local backup</button>
@@ -586,7 +649,27 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
             {memoryIndexStatus ? <p role="status">{memoryIndexStatus}</p> : null}
             <details className="desktop-log-disclosure"><summary>Runtime log</summary><pre>{snapshot?.logs.length ? snapshot.logs.join('\n') : 'No runtime log entries yet.'}</pre></details>
             </> : null}
-            <form className="desktop-settings-form" onSubmit={(event) => { if (settingsSection === 'provider') event.preventDefault(); else void saveSettings(event); }}>
+            {settingsSection === 'web-search' ? (
+              <form className="desktop-settings-form" onSubmit={(event) => { event.preventDefault(); void configureWebSearch(false); }}>
+                <div className="desktop-settings-section desktop-settings-section--toggles">
+                  <label>
+                    <span><strong>Enable Tavily Web Search</strong><small>Eligible public queries require approval. Local-only chats cannot use Web Search.</small></span>
+                    <input type="checkbox" checked={webSearchEnabled} disabled={busy} onChange={(event) => { setWebSearchDraftEnabled(event.target.checked); setWebSearchStatus(''); }} />
+                  </label>
+                </div>
+                <label className="desktop-field">
+                  <span>Tavily API key</span>
+                  <input type="password" autoComplete="new-password" maxLength={4096} disabled={busy} value={tavilyKey} onChange={(event) => { setTavilyKey(event.target.value); setWebSearchStatus(''); }} />
+                </label>
+                <p>{snapshot?.hasTavilyKey ? 'Key saved in Windows Credential Manager.' : 'No Tavily key saved.'}</p>
+                <div className="desktop-api-connections__actions">
+                  <button className="primary-soft-button" type="submit" disabled={busy || !webSearchDirty || (webSearchEnabled && !tavilyKey.trim() && !snapshot?.hasTavilyKey)}>Save Web Search settings</button>
+                  <button className="secondary-button" type="button" title={phase !== 'ready' ? 'Start the runtime first' : 'Run one public test query'} disabled={busy || webSearchDirty || !snapshot?.webSearchEnabled || !snapshot.hasTavilyKey || phase !== 'ready'} onClick={() => void testWebSearch()}>Test Connection</button>
+                  <button className="secondary-button" type="button" disabled={busy || !snapshot?.hasTavilyKey} onClick={() => void configureWebSearch(true)}>Remove Key</button>
+                </div>
+                {webSearchStatus ? <p role="status">{webSearchStatus}</p> : null}
+              </form>
+            ) : <form className="desktop-settings-form" onSubmit={(event) => { if (settingsSection === 'provider') event.preventDefault(); else void saveSettings(event); }}>
               {settingsSection === 'provider' ? <div className="desktop-settings-section desktop-provider-setup">
                 <div><strong>AI providers</strong><small>Save several named connections. Keys stay in Windows Credential Manager; select the one you want to use.</small></div>
                 <label className="desktop-field"><span>Saved provider</span><select value={connectionId} onChange={(event) => selectConnection(event.target.value)}><option value="__new__">Add a provider…</option>{(snapshot?.providerConnections ?? []).map((connection) => { const connectionType = connection.providerType ?? 'openai'; return <option key={connection.id} value={connection.id}>{connection.name} · {providerPresets[connectionType]?.label ?? connectionType}{connection.id === snapshot?.activeProviderConnectionId ? ' · active' : ''}{connection.hasApiKey ? ' · key saved' : ''}</option>; })}</select></label>
@@ -602,7 +685,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
                     setModel(preset.model);
                     setSelectedProviderModel('');
                   }
-                }}><option value="anthropic">Claude</option><option value="gemini">Gemini</option><option value="openai">ChatGPT</option><option value="local">Local</option><option value="unconfigured">Discover Ollama / LM Studio</option><option value="mock">Demo mode · simulated</option></select></label>
+                }}><option value="anthropic">Claude</option><option value="gemini">Gemini</option><option value="deepseek">DeepSeek</option><option value="openai">ChatGPT</option><option value="local">Local</option><option value="unconfigured">Discover Ollama / LM Studio</option><option value="mock">Demo mode · simulated</option></select></label>
                 {provider !== 'unconfigured' && provider !== 'mock' ? <>
                   <label className="desktop-field"><span>Name</span><input value={providerName} onChange={(event) => setProviderName(event.target.value)} placeholder={providerPresets[provider].name} autoComplete="off" /></label>
                   <label className="desktop-field"><span>{provider === 'local' ? 'Local API endpoint' : 'API endpoint'}</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={providerPresets[provider].baseUrl} autoComplete="url" /></label>
@@ -627,7 +710,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               </div>
               <footer className="desktop-panel__footer"><span><Cog size={14} /> PostgreSQL data stays in its existing Docker volume.</span><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save desktop settings'}</button></footer>
               </>}
-            </form>
+            </form>}
           </section>
         </div>,
         document.body,

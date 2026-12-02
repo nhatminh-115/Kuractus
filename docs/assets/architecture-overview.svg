@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200" role="img" aria-labelledby="title desc">
+<title id="title">Kuractus architecture overview</title>
+<desc id="desc">A high-level system map of the Kuractus desktop workspace, context and governance layers, LangGraph runtime, tools, persistence and recovery.</desc>
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#111c1f"/><stop offset=".58" stop-color="#0b1114"/><stop offset="1" stop-color="#10191e"/></linearGradient>
+ <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a282b"/><stop offset="1" stop-color="#121b1f"/></linearGradient>
+ <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#a5bec0" stroke-opacity=".05"/></pattern>
+ <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#83969a"/></marker>
+ <marker id="t" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#48d6b3"/></marker>
+ <marker id="o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#f0b15e"/></marker>
+ <marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#78bfff"/></marker>
+ <style>
+  text{font-family:Inter,"Segoe UI",Arial,sans-serif}
+  .eyebrow{fill:#91a6a9;font-size:13px;font-weight:750;letter-spacing:2.5px}
+  .hero{fill:#f1f6f5;font-size:42px;font-weight:760;letter-spacing:-1px}
+  .sub{fill:#9eb1b3;font-size:18px}
+  .pill{fill:#17272a;stroke:#34494c}
+  .pilltxt{fill:#c2d0d0;font-size:12px;font-weight:750;letter-spacing:1.1px}
+  .heading{fill:#edf4f3;font-size:19px;font-weight:750;letter-spacing:.25px}
+  .kicker{fill:#91a5a8;font-size:12px;font-weight:750;letter-spacing:1.3px}
+  .ct{fill:#eaf2f1;font-size:16px;font-weight:720}
+  .cp{fill:#a1b3b4;font-size:14px}
+  .nt{fill:#eef5f4;font-size:16px;font-weight:750}
+  .np{fill:#a5b7b8;font-size:13.5px}
+  .num{fill:#10191b;font-size:12px;font-weight:850}
+  .foot{fill:#778c8f;font-size:11px;font-weight:700;letter-spacing:1px}
+ </style>
+</defs>
+<rect width="1600" height="1200" fill="url(#bg)"/>
+<rect width="1600" height="1200" fill="url(#grid)"/>
+<circle cx="1320" cy="70" r="290" fill="#48d6b3" opacity=".035"/>
+<circle cx="180" cy="1060" r="240" fill="#78bfff" opacity=".025"/>
+
+<text x="80" y="58" class="eyebrow">KURACTUS / SYSTEM ARCHITECTURE</text>
+<text x="80" y="116" class="hero">A workspace built for continuity.</text>
+<text x="80" y="151" class="sub">Projects, context and governed AI execution — connected in one persistent environment.</text>
+<rect x="1240" y="52" width="280" height="40" rx="20" class="pill"/>
+<circle cx="1265" cy="72" r="4.5" fill="#48d6b3"/>
+<text x="1281" y="77" class="pilltxt">PERSONAL DESKTOP WORKSPACE</text>
+
+<!-- Layer panels -->
+<rect x="80" y="190" width="1440" height="145" rx="18" fill="url(#panel)" stroke="#35484b" stroke-width="1.4"/>
+<rect x="80" y="190" width="5" height="145" rx="2.5" fill="#9cabad"/>
+<rect x="80" y="385" width="440" height="225" rx="17" fill="url(#panel)" stroke="#286d61" stroke-width="1.5"/>
+<rect x="80" y="385" width="440" height="5" rx="2.5" fill="#48d6b3"/>
+<text x="110" y="425" class="heading" fill="#76e5ca">MEMORY &amp; CONTEXT</text>
+<text x="490" y="425" text-anchor="end" class="kicker">CONTINUITY</text>
+<rect x="110" y="444" width="380" height="42" rx="9" fill="#102522" stroke="#28564e"/>
+<text x="128" y="462" class="ct">Conversation &amp; memory</text>
+<text x="128" y="479" class="cp">History, user memory and project memory</text>
+<rect x="110" y="496" width="380" height="42" rx="9" fill="#102522" stroke="#28564e"/>
+<text x="128" y="514" class="ct">Workspace Object Graph</text>
+<text x="128" y="531" class="cp">Projects, notes, branches and context links</text>
+<rect x="110" y="548" width="380" height="42" rx="9" fill="#102522" stroke="#28564e"/>
+<text x="128" y="566" class="ct">Context Compiler</text>
+<text x="128" y="583" class="cp">Scope, privacy, provenance and token budget</text>
+
+<rect x="580" y="385" width="440" height="225" rx="17" fill="url(#panel)" stroke="#805c31" stroke-width="1.5"/>
+<rect x="580" y="385" width="440" height="5" rx="2.5" fill="#f0b15e"/>
+<text x="610" y="425" class="heading" fill="#ffd08b">MODEL &amp; GOVERNANCE</text>
+<text x="990" y="425" text-anchor="end" class="kicker">CONTROL</text>
+<rect x="610" y="444" width="380" height="42" rx="9" fill="#2a2117" stroke="#614a2d"/>
+<text x="628" y="462" class="ct">Model Router</text>
+<text x="628" y="479" class="cp">Provider capability and model selection</text>
+<rect x="610" y="496" width="380" height="42" rx="9" fill="#2a2117" stroke="#614a2d"/>
+<text x="628" y="514" class="ct">Execution policy</text>
+<text x="628" y="531" class="cp">Project scope, privacy and capability checks</text>
+<rect x="610" y="548" width="380" height="42" rx="9" fill="#2a2117" stroke="#614a2d"/>
+<text x="628" y="566" class="ct">Approval gate</text>
+<text x="628" y="583" class="cp">Review, edit, approve or reject consequential calls</text>
+<rect x="1080" y="385" width="440" height="225" rx="17" fill="url(#panel)" stroke="#386e93" stroke-width="1.5"/>
+<rect x="1080" y="385" width="440" height="5" rx="2.5" fill="#78bfff"/>
+<text x="1110" y="425" class="heading" fill="#a4d8ff">TOOLS &amp; SPECIALISTS</text>
+<text x="1490" y="425" text-anchor="end" class="kicker">INTEGRATION</text>
+<rect x="1110" y="444" width="380" height="42" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="1128" y="462" class="ct">Workspace tools</text>
+<text x="1128" y="479" class="cp">Files, artifacts and workspace objects</text>
+<rect x="1110" y="496" width="380" height="42" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="1128" y="514" class="ct">MCP and research</text>
+<text x="1128" y="531" class="cp">Configured MCP, web and academic sources</text>
+<rect x="1110" y="548" width="380" height="42" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="1128" y="566" class="ct">Bounded specialists &amp; sandbox</text>
+<text x="1128" y="583" class="cp">Coding / Research child runs; optional Docker</text>
+<rect x="80" y="665" width="1440" height="225" rx="18" fill="#131e22" stroke="#56676a" stroke-width="1.5"/>
+<rect x="80" y="665" width="1440" height="5" rx="2.5" fill="#d8a35e"/>
+<rect x="80" y="940" width="700" height="205" rx="17" fill="url(#panel)" stroke="#286d61" stroke-width="1.5"/>
+<rect x="80" y="940" width="700" height="5" rx="2.5" fill="#48d6b3"/>
+<rect x="820" y="940" width="700" height="205" rx="17" fill="url(#panel)" stroke="#386e93" stroke-width="1.5"/>
+<rect x="820" y="940" width="700" height="5" rx="2.5" fill="#78bfff"/>
+
+<!-- Connectors in gutters -->
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M300 335V385" stroke="#83969a" stroke-width="1.8" marker-end="url(#a)"/>
+ <path d="M800 335V385" stroke="#83969a" stroke-width="1.8" marker-end="url(#a)"/>
+ <path d="M1300 335V385" stroke="#83969a" stroke-width="1.8" marker-end="url(#a)"/>
+ <path d="M300 610V640H225V744" stroke="#48d6b3" stroke-width="2" marker-end="url(#t)"/>
+ <path d="M680 610V640H455V744" stroke="#f0b15e" stroke-width="2" marker-end="url(#o)"/>
+ <path d="M920 610V640H915V744" stroke="#f0b15e" stroke-width="2" marker-end="url(#o)"/>
+ <path d="M1145 744V640H1230V610" stroke="#78bfff" stroke-width="2" marker-end="url(#b)"/>
+ <path d="M1450 610V640H1375V744" stroke="#78bfff" stroke-width="2" marker-end="url(#b)"/>
+ <path d="M1375 850V915H430V940" stroke="#48d6b3" stroke-width="2" marker-end="url(#t)"/>
+ <path d="M1375 850V915H1170V940" stroke="#78bfff" stroke-width="2" marker-end="url(#b)"/>
+</g>
+
+<!-- Workspace content -->
+<text x="110" y="225" class="heading">DESKTOP WORKSPACE</text>
+<text x="1490" y="225" text-anchor="end" class="kicker">USER-FACING APPLICATION LAYER</text>
+<rect x="110" y="242" width="425" height="57" rx="10" fill="#101a1e" stroke="#35484b"/>
+<text x="130" y="266" class="ct">Tauri 2 desktop shell</text><text x="130" y="286" class="cp">Native window, lifecycle and Python sidecar</text>
+<rect x="587" y="242" width="425" height="57" rx="10" fill="#101a1e" stroke="#35484b"/>
+<text x="607" y="266" class="ct">React + TypeScript workspace</text><text x="607" y="286" class="cp">Conversation, Board and project surfaces</text>
+<rect x="1064" y="242" width="426" height="57" rx="10" fill="#101a1e" stroke="#35484b"/>
+<text x="1084" y="266" class="ct">FastAPI application API</text><text x="1084" y="286" class="cp">Session, workspace and execution boundary</text>
+<text x="110" y="320" class="kicker">HOME</text><text x="190" y="320" class="kicker">PROJECTS</text><text x="300" y="320" class="kicker">CONVERSATION</text><text x="455" y="320" class="kicker">BOARD</text>
+<text x="525" y="320" class="kicker">LIBRARY</text><text x="620" y="320" class="kicker">NOTES</text><text x="690" y="320" class="kicker">STUDY</text><text x="770" y="320" class="kicker">AUTOMATIONS</text>
+<text x="1490" y="320" text-anchor="end" class="foot">ONE WORKSPACE · MULTIPLE VIEWS</text>
+
+<!-- Runtime -->
+<text x="110" y="705" class="heading">DURABLE AGENT RUNTIME</text>
+<text x="1490" y="705" text-anchor="end" class="kicker">LANGGRAPH STATEGRAPH · ROOT ORCHESTRATOR</text>
+<g fill="none" stroke="#87999c" stroke-width="2" marker-end="url(#a)" stroke-linecap="round">
+ <path d="M325 797H348"/><path d="M555 797H578"/><path d="M785 797H808"/><path d="M1015 797H1038"/><path d="M1245 797H1268"/>
+</g>
+<rect x="120" y="744" width="205" height="106" rx="12" fill="#102522" stroke="#48d6b3" stroke-width="1.6"/>
+<circle cx="145" cy="769" r="13" fill="#48d6b3"/>
+<text x="145" y="773" text-anchor="middle" class="num">01</text>
+<text x="165" y="774" class="nt">Load context</text>
+<text x="140" y="806" class="np">Resolve project, session</text>
+<text x="140" y="825" class="np">and selected workspace context</text>
+<rect x="350" y="744" width="205" height="106" rx="12" fill="#2a2117" stroke="#f0b15e" stroke-width="1.6"/>
+<circle cx="375" cy="769" r="13" fill="#f0b15e"/>
+<text x="375" y="773" text-anchor="middle" class="num">02</text>
+<text x="395" y="774" class="nt">Reason</text>
+<text x="370" y="806" class="np">Invoke the selected model</text>
+<text x="370" y="825" class="np">with scoped tool metadata</text>
+<rect x="580" y="744" width="205" height="106" rx="12" fill="#2a2117" stroke="#f0b15e" stroke-width="1.6"/>
+<circle cx="605" cy="769" r="13" fill="#f0b15e"/>
+<text x="605" y="773" text-anchor="middle" class="num">03</text>
+<text x="625" y="774" class="nt">Route decision</text>
+<text x="600" y="806" class="np">Direct response or</text>
+<text x="600" y="825" class="np">tool-backed task plan</text>
+<rect x="810" y="744" width="205" height="106" rx="12" fill="#2a2117" stroke="#f0b15e" stroke-width="1.6"/>
+<circle cx="835" cy="769" r="13" fill="#f0b15e"/>
+<text x="835" y="773" text-anchor="middle" class="num">04</text>
+<text x="855" y="774" class="nt">Policy gate</text>
+<text x="830" y="806" class="np">Validate scope, capability</text>
+<text x="830" y="825" class="np">and approval requirements</text>
+<rect x="1040" y="744" width="205" height="106" rx="12" fill="#142535" stroke="#78bfff" stroke-width="1.6"/>
+<circle cx="1065" cy="769" r="13" fill="#78bfff"/>
+<text x="1065" y="773" text-anchor="middle" class="num">05</text>
+<text x="1085" y="774" class="nt">Execute</text>
+<text x="1060" y="806" class="np">Run a scoped tool or</text>
+<text x="1060" y="825" class="np">bounded specialist task</text>
+<rect x="1270" y="744" width="205" height="106" rx="12" fill="#102522" stroke="#48d6b3" stroke-width="1.6"/>
+<circle cx="1295" cy="769" r="13" fill="#48d6b3"/>
+<text x="1295" y="773" text-anchor="middle" class="num">06</text>
+<text x="1315" y="774" class="nt">Observe &amp; persist</text>
+<text x="1290" y="806" class="np">Record results and update plan</text>
+<text x="1290" y="825" class="np">then save execution state</text>
+<path d="M1372 850V871H455V850" fill="none" stroke="#f0b15e" stroke-width="1.8" stroke-dasharray="7 6" marker-end="url(#o)" stroke-linecap="round"/>
+<rect x="775" y="858" width="300" height="23" rx="11.5" fill="#20231f" stroke="#765b35"/>
+<text x="925" y="874" text-anchor="middle" class="kicker">OBSERVATION CAN CONTINUE THE RUN</text>
+
+<!-- Persistence and observability -->
+<text x="110" y="980" class="heading" fill="#76e5ca">PERSISTENCE &amp; WORKSPACE DATA</text><text x="750" y="980" text-anchor="end" class="kicker">DURABLE STATE</text>
+<rect x="110" y="999" width="305" height="53" rx="9" fill="#102522" stroke="#28564e"/>
+<text x="128" y="1021" class="ct">Application database</text>
+<text x="128" y="1040" class="cp">SQLite on Desktop · PostgreSQL on server</text>
+<rect x="435" y="999" width="315" height="53" rx="9" fill="#2a2117" stroke="#614a2d"/>
+<text x="453" y="1021" class="ct">LangGraph checkpoints</text>
+<text x="453" y="1040" class="cp">Separate persistent SQLite store</text>
+<rect x="110" y="1067" width="305" height="53" rx="9" fill="#102522" stroke="#28564e"/>
+<text x="128" y="1089" class="ct">Library file storage</text>
+<text x="128" y="1108" class="cp">Desktop storage or browser IndexedDB</text>
+<rect x="435" y="1067" width="315" height="53" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="453" y="1089" class="ct">Event outbox &amp; scheduler</text>
+<text x="453" y="1108" class="cp">Persistent triggers and automation runs</text>
+
+<text x="850" y="980" class="heading" fill="#a0d5ff">RECOVERY &amp; OBSERVABILITY</text><text x="1490" y="980" text-anchor="end" class="kicker">INSPECTABLE EXECUTION</text>
+<rect x="850" y="999" width="305" height="53" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="868" y="1021" class="ct">Approval pause &amp; resume</text>
+<text x="868" y="1040" class="cp">Resume the same checkpointed run</text>
+<rect x="1175" y="999" width="315" height="53" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="1193" y="1021" class="ct">Recovery controls</text>
+<text x="1193" y="1040" class="cp">Retry, continue and cooperative Stop</text>
+<rect x="850" y="1067" width="305" height="53" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="868" y="1089" class="ct">Run trace &amp; safe diagnostics</text>
+<text x="868" y="1108" class="cp">Lifecycle events, not hidden reasoning</text>
+<rect x="1175" y="1067" width="315" height="53" rx="9" fill="#142535" stroke="#31546c"/>
+<text x="1193" y="1089" class="ct">Inspector &amp; Board Graph</text>
+<text x="1193" y="1108" class="cp">Execution progress and failure state</text>
+
+<text x="80" y="1180" class="foot">KURACTUS · HIGH-LEVEL IMPLEMENTATION MAP</text>
+<text x="1520" y="1180" text-anchor="end" class="foot">CONTEXT / POLICY / EXECUTION / PERSISTENCE</text>
+</svg>

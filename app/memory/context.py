@@ -10,6 +10,7 @@ from app.db.models import MemoryModel
 from app.memory.base import MemoryService, MemoryType
 from app.memory.context_compiler import PRIVACY_REQUIREMENT_ORDER, stricter_privacy_requirement
 from app.memory.context_engineering import ContextItem, GRAPH_RELATION_RELEVANCE
+from app.memory.compaction import WORKING_HISTORY_LIMIT
 from app.memory.embeddings.router import EmbeddingPrivacyBoundaryError
 from app.memory.embeddings.base import EmbeddingUnavailableError
 
@@ -28,6 +29,7 @@ class AssembledContext(BaseModel):
     session_id: str
     project_name: Optional[str] = None
     working_messages: List[Dict[str, Any]] = Field(default_factory=list)
+    deepseek_history: dict[str, str] = Field(default_factory=dict, exclude=True, repr=False)
     episodes: List[str] = Field(default_factory=list)
     episode_memory_ids: List[str] = Field(default_factory=list)
     semantic_items: List[Tuple[str, float]] = Field(default_factory=list)
@@ -210,7 +212,7 @@ class ContextAssembler:
         semantic_top_k: int = 5,
         semantic_threshold: float = 0.5,
         recent_episodes_limit: int = 3,
-        working_history_limit: int = 20,
+        working_history_limit: int = WORKING_HISTORY_LIMIT,
         privacy_requirement: Optional[str] = None,
         disable_semantic_search: bool = False,
     ) -> AssembledContext:
@@ -222,11 +224,30 @@ class ContextAssembler:
             context.privacy_requirement = privacy_requirement
 
         # 1. Working Memory: Recent conversation turns
-        db_msgs = await self.mem_service.get_session_messages(session_id, limit=working_history_limit)
+        load_working_context = getattr(self.mem_service, "get_working_context", None)
+        checkpoint = None
+        if callable(load_working_context):
+            checkpoint, db_msgs = await load_working_context(session_id, working_history_limit)
+        else:
+            db_msgs = await self.mem_service.get_session_messages(session_id, limit=working_history_limit)
+        if checkpoint:
+            classification = checkpoint.privacy_policy
+            if classification not in PRIVACY_REQUIREMENT_ORDER:
+                raise ContextSelectionError("The conversation checkpoint has an unsupported privacy classification.")
+            context.privacy_requirement = stricter_privacy_requirement(context.privacy_requirement, classification)
+            context.privacy_memory_sources.append({
+                "memory_id": checkpoint.through_id,
+                "privacy_policy": classification,
+            })
+            context.working_messages.append({"role": "assistant", "content": checkpoint.summary})
+        get_reasoning = getattr(self.mem_service, "get_deepseek_message_state", None)
+        reasoning = await get_reasoning([m.id for m in db_msgs if m.role == "assistant"]) if callable(get_reasoning) else {}
         for message in db_msgs:
             if not message.content:
                 continue
             _apply_memory_privacy(context, message, "Conversation history")
+            if message.id in reasoning:
+                context.deepseek_history[str(len(context.working_messages))] = reasoning[message.id]
             context.working_messages.append({"role": message.role, "content": message.content})
 
         # 2. Profile Memory: Global preferences (deduplicated by key)
@@ -287,6 +308,13 @@ class ContextAssembler:
         episodes = await self.mem_service.get_recent_episodes(session_id=session_id, limit=recent_episodes_limit)
         episode_chars = 0
         for episode in episodes:
+            # Episodic records created before the last included message can
+            # repeat the old conversation verbatim, including the user prompt.
+            if checkpoint and (
+                episode.created_at <= checkpoint.through_created_at
+                or checkpoint.through_run_id and (episode.metadata_json or {}).get("run_id") == checkpoint.through_run_id
+            ):
+                continue
             if not episode.content:
                 continue
             if episode_chars + len(episode.content) > MAX_EPISODE_MEMORY_CHARS:

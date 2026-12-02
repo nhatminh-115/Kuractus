@@ -6,6 +6,7 @@ import {
   RoutingConfirmationDecisionResponse,
   ChatResponse,
   ChatContextAttachment,
+  ConversationContextStatus,
   ExecutionConstraints,
   MemoryItem,
   ModelCatalog,
@@ -55,6 +56,33 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export class ChatConnectionError extends Error {
+  constructor() {
+    super('Kuractus could not confirm this turn. Reconnect to check the same turn.');
+  }
+}
+
+interface ChatRecoveryOptions {
+  onReconnect?: () => void;
+  maySubmit?: () => boolean;
+  reconnect?: boolean;
+}
+
+export function isChatTransportError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    // Provider and routing errors carry a domain code and belong to the
+    // run. Retrying them here could conceal a bad key or configuration.
+    return !error.code && [408, 502, 503, 504].includes(error.status);
+  }
+  return error instanceof TypeError || (
+    error instanceof DOMException && ['TimeoutError', 'AbortError', 'NetworkError'].includes(error.name)
+  );
+}
+
+export function chatRecoveryDelay(attempt: number): number {
+  return Math.min(500 * 2 ** attempt, 4000) + Math.floor(Math.random() * 200);
 }
 
 const DESKTOP_API_BASE_URL = 'http://127.0.0.1:17890';
@@ -130,6 +158,14 @@ async function handleResponse<T>(res: Response): Promise<T> {
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+async function handleConversationContext(res: Response): Promise<ConversationContextStatus> {
+  const context = await handleResponse<ConversationContextStatus>(res);
+  if (!context || typeof context.estimated_tokens !== 'number' || typeof context.availability !== 'string') {
+    throw new Error('This runtime did not return conversation context.');
+  }
+  return context;
 }
 
 async function fetchAllCursorPages<T>(path: string, pageSize = 100): Promise<T[]> {
@@ -314,8 +350,31 @@ export const api = {
     await handleResponse(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }));
   },
 
-  async fetchSessionExecutionState(sessionId: string): Promise<SessionExecutionState> {
-    return handleResponse<SessionExecutionState>(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/state`));
+  async branchConversation(sessionId: string, messageId: string): Promise<SessionSummary> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/branches`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_id: messageId }),
+    }));
+  },
+
+  async fetchSessionExecutionState(sessionId: string, clientTurnId?: string | null): Promise<SessionExecutionState> {
+    const query = clientTurnId ? `?client_turn_id=${encodeURIComponent(clientTurnId)}` : '';
+    return handleResponse<SessionExecutionState>(await apiFetch(
+      `${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/state${query}`,
+      { signal: AbortSignal.timeout(5_000), cache: 'no-store' },
+    ));
+  },
+
+  async fetchConversationContext(sessionId: string, signal?: AbortSignal): Promise<ConversationContextStatus> {
+    return handleConversationContext(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/context`, { signal }));
+  },
+
+  async compactConversationContext(sessionId: string): Promise<ConversationContextStatus> {
+    return handleConversationContext(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/context/compact`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(15_000),
+    }));
   },
 
   async previewWorkspaceContext(projectName: string, selectedObjectIds: string[]): Promise<WorkspaceContextPreview> {
@@ -853,6 +912,10 @@ export const api = {
     await handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/library/${encodeURIComponent(id)}/blob`, { method: 'DELETE' }));
   },
 
+  async testDesktopWebSearch(): Promise<{ success: boolean; result_count: number }> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/web-search/test`, { method: 'POST' }));
+  },
+
   async reindexLocalMemories(): Promise<{ model: string; updated: number; remaining: number }> {
     return handleResponse(await apiFetch(`${BASE_URL}/v1/internal/desktop/memory/reembed`, { method: 'POST' }));
   },
@@ -867,6 +930,7 @@ export const api = {
     constraints: ExecutionConstraints = {},
     contextAttachments: ChatContextAttachment[] = [],
     clientTurnId?: string,
+    recovery: ChatRecoveryOptions = {},
   ): Promise<ChatResponse> {
     const turnId = clientTurnId ?? createClientTurnId();
     const payload: Record<string, any> = {
@@ -891,15 +955,49 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     };
-    let res: Response;
-    try {
-      res = await apiFetch(`${BASE_URL}/v1/chat`, request);
-    } catch {
-      // A connection can fail after the server accepted the request. Reuse
-      // the same turn ID so the retry returns that run instead of invoking it twice.
-      res = await apiFetch(`${BASE_URL}/v1/chat`, request);
+    const submit = async (timeout: number) => handleResponse<ChatResponse>(
+      await apiFetch(`${BASE_URL}/v1/chat`, { ...request, signal: AbortSignal.timeout(timeout) })
+    );
+    if (!recovery.reconnect && recovery.maySubmit?.() !== false) {
+      try {
+        return await submit(45_000);
+      } catch (error) {
+        if (!isChatTransportError(error)) throw error;
+      }
     }
-    return handleResponse<ChatResponse>(res);
+
+    recovery.onReconnect?.();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt || !recovery.reconnect) {
+        await new Promise<void>((resolve) => setTimeout(resolve, chatRecoveryDelay(attempt)));
+      }
+      let existing: ChatResponse | null;
+      try {
+        existing = await api.fetchChatTurn(sessionId, turnId);
+      } catch (error) {
+        // The first request may already be running. An authentication error
+        // stops automatic recovery, but the turn ID is still needed after sign-in.
+        if (!isChatTransportError(error)) throw new ChatConnectionError();
+        continue;
+      }
+      if (existing) return existing;
+      if (recovery.maySubmit?.() === false) continue;
+      try {
+        return await submit(15_000);
+      } catch (error) {
+        if (!isChatTransportError(error)) throw error;
+      }
+    }
+    throw new ChatConnectionError();
+  },
+
+  async fetchChatTurn(sessionId: string, clientTurnId: string): Promise<ChatResponse | null> {
+    const response = await apiFetch(
+      `${BASE_URL}/v1/chat/turns/${encodeURIComponent(sessionId)}/${encodeURIComponent(clientTurnId)}`,
+      { signal: AbortSignal.timeout(5_000), cache: 'no-store' },
+    );
+    if (response.status === 404) return null;
+    return handleResponse(response);
   },
 
   async cancelChatTurn(sessionId: string, clientTurnId: string): Promise<{ run_id: string; status: 'cancellation_requested'; already_requested: boolean }> {
@@ -907,6 +1005,7 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: sessionId, client_turn_id: clientTurnId }),
+      signal: AbortSignal.timeout(5_000),
     }));
   },
 

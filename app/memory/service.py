@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import logger
-from app.db.models import MemoryModel, MessageModel, SessionModel, WorkspaceEdgeModel, WorkspaceObjectModel, generate_uuid
+from app.db.models import DeepSeekMessageStateModel, MemoryModel, MessageModel, SessionModel, WorkspaceEdgeModel, WorkspaceObjectModel, generate_uuid
 from app.memory.base import MemoryService, MemoryType
 from app.memory.embeddings.router import EmbeddingPrivacyBoundaryError, EmbeddingRouter, embedding_router
 from app.memory.embeddings.base import EmbeddingUnavailableError
@@ -68,6 +68,11 @@ class SQLMemoryService(MemoryService):
             raise LookupError("Live session not found.")
         if session.project_name and session.project_name != project_name:
             raise ValueError("A live conversation session cannot be moved between projects.")
+        if session.project_name == project_name and (session.metadata_json or {}).get("fork_session_id"):
+            # A branch snapshot already has a Board marker. Only new messages
+            # get their own graph nodes, starting at that marker.
+            await self.db.commit()
+            return session
         session.project_name = project_name
 
         messages_result = await self.db.execute(
@@ -166,6 +171,7 @@ class SQLMemoryService(MemoryService):
         metadata: Optional[Dict[str, Any]] = None,
         *,
         commit: bool = True,
+        deepseek_reasoning: str | None = None,
     ) -> MessageModel:
         # Ensure session exists first. Live project chat is indexed as typed
         # workspace objects in the same transaction as its canonical message.
@@ -182,6 +188,8 @@ class SQLMemoryService(MemoryService):
         )
         self.db.add(msg)
         await self.db.flush()
+        if role == "assistant" and deepseek_reasoning:
+            self.db.add(DeepSeekMessageStateModel(message_id=msg.id, reasoning=deepseek_reasoning))
 
         if session.project_name:
             workspace_object = WorkspaceObjectModel(
@@ -202,8 +210,10 @@ class SQLMemoryService(MemoryService):
                     select(WorkspaceObjectModel)
                     .where(
                         WorkspaceObjectModel.session_id == session_id,
-                        WorkspaceObjectModel.object_type == "conversation_turn",
-                        WorkspaceObjectModel.created_by == "assistant",
+                        (
+                            ((WorkspaceObjectModel.object_type == "conversation_turn") & (WorkspaceObjectModel.created_by == "assistant"))
+                            | (WorkspaceObjectModel.object_type == "conversation_branch")
+                        ),
                     )
                     .order_by(WorkspaceObjectModel.created_at.desc(), WorkspaceObjectModel.id.desc())
                     .limit(1)
@@ -286,6 +296,29 @@ class SQLMemoryService(MemoryService):
         result = await self.db.execute(query)
         # Select the newest window, then present it in chronological conversation order.
         return list(reversed(result.scalars().all()))
+
+    async def get_working_context(self, session_id: str, limit: int):
+        from app.memory.compaction import after_checkpoint, checkpoint_for
+
+        checkpoint = checkpoint_for(await self.db.get(SessionModel, session_id, populate_existing=True))
+        if checkpoint is None:
+            return None, await self.get_session_messages(session_id, limit=limit)
+        messages = await self.db.scalars(
+            select(MessageModel)
+            .where(MessageModel.session_id == session_id, after_checkpoint(checkpoint))
+            .order_by(MessageModel.created_at.desc(), MessageModel.id.desc())
+            .limit(limit)
+        )
+        return checkpoint, list(reversed(messages.all()))
+
+    async def get_deepseek_message_state(self, message_ids: list[str]) -> dict[str, str]:
+        if not message_ids:
+            return {}
+        rows = await self.db.execute(
+            select(DeepSeekMessageStateModel.message_id, DeepSeekMessageStateModel.reasoning)
+            .where(DeepSeekMessageStateModel.message_id.in_(message_ids))
+        )
+        return dict(rows.all())
 
     # --- Episodic Memory ---
     async def record_episodic_memory(

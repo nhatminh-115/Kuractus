@@ -31,6 +31,7 @@ export interface ExecutionStep {
   label: string;
   detail?: string;
   status: 'done' | 'running' | 'queued' | 'failed';
+  details?: Array<{ label: string; value: string }>;
   children?: ExecutionStep[];
   payload?: Record<string, any>;
 }
@@ -87,6 +88,9 @@ export interface AuraNodeData extends Record<string, unknown> {
   onBridgeSection?: (id: string, key: 'conclusions' | 'observations' | 'failed' | 'artifacts' | 'constraints' | 'decisions', value: string) => void;
   onContinueMerge?: (id: string) => void;
   onUseWorkspaceContext?: (id: string) => void;
+  workspaceSessionId?: string;
+  onOpenBranch?: (sessionId: string) => void;
+  onDeleteBranch?: (id: string) => void;
 }
 
 export type AuraFlowNode = Node<AuraNodeData>;
@@ -406,6 +410,18 @@ export interface WorkspaceGraph {
   execution_traces?: WorkspaceExecutionTrace[];
   execution_history_truncated?: boolean;
   execution_next_cursor?: string | null;
+}
+
+export interface ConversationContextStatus {
+  availability: 'available' | 'active_run' | 'up_to_date' | 'too_short' | 'no_savings' | 'compacted';
+  recent_turns: number;
+  eligible_messages: number;
+  retained_messages: number;
+  estimated_tokens: number;
+  compacted_messages: number;
+  compacted_at: string | null;
+  before_estimated_tokens: number | null;
+  after_estimated_tokens: number | null;
 }
 
 export interface ChatResponse {

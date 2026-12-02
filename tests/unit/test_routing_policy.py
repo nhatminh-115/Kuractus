@@ -234,6 +234,8 @@ async def test_routed_model_reaches_openai_outbound_payload(monkeypatch):
 
     class DummyResponse:
         status_code = 200
+        is_success = True
+        headers = {}
         def json(self):
             return {
                 "id": "chatcmpl-1",

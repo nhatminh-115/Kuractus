@@ -11,7 +11,7 @@ import { Topbar } from './components/layout/Topbar';
 import { AppLockOverlay } from './components/layout/AppLockOverlay';
 import type { AuraTab } from './components/layout/WorkspaceChrome';
 import { ToastStack } from './components/ui/ToastStack';
-import { DesktopRuntimeControl } from './components/global/DesktopRuntimeControl';
+import { DesktopRuntimeControl, type RuntimePhase } from './components/global/DesktopRuntimeControl';
 import { isTauri } from '@tauri-apps/api/core';
 import { RoutingConfirmationNotice } from './components/routing/RoutingConfirmationNotice';
 import { initialNodes } from './data/mockData';
@@ -64,7 +64,7 @@ import {
   type IndexedFolderFile,
   type ConnectedFileLocation,
 } from './lib/folderConnections';
-import { API_AUTH_REQUIRED_EVENT, ApiError, api, createClientTurnId, getApiToken, setApiToken } from './services/api';
+import { API_AUTH_REQUIRED_EVENT, ApiError, ChatConnectionError, api, chatRecoveryDelay, createClientTurnId, getApiToken, isChatTransportError, setApiToken } from './services/api';
 import { mapRunEventsToExecutionSteps } from './lib/executionEvents';
 import type {
   ApprovalDetail,
@@ -395,7 +395,7 @@ export default function App() {
   >(null);
   const [showConversationList, setShowConversationList] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [runtimePhase, setRuntimePhase] = useState<'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error' | null>(null);
+  const [runtimePhase, setRuntimePhase] = useState<RuntimePhase | null>(null);
   const [apiAccessOpen, setApiAccessOpen] = useState(false);
   const [appLockOpen, setAppLockOpen] = useState(() => hasAppPin());
   const [auraOpen, setAuraOpen] = useState(false);
@@ -404,8 +404,12 @@ export default function App() {
   const [inspectorFocusContextRunId, setInspectorFocusContextRunId] = useState<string | null>(null);
   const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(params.get('focus'));
+  const [focusRequestId, setFocusRequestId] = useState(0);
+  const requestBoardNodeFocus = useCallback((nodeId: string) => {
+    setFocusNodeId(nodeId);
+    setFocusRequestId((current) => current + 1);
+  }, []);
   const [selectedNode, setSelectedNode] = useState<AuraFlowNode | undefined>(() => isDesktopApp ? undefined : initialNodes.find((node) => node.id === params.get('focus')));
-  const [branchRequest, setBranchRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastTimers = useRef(new Map<number, number>());
   const toastKeys = useRef(new Set<string>());
@@ -637,12 +641,20 @@ export default function App() {
     runId: string | null;
     runStatus: string | null;
     clientTurnId?: string | null;
+    connection?: 'reconnecting' | 'disconnected' | null;
+    cancelRetry?: boolean;
     approval: ApprovalDetail | null;
     runDetail: RunDetail | null;
     researchData: ResearchInspectorData | null;
     routingData: RunRoutingDecision[] | null;
     routingConfirmation: { id: string; provider: string; model: string } | null;
   }
+
+  const pendingChatTurns = useRef(new Map<string, {
+    resume: (reconnect: boolean) => Promise<void>;
+    stopRequested: boolean;
+  }>());
+  const [retryRunConnection, setRetryRunConnection] = useState(0);
 
   // Live Backend State
   const [catalog, setCatalog] = useState<ModelCatalog>({ providers: [] });
@@ -820,14 +832,25 @@ export default function App() {
 
   useEffect(() => {
     if (!isDesktopApp) return;
+    const attempts = new Map<string, { runId: string; failures: number; retryAfter: number; polling: boolean }>();
     const pollBackgroundRuns = () => {
       const current = liveRunTracking.current;
+      for (const [threadId, attempt] of attempts) {
+        if (current.threadLiveStates[threadId]?.runId !== attempt.runId) attempts.delete(threadId);
+      }
       for (const [threadId, live] of Object.entries(current.threadLiveStates)) {
-        if (threadId === current.activeThreadId || !live.runId || !['running', 'cancellation_requested', 'resuming_routing'].includes(live.runStatus ?? '')) continue;
+        if (threadId === current.activeThreadId || !live.runId || live.connection === 'disconnected'
+          || !['running', 'cancellation_requested', 'resuming_routing'].includes(live.runStatus ?? '')) continue;
         const thread = current.chatThreads.find((candidate) => candidate.id === threadId && candidate.source === 'live' && candidate.sessionId);
         if (!thread?.sessionId) continue;
         const runId = live.runId;
-        void api.fetchSessionExecutionState(thread.sessionId).then((execution) => {
+        const attempt = attempts.get(threadId) ?? { runId, failures: 0, retryAfter: 0, polling: false };
+        if (attempt.polling || Date.now() < attempt.retryAfter) continue;
+        attempt.polling = true;
+        attempts.set(threadId, attempt);
+        void api.fetchSessionExecutionState(thread.sessionId, live.clientTurnId).then((execution) => {
+          attempt.failures = 0;
+          if (live.connection === 'reconnecting') patchThreadLive(threadId, { connection: null });
           if (execution.run_id !== runId || !['waiting_for_approval', 'completed', 'failed', 'cancelled'].includes(execution.run_status ?? '')) return;
           setThreadLiveStates((states) => {
             const existing = states[threadId];
@@ -837,21 +860,32 @@ export default function App() {
               [threadId]: {
                 ...existing,
                 runStatus: execution.run_status ?? existing.runStatus,
+                connection: null,
+                clientTurnId: null,
+                cancelRetry: false,
                 approval: execution.run_status === 'waiting_for_approval' ? execution.approval ?? null : null,
               },
             };
           });
-        }).catch(() => {});
+        }).catch((error) => {
+          if (liveRunTracking.current.threadLiveStates[threadId]?.runId !== runId) return;
+          attempt.failures += 1;
+          attempt.retryAfter = Date.now() + chatRecoveryDelay(attempt.failures);
+          patchThreadLive(threadId, {
+            connection: attempt.failures < 4 && isChatTransportError(error) ? 'reconnecting' : 'disconnected',
+          });
+        }).finally(() => { attempt.polling = false; });
       }
     };
     pollBackgroundRuns();
     const timer = window.setInterval(pollBackgroundRuns, 3000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [patchThreadLive]);
 
   useEffect(() => {
+    if (isDesktopApp && runtimePhase !== 'ready') return;
     api.fetchModels().then((value) => setCatalog(value && Array.isArray(value.providers) ? value : { providers: [] })).catch(() => setCatalog({ providers: [] }));
-  }, []);
+  }, [isDesktopApp, runtimePhase]);
 
   useEffect(() => {
     if (!activeProject || (isDesktopApp && runtimePhase !== 'ready')) return;
@@ -1058,8 +1092,8 @@ export default function App() {
       projectId: project.id,
       mode: 'board',
     });
-    setFocusNodeId(objectId);
-  }, [openOrActivateTab, projectCatalog]);
+    requestBoardNodeFocus(objectId);
+  }, [openOrActivateTab, projectCatalog, requestBoardNodeFocus]);
 
   const createProject = useCallback(async (input: { name: string; subtitle: string }) => {
     if (projectCatalog.some((project) => project.name.toLowerCase() === input.name.toLowerCase())) {
@@ -1117,47 +1151,34 @@ export default function App() {
     const project = projectCatalog.find((item) => item.id === projectId);
     if (!project) return;
     openOrActivateTab({ id: `project-${projectId}`, title: project.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId, mode: 'board' });
-    setFocusNodeId(nodeId);
+    requestBoardNodeFocus(nodeId);
     const node = initialNodes.find((item) => item.id === nodeId);
     if (node) setSelectedNode(node);
-  }, [activeProjectId, openOrActivateTab, projectCatalog]);
+  }, [activeProjectId, openOrActivateTab, projectCatalog, requestBoardNodeFocus]);
 
   const projectRootNodeId = useCallback(() => activeProjectId === 'stateful' ? 'root-answer' : activeProjectId ? `${activeProjectId}-root-answer` : 'root-answer', [activeProjectId]);
 
   const handleChatMessageFocus = useCallback((message: ChatMessage) => {
     setFocusedMessageId(message.id ?? null);
-    setFocusNodeId(activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-') ? message.nodeId : projectRootNodeId());
-  }, [activeProjectId, projectRootNodeId]);
+    requestBoardNodeFocus(activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-') ? message.nodeId : projectRootNodeId());
+  }, [activeProjectId, projectRootNodeId, requestBoardNodeFocus]);
 
   const lockApp = useCallback(() => setAppLockOpen(true), []);
 
   const handleBoardNodeFocus = useCallback((messageId: string | null, node: AuraFlowNode) => {
     setSelectedNode(node);
-    setFocusNodeId(node.id);
+    requestBoardNodeFocus(node.id);
     if (messageId) setFocusedMessageId(messageId);
-  }, []);
+  }, [requestBoardNodeFocus]);
 
   const handleChatContextObjectFocus = useCallback((nodeId: string) => {
     if (!activeProjectId || !activeProject) return;
     openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: activeProjectId, mode: 'board' });
     const target = (workspaceGraphProjectName || activeProjectId === 'stateful') ? nodeId : projectRootNodeId();
-    setFocusNodeId(target);
+    requestBoardNodeFocus(target);
     const node = initialNodes.find((item) => item.id === target);
     if (node) setSelectedNode(node);
-  }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, workspaceGraphProjectName]);
-
-  const handleBranchFromChat = useCallback((message: ChatMessage) => {
-    if (!activeProjectId || !activeProject) return;
-    const sourceNodeId = workspaceGraphProjectName && message.id
-      ? message.id
-      : activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-')
-        ? message.nodeId
-        : projectRootNodeId();
-    openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: activeProjectId, mode: 'board' });
-    setFocusNodeId(sourceNodeId);
-    setBranchRequest({ nodeId: sourceNodeId, nonce: Date.now() });
-    pushToast('Branch point requested', workspaceGraphProjectName ? 'The Board will save a link from this persisted conversation turn.' : 'The Board opened at the nearest project turn.');
-  }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, pushToast, workspaceGraphProjectName]);
+  }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, requestBoardNodeFocus, workspaceGraphProjectName]);
 
   const openAllConversations = useCallback(() => {
     setShowConversationList(true);
@@ -1650,10 +1671,15 @@ export default function App() {
     let cancelled = false;
     let timer: number | undefined;
     let nextPollDelay = 1500;
+    let misses = 0;
     const poll = async () => {
       try {
-        const execution = await api.fetchSessionExecutionState(thread.sessionId!);
+        const execution = await api.fetchSessionExecutionState(thread.sessionId!, activeThreadLive.clientTurnId);
         if (cancelled) return;
+        if (misses) {
+          misses = 0;
+          patchThreadLive(thread.id, { connection: null });
+        }
         if (execution.run_id !== runId || execution.run_status === 'running' || execution.run_status === 'cancellation_requested' || !execution.run_status) {
           if (execution.run_id === runId && execution.run_status === 'cancellation_requested') {
             patchThreadLive(thread.id, { runStatus: 'cancellation_requested' });
@@ -1677,6 +1703,9 @@ export default function App() {
 
         patchThreadLive(thread.id, {
           runStatus: execution.run_status,
+          connection: null,
+          clientTurnId: null,
+          cancelRetry: false,
           approval: execution.run_status === 'waiting_for_approval' ? execution.approval ?? null : null,
           routingConfirmation,
         });
@@ -1684,11 +1713,12 @@ export default function App() {
         // role/content occurrences and adopts the backend's canonical IDs.
         selectThread(thread.id);
         void refreshInspectorData(thread.id, runId);
-      } catch {
-        if (!cancelled) {
-          nextPollDelay = Math.min(nextPollDelay * 2, 10_000);
-          timer = window.setTimeout(() => void poll(), nextPollDelay);
-        }
+      } catch (error) {
+        if (cancelled) return;
+        misses += 1;
+        const retry = misses < 4 && isChatTransportError(error);
+        patchThreadLive(thread.id, { connection: retry ? 'reconnecting' : 'disconnected' });
+        if (retry) timer = window.setTimeout(() => void poll(), chatRecoveryDelay(misses));
       }
     };
 
@@ -1703,7 +1733,10 @@ export default function App() {
     activeThread?.source,
     activeThreadLive.runId,
     activeThreadLive.runStatus,
+    activeThreadLive.clientTurnId,
+    patchThreadLive,
     refreshInspectorData,
+    retryRunConnection,
     selectThread,
   ]);
 
@@ -1798,6 +1831,53 @@ export default function App() {
       return null;
     }
   }, [activeProject, chatThreads, openOrActivateTab, projectCatalog, pushToast]);
+
+  const openBranchConversation = useCallback(async (sessionId: string, sourceThreadId?: string) => {
+    const session = await api.fetchSession(sessionId);
+    const project = projectCatalog.find((item) => item.name === session.project_name);
+    if (session.project_name && !project) throw new Error('The branch project is unavailable.');
+    const thread = {
+      ...threadFromSession(session, project?.id ?? null),
+      messages: session.messages.map(hydrateSessionMessage),
+      messagesNextCursor: session.messages_next_cursor ?? null,
+    };
+    setChatThreads((current) => [thread, ...current.filter((item) => item.sessionId !== sessionId)]);
+    setActiveThreadByProject((current) => ({ ...current, [thread.projectId ?? STANDALONE_CONVERSATIONS]: thread.id }));
+    if (sourceThreadId) {
+      setConversationModelSettings((current) => current[thread.id] || !current[sourceThreadId]
+        ? current
+        : { ...current, [thread.id]: current[sourceThreadId] });
+    }
+    setShowConversationList(false);
+    setFocusedMessageId(null);
+    openOrActivateTab({
+      id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home',
+      surface: 'conversation', projectId: thread.projectId, mode: 'chat',
+    });
+  }, [openOrActivateTab, projectCatalog]);
+
+  const handleOpenBranch = useCallback((sessionId: string) => {
+    void openBranchConversation(sessionId).catch((error: unknown) => pushToast('Could not open branch', executionErrorText(error)));
+  }, [openBranchConversation, pushToast]);
+
+  const handleBranchFromChat = useCallback(async (message: ChatMessage) => {
+    if (!activeThread?.sessionId || !message.id) return;
+    try {
+      const branch = await api.branchConversation(activeThread.sessionId, message.id);
+      if (branch.project_name) notifyWorkspaceGraphChanged(branch.project_name);
+      refreshSessionCatalog();
+      await openBranchConversation(branch.id, activeThread.id);
+    } catch (error) {
+      pushToast('Could not open branch', executionErrorText(error));
+    }
+  }, [activeThread, notifyWorkspaceGraphChanged, openBranchConversation, pushToast, refreshSessionCatalog]);
+
+  const handleBoardBranchChange = useCallback((deletedSessionId?: string) => {
+    if (deletedSessionId) {
+      setChatThreads((current) => current.filter((thread) => thread.sessionId !== deletedSessionId));
+    }
+    refreshSessionCatalog();
+  }, [refreshSessionCatalog]);
 
   const openMemorySourceRun = useCallback(async (runId: string) => {
     try {
@@ -1909,6 +1989,127 @@ export default function App() {
     }));
   }, []);
 
+  const submitSavedTurn = useCallback(async (
+    thread: ChatThreadRecord,
+    text: string,
+    project: ProjectRecord | null,
+    model: string | null | undefined,
+    reasoning: ReasoningSelection | null | undefined,
+    objectIds: string[],
+    constraints: ExecutionConstraints | undefined,
+    attachments: ChatContextAttachment[],
+  ) => {
+    const sessionId = thread.sessionId;
+    const threadId = thread.id;
+    const state = liveRunTracking.current.threadLiveStates[threadId];
+    if (!sessionId || pendingChatTurns.current.has(threadId)
+      || ['running', 'cancellation_requested'].includes(state?.runStatus ?? '')) return;
+
+    const turnId = createClientTurnId();
+    const userMessageId = `live-user-${turnId}`;
+    const timestamp = new Date().toISOString();
+    updateThreadMessages(threadId, (messages) => [...messages, {
+      id: userMessageId, role: 'user', branch: 'Root', nodeId: userMessageId, content: text,
+      timestamp: 'just now', created_at: timestamp, status: 'Sent',
+      contextObjectIds: objectIds.length ? objectIds : undefined,
+    }]);
+    patchThreadLive(threadId, { runId: null, runStatus: 'running', clientTurnId: turnId, connection: null });
+
+    let busy = false;
+    const pending = {
+      stopRequested: false,
+      resume: async (reconnect: boolean) => {
+        if (busy) return;
+        busy = true;
+        try {
+          const response = await api.sendChat(
+            sessionId, text, thread.projectName ?? project?.name, model, reasoning,
+            objectIds, constraints, attachments, turnId,
+            {
+              reconnect,
+              maySubmit: () => !pending.stopRequested,
+              onReconnect: () => patchThreadLive(threadId, { connection: 'reconnecting' }),
+            },
+          );
+
+          const status = response.status === 'running' && pending.stopRequested ? 'cancellation_requested' : response.status;
+          updateThreadMessages(threadId, (messages) => messages.flatMap((message) => {
+            if (message.id !== userMessageId) return [message];
+            if (status === 'cancelled' && !response.user_message_id) return [];
+            return [{ ...message, id: response.user_message_id ?? message.id, runId: response.run_id }];
+          }));
+          const confirmation = response.routing_confirmation_id && response.proposed_provider && response.proposed_model
+            ? { id: response.routing_confirmation_id, provider: response.proposed_provider, model: response.proposed_model }
+            : null;
+          let approval: ApprovalDetail | null = null;
+          if (response.approval_id) {
+            try {
+              approval = await api.fetchApproval(response.approval_id);
+              const approvalId = approval.id;
+              setApprovalOrigins((previous) => ({ ...previous, [approvalId]: threadId }));
+            } catch (error) {
+              if (isChatTransportError(error)) throw new ChatConnectionError();
+              throw error;
+            }
+          }
+          patchThreadLive(threadId, {
+            runId: response.run_id,
+            runStatus: status,
+            clientTurnId: response.status === 'running' ? turnId : null,
+            connection: null,
+            routingConfirmation: confirmation,
+            approval,
+          });
+          if (project?.name) notifyWorkspaceGraphChanged(project.name);
+
+          if (response.response && ['completed', 'failed', 'cancelled'].includes(response.status)) {
+            const detail = await api.fetchRunDetails(response.run_id).catch(() => null);
+            const events = detail?.events ?? [];
+            const steps = mapRunEventsToExecutionSteps(events);
+            if (detail) patchThreadLive(threadId, { runDetail: detail });
+            const message: ChatMessage = {
+              id: response.assistant_message_id ?? `live-assistant-${turnId}`,
+              role: 'assistant', runId: response.run_id, branch: 'Root',
+              nodeId: `live-assistant-node-${turnId}`, content: response.response,
+              rich_content: response.rich_content, timestamp: 'just now', created_at: new Date().toISOString(),
+              status: response.status === 'failed' ? 'Failed' : 'Completed',
+              executionLabel: steps.length ? `Kuractus · ${steps.length} steps` : undefined,
+              execution: steps.length ? steps : undefined,
+              provenance: contextProvenanceFromRunEvents(events),
+              contextTokens: compiledContextTokenCount(events),
+              contextObjectIds: objectIds,
+              ...routingSummaryFromRunEvents(events),
+            };
+            updateThreadMessages(threadId, (messages) => messages.some((item) => item.id === message.id) ? messages : [...messages, message]);
+          }
+          pendingChatTurns.current.delete(threadId);
+          void refreshInspectorData(threadId, response.run_id);
+          if (project) {
+            void loadProjectSessionPage(project);
+            void loadMemoryPage(project.name);
+          }
+        } catch (error) {
+          if (error instanceof ChatConnectionError) {
+            patchThreadLive(threadId, { connection: 'disconnected' });
+            return;
+          }
+          pendingChatTurns.current.delete(threadId);
+          const failedRunId = error instanceof ApiError && typeof error.details?.run_id === 'string' ? error.details.run_id : null;
+          patchThreadLive(threadId, { runId: failedRunId, runStatus: 'failed', clientTurnId: null, connection: null });
+          updateThreadMessages(threadId, (messages) => [...messages, {
+            id: `live-err-${turnId}`, role: 'assistant', branch: 'Root', nodeId: `live-err-node-${turnId}`,
+            content: `Error: ${executionErrorText(error)}`, timestamp: 'just now', status: 'Failed', runId: failedRunId ?? undefined,
+          }]);
+          if (failedRunId) void refreshInspectorData(threadId, failedRunId);
+        } finally {
+          busy = false;
+        }
+      },
+    };
+    pendingChatTurns.current.set(threadId, pending);
+    await pending.resume(false);
+  }, [loadMemoryPage, loadProjectSessionPage, notifyWorkspaceGraphChanged, patchThreadLive, refreshInspectorData, updateThreadMessages]);
+
   const handleSendMessage = useCallback(
     async (text: string, contextObjectIds: string[] = [], constraints?: ExecutionConstraints, contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
       if (!activeThreadId) return;
@@ -1951,135 +2152,14 @@ export default function App() {
         return;
       }
 
-      // Capture originating thread at the time of send so approval decisions
-      // are bound even if the user switches threads before the run completes.
-      const originatingThreadId = activeThreadId;
-      const clientTurnId = createClientTurnId();
-
-      const nonce = Date.now();
-      const userMsg: ChatMessage = {
-        id: `live-user-${nonce}`,
-        role: 'user',
-        branch: 'Root',
-        nodeId: `live-user-node-${nonce}`,
-        content: text,
-        contextObjectIds: selectedObjectIds.length > 0 ? selectedObjectIds : undefined,
-        timestamp: 'just now',
-        created_at: new Date().toISOString(),
-        status: 'Sent',
-      };
-
-      updateThreadMessages(originatingThreadId, (prev) => [...prev, userMsg]);
-      patchThreadLive(originatingThreadId, { runStatus: 'running', clientTurnId });
-
-      try {
-        const resp = await api.sendChat(
-          sessionId,
-          text,
-          currentThread.projectName ?? activeProject?.name ?? undefined,
-          modelOverride === undefined ? activeConversationModelSettings?.model : modelOverride,
-          reasoningOverride === undefined ? activeConversationModelSettings?.reasoning : reasoningOverride,
-          selectedObjectIds,
-          constraints,
-          contextAttachments,
-          clientTurnId,
-        );
-        if (activeProject?.name) notifyWorkspaceGraphChanged(activeProject.name);
-
-        if (resp.user_message_id) {
-          updateThreadMessages(originatingThreadId, (prev) => prev.map((message) =>
-            message.id === userMsg.id ? { ...message, id: resp.user_message_id, runId: resp.run_id } : message,
-          ));
-        } else {
-          updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, runId: resp.run_id } : message));
-        }
-
-        patchThreadLive(originatingThreadId, { runId: resp.run_id, runStatus: resp.status, clientTurnId: null });
-
-        if (resp.status === 'waiting_for_routing_confirmation' && resp.routing_confirmation_id) {
-          const confirmation = await api.fetchRoutingConfirmation(resp.routing_confirmation_id);
-          patchThreadLive(originatingThreadId, { routingConfirmation: { id: confirmation.id, provider: confirmation.proposed_provider, model: confirmation.proposed_model }, approval: null });
-        } else if (resp.status === 'waiting_for_approval' && resp.approval_id) {
-          const appDetail = await api.fetchApproval(resp.approval_id);
-          // Typed binding: register originating thread in the approvalOrigins map
-          setApprovalOrigins((prev) => ({ ...prev, [appDetail.id]: originatingThreadId }));
-          patchThreadLive(originatingThreadId, { approval: appDetail });
-        } else {
-          patchThreadLive(originatingThreadId, { approval: null });
-          if (resp.response) {
-            let steps: ExecutionStep[] = [];
-            let provenance = [] as ReturnType<typeof contextProvenanceFromRunEvents>;
-            let contextTokens: number | undefined;
-            let routingSummary = {} as ReturnType<typeof routingSummaryFromRunEvents>;
-            if (resp.run_id) {
-              try {
-                const rDetail = await api.fetchRunDetails(resp.run_id);
-                steps = mapRunEventsToExecutionSteps(rDetail.events);
-                provenance = contextProvenanceFromRunEvents(rDetail.events);
-                contextTokens = compiledContextTokenCount(rDetail.events);
-                routingSummary = routingSummaryFromRunEvents(rDetail.events);
-                patchThreadLive(originatingThreadId, { runDetail: rDetail });
-              } catch (e) {
-                console.warn('Failed to fetch run details for execution steps', e);
-              }
-            }
-
-            const assistantMsg: ChatMessage = {
-              id: resp.assistant_message_id || `live-assistant-${nonce}`,
-              role: 'assistant',
-              runId: resp.run_id,
-              branch: 'Root',
-              nodeId: `live-assistant-node-${nonce}`,
-              content: resp.response,
-              rich_content: resp.rich_content,
-              timestamp: 'just now',
-              created_at: new Date().toISOString(),
-              status: 'Completed',
-              executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined,
-              execution: steps.length > 0 ? steps : undefined,
-              provenance,
-              contextTokens,
-              contextObjectIds: selectedObjectIds,
-              ...routingSummary,
-            };
-            updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);
-          }
-        }
-
-        if (resp.run_id) {
-          void refreshInspectorData(originatingThreadId, resp.run_id);
-        }
-
-        if (activeProject) void loadProjectSessionPage(activeProject);
-        if (activeProject?.name) void loadMemoryPage(activeProject.name);
-      } catch (err: any) {
-        patchThreadLive(originatingThreadId, { runStatus: 'failed', clientTurnId: null });
-        const errorMsg: ChatMessage = {
-          id: `live-err-${nonce}`,
-          role: 'assistant',
-          branch: 'Root',
-          nodeId: `live-err-node-${nonce}`,
-          content: `Error: ${executionErrorText(err)}`,
-          timestamp: 'just now',
-          status: 'Failed',
-        };
-        updateThreadMessages(originatingThreadId, (prev) => [...prev, errorMsg]);
-      }
+      await submitSavedTurn(
+        currentThread, text, activeProject,
+        modelOverride === undefined ? activeConversationModelSettings?.model : modelOverride,
+        reasoningOverride === undefined ? activeConversationModelSettings?.reasoning : reasoningOverride,
+        selectedObjectIds, constraints, contextAttachments,
+      );
     },
-    [
-      activeProjectId,
-      activeThreadId,
-      chatThreads,
-      activeProject?.name,
-      activeConversationModelSettings,
-      libraryItems,
-      loadProjectSessionPage,
-      updateThreadMessages,
-      refreshInspectorData,
-      loadMemoryPage,
-      pushToast,
-      notifyWorkspaceGraphChanged,
-    ]
+    [activeProject, activeThreadId, chatThreads, activeConversationModelSettings, libraryItems, pushToast, submitSavedTurn],
   );
 
   const handleCancelActiveRun = useCallback(async () => {
@@ -2087,17 +2167,40 @@ export default function App() {
     const currentThread = chatThreads.find((thread) => thread.id === activeThreadId);
     const clientTurnId = threadLiveStates[activeThreadId]?.clientTurnId;
     if (!currentThread?.sessionId || !clientTurnId) return false;
-    patchThreadLive(activeThreadId, { runStatus: 'cancellation_requested' });
+    const pending = pendingChatTurns.current.get(activeThreadId);
+    if (pending) pending.stopRequested = true;
+    patchThreadLive(activeThreadId, { runStatus: 'cancellation_requested', cancelRetry: false });
     try {
-      await api.cancelChatTurn(currentThread.sessionId, clientTurnId);
+      const cancelled = await api.cancelChatTurn(currentThread.sessionId, clientTurnId);
+      const live = liveRunTracking.current.threadLiveStates[activeThreadId];
+      if (live?.clientTurnId === clientTurnId) {
+        patchThreadLive(activeThreadId, { runId: cancelled.run_id, connection: null });
+      }
       pushToast('Stopping run', 'Kuractus will stop at the next safe execution boundary; an operation already in progress may finish.');
       return true;
     } catch (error) {
-      patchThreadLive(activeThreadId, { runStatus: 'running' });
+      if (liveRunTracking.current.threadLiveStates[activeThreadId]?.clientTurnId !== clientTurnId) return false;
+      if (error instanceof ApiError && error.status === 409) {
+        patchThreadLive(activeThreadId, { runStatus: 'running' });
+        return false;
+      }
+      patchThreadLive(activeThreadId, { connection: 'disconnected', cancelRetry: true });
       pushToast('Could not stop run', executionErrorText(error));
       return false;
     }
   }, [activeThreadId, chatThreads, patchThreadLive, pushToast, threadLiveStates]);
+
+  const reconnectActiveTurn = useCallback(async () => {
+    if (!activeThreadId) return;
+    if (activeThreadLive.cancelRetry && !await handleCancelActiveRun()) return;
+    const pending = pendingChatTurns.current.get(activeThreadId);
+    if (pending) {
+      await pending.resume(true);
+    } else {
+      patchThreadLive(activeThreadId, { connection: 'reconnecting' });
+      setRetryRunConnection((attempt) => attempt + 1);
+    }
+  }, [activeThreadId, activeThreadLive.cancelRetry, handleCancelActiveRun, patchThreadLive]);
 
   /**
    * handleStartLiveChat — creates a fresh live thread for the active project
@@ -2137,8 +2240,6 @@ export default function App() {
         pushToast('Could not create conversation', executionErrorText(error));
         return;
       }
-      const id = thread.id;
-      const sessionId = thread.sessionId!;
       const allProjectsHub = surface === 'conversation' && activeTabId === 'conversations';
       openOrActivateTab({
         id: surface === 'conversation' ? allProjectsHub ? 'conversations' : `conversation-${activeProjectId}` : `project-${activeProjectId}`,
@@ -2151,61 +2252,9 @@ export default function App() {
       });
       pushToast('Live chat started', 'A new thread is connected to the Kuractus backend.');
 
-      if (!promptText) return;
-
-      // Small yield so state settles before we send
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-      void (async () => {
-        const originatingThreadId = id;
-        const nonce = Date.now();
-        const userMsg: ChatMessage = { id: `live-user-${nonce}`, role: 'user', branch: 'Root', nodeId: `live-user-node-${nonce}`, content: promptText, contextObjectIds: selectedObjectIds.length > 0 ? selectedObjectIds : undefined, timestamp: 'just now', created_at: new Date().toISOString(), status: 'Sent' };
-        updateThreadMessages(originatingThreadId, (prev) => [...prev, userMsg]);
-        patchThreadLive(originatingThreadId, { runStatus: 'running' });
-        try {
-          const clientTurnId = createClientTurnId();
-          patchThreadLive(originatingThreadId, { runStatus: 'running', clientTurnId });
-          const resp = await api.sendChat(sessionId, promptText, activeProject.name, initialModel, initialReasoning, selectedObjectIds, constraints, contextAttachments, clientTurnId);
-          notifyWorkspaceGraphChanged(activeProject.name);
-          if (resp.user_message_id) updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, id: resp.user_message_id, runId: resp.run_id } : message));
-          else updateThreadMessages(originatingThreadId, (prev) => prev.map((message) => message.id === userMsg.id ? { ...message, runId: resp.run_id } : message));
-          patchThreadLive(originatingThreadId, { runId: resp.run_id, runStatus: resp.status, clientTurnId: null });
-          if (resp.status === 'waiting_for_routing_confirmation' && resp.routing_confirmation_id) {
-            const confirmation = await api.fetchRoutingConfirmation(resp.routing_confirmation_id);
-            patchThreadLive(originatingThreadId, { routingConfirmation: { id: confirmation.id, provider: confirmation.proposed_provider, model: confirmation.proposed_model }, approval: null });
-          } else if (resp.status === 'waiting_for_approval' && resp.approval_id) {
-            const appDetail = await api.fetchApproval(resp.approval_id);
-            // Typed binding: record which thread owns this approval
-            setApprovalOrigins((prev) => ({ ...prev, [appDetail.id]: originatingThreadId }));
-            patchThreadLive(originatingThreadId, { approval: appDetail });
-          } else {
-            patchThreadLive(originatingThreadId, { approval: null });
-            if (resp.response) {
-              let steps: ExecutionStep[] = [];
-              let provenance = [] as ReturnType<typeof contextProvenanceFromRunEvents>;
-              let contextTokens: number | undefined;
-              let routingSummary = {} as ReturnType<typeof routingSummaryFromRunEvents>;
-              if (resp.run_id) {
-                try {
-                  const rDetail = await api.fetchRunDetails(resp.run_id);
-                  steps = mapRunEventsToExecutionSteps(rDetail.events);
-                  provenance = contextProvenanceFromRunEvents(rDetail.events);
-                  contextTokens = compiledContextTokenCount(rDetail.events);
-                  routingSummary = routingSummaryFromRunEvents(rDetail.events);
-                  patchThreadLive(originatingThreadId, { runDetail: rDetail });
-                } catch {}
-              }
-              const assistantMsg: ChatMessage = { id: resp.assistant_message_id || `live-assistant-${nonce}`, role: 'assistant', runId: resp.run_id, branch: 'Root', nodeId: `live-assistant-node-${nonce}`, content: resp.response, rich_content: resp.rich_content, timestamp: 'just now', created_at: new Date().toISOString(), status: 'Completed', executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined, execution: steps.length > 0 ? steps : undefined, provenance, contextTokens, contextObjectIds: selectedObjectIds, ...routingSummary };
-              updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);
-            }
-          }
-          if (resp.run_id) void refreshInspectorData(originatingThreadId, resp.run_id);
-        } catch (err: any) {
-          patchThreadLive(originatingThreadId, { runStatus: 'failed', clientTurnId: null });
-          updateThreadMessages(originatingThreadId, (prev) => [...prev, { id: `live-err-${nonce}`, role: 'assistant', branch: 'Root', nodeId: `live-err-node-${nonce}`, content: `Error: ${executionErrorText(err)}`, timestamp: 'just now', status: 'Failed' }]);
-        }
-      })();
+      if (promptText) void submitSavedTurn(thread, promptText, activeProject, initialModel, initialReasoning, selectedObjectIds, constraints, contextAttachments);
     },
-    [activeProject, activeProjectId, activeTabId, createSavedThread, libraryItems, notifyWorkspaceGraphChanged, openOrActivateTab, pushToast, refreshInspectorData, surface, updateThreadMessages]
+    [activeProject, activeProjectId, activeTabId, createSavedThread, libraryItems, openOrActivateTab, pushToast, submitSavedTurn, surface]
   );
 
   useEffect(() => {
@@ -3387,7 +3436,7 @@ export default function App() {
     const project = projectCatalog.find((item) => item.name === projectName);
     if (!project) return;
     setInspectorOpen(false);
-    setFocusNodeId(objectId);
+    requestBoardNodeFocus(objectId);
     openOrActivateTab({ id: `project-${project.id}`, title: project.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: project.id, mode: 'board' });
   };
 
@@ -3748,6 +3797,9 @@ export default function App() {
             currentApproval={activeThreadLive.approval}
             runInProgress={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'}
             runCancellationRequested={activeThreadLive.runStatus === 'cancellation_requested'}
+            runConnection={activeThreadLive.connection}
+            onReconnectRun={reconnectActiveTurn}
+            onRuntimeSettings={isDesktopApp ? () => setDesktopSettingsRequest((value) => value + 1) : undefined}
             onApprovalDecision={handleApprovalDecision}
           />
         ) : null}
@@ -3763,10 +3815,11 @@ export default function App() {
               workspaceSessionIds={workspaceSessionIds}
               workspaceGraphRevision={workspaceGraphRevision}
               showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'}
-              focusNodeId={focusNodeId}
+              focusNodeId={focusNodeId} focusRequestId={focusRequestId}
               onNodeFocus={handleBoardNodeFocus}
               onToast={pushToast}
-              branchRequest={branchRequest}
+              onOpenBranch={handleOpenBranch}
+              onBranchChange={handleBoardBranchChange}
               executionExpanded={params.get('execution') === '1'}
               onAskWithContext={handleBoardAskWithContext}
               onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }}
@@ -3816,12 +3869,15 @@ export default function App() {
                 currentApproval={activeThreadLive.approval}
                 runInProgress={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'}
                 runCancellationRequested={activeThreadLive.runStatus === 'cancellation_requested'}
+                runConnection={activeThreadLive.connection}
+                onReconnectRun={reconnectActiveTurn}
+                onRuntimeSettings={isDesktopApp ? () => setDesktopSettingsRequest((value) => value + 1) : undefined}
                 onApprovalDecision={handleApprovalDecision}
               />
             </div>
             <div className="split-workspace__board">
               <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
-                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} branchRequest={branchRequest} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} />
+                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} focusRequestId={focusRequestId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} />
               </Suspense>
             </div>
           </div>

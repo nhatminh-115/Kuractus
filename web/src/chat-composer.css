@@ -139,3 +139,26 @@
   .chat-composer__toolbar .aura-menu-select__trigger { justify-content: center; padding: 0; }
   .chat-composer__toolbar .aura-menu-select__trigger :is(strong, .aura-menu-select__chevron) { display: none; }
 }
+.chat-connection-status,
+.conversation-context-controls > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-connection-status {
+  padding: 6px 0;
+  color: var(--text-secondary, inherit);
+}
+
+.conversation-context-controls {
+  display: grid;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.conversation-context-controls p {
+  margin: 0;
+  font-size: 12px;
+}

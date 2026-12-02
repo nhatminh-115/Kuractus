@@ -120,8 +120,12 @@ async def test_chat_provider_failure_is_classified_and_redacted(
     class FailingGraph:
         async def ainvoke(self, *_args, **_kwargs):
             raise ProviderError(
-                "Provider ollama returned status 500: private runner diagnostic",
-                details={"body": "private runner diagnostic"},
+                "Provider deepseek returned status 402: private runner diagnostic",
+                details={
+                    "provider": "deepseek",
+                    "status_code": 402,
+                    "body": "private runner diagnostic",
+                },
             )
 
     async def get_failing_graph():
@@ -135,20 +139,23 @@ async def test_chat_provider_failure_is_classified_and_redacted(
     })
 
     assert response.status_code == 502
-    assert response.json() == {
+    payload = response.json()
+    run_id = payload["details"].pop("run_id")
+    assert payload == {
         "error": "ModelProviderError",
         "code": "ModelProviderError",
-        "message": "The selected model provider could not complete this request. Check provider availability and routing settings, then retry.",
-        "details": {},
+        "message": "DeepSeek reports insufficient API balance or quota (HTTP 402).",
+        "details": {"provider": "deepseek", "status_code": 402},
     }
     assert "private runner diagnostic" not in response.text
+    assert "body" not in response.json()["details"]
 
     run = await test_db_session.scalar(
         select(RunModel)
         .where(RunModel.session_id == "provider-failure-session")
         .order_by(RunModel.created_at.desc(), RunModel.id.desc())
     )
-    assert run is not None
+    assert run is not None and run.id == run_id
     assert run.status == "failed"
     assert run.error_message == "Model provider request failed."
     assert "private runner diagnostic" not in run.error_message
