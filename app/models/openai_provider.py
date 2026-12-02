@@ -189,7 +189,7 @@ class OpenAICompatibleProvider(ModelProvider):
         except httpx.TimeoutException as error:
             info["transport_error_type"] = safe_transport_error_type(error)
             raise failure("timeout", f"Request to provider {self._name} timed out.") from None
-        except httpx.RequestError as error:
+        except (httpx.RequestError, httpx.StreamError) as error:
             info["transport_error_type"] = safe_transport_error_type(error)
             kind = "response_stream" if info["phase"] == "response_body" else "connection"
             logger.error("Model HTTP transport failed for provider '%s'.", self._name)
