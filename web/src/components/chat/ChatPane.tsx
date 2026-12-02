@@ -238,7 +238,11 @@ export function ChatPane({
     || !selectedModelInfo
     || selectedModelInfo.reasoning_support === 'unknown';
   const reasoningCeiling = selectedModelInfo?.reasoning_support;
-  const reasoningEfforts = ['low', 'medium', 'high', 'max'] as const;
+  // DeepSeek exposes a real no-thinking mode through thinking: disabled.
+  // Other providers do not share this wire contract, so do not advertise Instant for them.
+  const reasoningEfforts = selectedProviderId === 'deepseek'
+    ? ['instant', 'low', 'medium', 'high', 'max'] as const
+    : ['low', 'medium', 'high', 'max'] as const;
   const supportedReasoning = reasoningCeiling && reasoningEfforts.includes(reasoningCeiling as typeof reasoningEfforts[number])
     ? reasoningEfforts.slice(0, reasoningEfforts.indexOf(reasoningCeiling as typeof reasoningEfforts[number]) + 1)
     : [];
@@ -247,7 +251,9 @@ export function ChatPane({
     ...supportedReasoning.map((value) => ({
       value,
       label: value[0].toUpperCase() + value.slice(1),
-      description: value === 'max' ? 'Use maximum reasoning effort' : `Use ${value} reasoning effort`,
+      description: value === 'instant'
+        ? 'Disable DeepSeek thinking for the fastest response'
+        : value === 'max' ? 'Use maximum reasoning effort' : `Use ${value} reasoning effort`,
     })),
   ];
 
