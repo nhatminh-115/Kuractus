@@ -18,10 +18,33 @@ from app.api.schemas import (
 )
 from app.db.models import ApprovalModel, MessageModel, RunEventModel, RunModel, RunStatus, SessionModel
 from app.db.session import get_db
+from app.db.session_turns import lock_session_turns
 from app.artifacts import ArtifactRecord, artifact_ref, content_digest, owned_artifact
 from app.conversation_content import RichContent
+from app.memory.compaction import ConversationContextStatus, conversation_context
 
 router = APIRouter(prefix="/v1/sessions", tags=["Sessions"])
+
+
+@router.get("/{session_id}/context", response_model=ConversationContextStatus)
+async def inspect_session_context(session_id: str, db: AsyncSession = Depends(get_db)) -> ConversationContextStatus:
+    session = await db.get(SessionModel, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return await conversation_context(db, session)
+
+
+@router.post("/{session_id}/context/compact", response_model=ConversationContextStatus)
+async def compact_session_context(session_id: str, db: AsyncSession = Depends(get_db)) -> ConversationContextStatus:
+    if not await lock_session_turns(db, session_id):
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    session = await db.get(SessionModel, session_id, populate_existing=True)
+    result = await conversation_context(db, session, compact=True)
+    if result.availability == "compacted":
+        await db.commit()
+    else:
+        await db.rollback()
+    return result
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=SessionSummaryResponse)
@@ -103,15 +126,18 @@ async def delete_session(
 async def get_session_execution_state(
     session_id: str,
     db: AsyncSession = Depends(get_db),
+    client_turn_id: str | None = Query(None, min_length=1, max_length=64),
 ) -> SessionExecutionStateResponse:
-    """Return the latest root run and any still-pending approval for a session."""
+    """Return one durable chat turn, or the latest root run by default."""
     session = await db.get(SessionModel, session_id)
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
 
+    query = select(RunModel).where(RunModel.session_id == session_id, RunModel.parent_run_id.is_(None))
+    if client_turn_id is not None:
+        query = query.where(RunModel.client_turn_id == client_turn_id)
     result = await db.execute(
-        select(RunModel)
-        .where(RunModel.session_id == session_id, RunModel.parent_run_id.is_(None))
+        query
         .order_by(RunModel.updated_at.desc(), RunModel.created_at.desc(), RunModel.id.desc())
         .limit(1)
     )

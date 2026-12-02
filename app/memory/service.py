@@ -287,6 +287,20 @@ class SQLMemoryService(MemoryService):
         # Select the newest window, then present it in chronological conversation order.
         return list(reversed(result.scalars().all()))
 
+    async def get_working_context(self, session_id: str, limit: int):
+        from app.memory.compaction import after_checkpoint, checkpoint_for
+
+        checkpoint = checkpoint_for(await self.db.get(SessionModel, session_id, populate_existing=True))
+        if checkpoint is None:
+            return None, await self.get_session_messages(session_id, limit=limit)
+        messages = await self.db.scalars(
+            select(MessageModel)
+            .where(MessageModel.session_id == session_id, after_checkpoint(checkpoint))
+            .order_by(MessageModel.created_at.desc(), MessageModel.id.desc())
+            .limit(limit)
+        )
+        return checkpoint, list(reversed(messages.all()))
+
     # --- Episodic Memory ---
     async def record_episodic_memory(
         self,

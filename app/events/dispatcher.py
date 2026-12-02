@@ -219,6 +219,10 @@ class EventToAgentBridge:
             run_metadata["winning_scope"] = routing_context.winning_scope
 
             if existing_run is None:
+                from app.db.session_turns import lock_session_turns
+
+                if not await lock_session_turns(db, session_id):
+                    raise RuntimeError("Conversation was removed before event admission.")
                 run_record = RunModel(
                     id=run_id,
                     session_id=session_id,

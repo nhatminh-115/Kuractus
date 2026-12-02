@@ -15,7 +15,7 @@ import type { ModelCatalog } from '../../types';
 import { friendlyModelName } from '../../lib/modelName';
 import { CustomSelect } from '../ui/CustomSelect';
 
-type RuntimePhase = 'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error';
+export type RuntimePhase = 'stopped' | 'starting' | 'ready' | 'reconnecting' | 'degraded' | 'stopping' | 'error';
 type ProviderType = 'unconfigured' | 'mock' | 'openai' | 'anthropic' | 'gemini' | 'local';
 
 interface RuntimeSnapshot {
@@ -246,13 +246,11 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   const start = async (restart = false) => {
     setBusy(true);
     setError(null);
-    window.sessionStorage.setItem(AUTO_RELOAD_KEY, '1');
     try {
       const token = await invoke<string>('desktop_api_token');
       setApiToken(token);
       setSnapshot(await invoke<RuntimeSnapshot>(restart ? 'desktop_restart' : 'desktop_start'));
     } catch (cause) {
-      window.sessionStorage.removeItem(AUTO_RELOAD_KEY);
       setError(cause instanceof Error ? cause.message : String(cause));
       try { await refresh(); } catch { /* Keep the actionable startup error. */ }
     } finally { setBusy(false); }
@@ -539,8 +537,9 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   };
 
   const phase = snapshot?.phase ?? 'starting';
-  const phaseLabel = phase === 'ready' ? 'Ready' : phase === 'starting' ? 'Starting' : phase === 'stopping' ? 'Stopping' : phase === 'degraded' ? 'Degraded' : phase === 'error' ? 'Needs attention' : 'Stopped';
-  const StatusIcon = phase === 'error' || phase === 'degraded' ? CircleAlert : phase === 'ready' ? Activity : Database;
+  const phaseLabel = phase === 'ready' ? 'Connected' : phase === 'starting' ? 'Starting' : phase === 'stopping' ? 'Stopping' : phase === 'reconnecting' ? 'Reconnecting' : phase === 'degraded' ? 'Degraded' : phase === 'error' ? 'Needs attention' : 'Stopped';
+  const StatusIcon = ['error', 'degraded', 'reconnecting'].includes(phase) ? CircleAlert : phase === 'ready' ? Activity : Database;
+  const restartRuntime = !snapshot?.legacyDataDetected && ['ready', 'reconnecting', 'degraded'].includes(phase);
 
   useEffect(() => { onRuntimePhaseChange?.(isDesktop ? phase : null); }, [onRuntimePhaseChange, phase]);
 
@@ -564,8 +563,8 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
               <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
             </div>
             <div className="desktop-runtime-actions">
-              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(phase === 'ready')}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{phase === 'ready' ? 'Restart runtime' : 'Start runtime'}</button>
-              <button className="secondary-button" type="button" disabled={busy || snapshot?.legacyDataDetected || !['ready', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
+              <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(restartRuntime)}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{restartRuntime ? 'Restart runtime' : 'Start runtime'}</button>
+              <button className="secondary-button" type="button" disabled={busy || snapshot?.legacyDataDetected || !['ready', 'reconnecting', 'degraded', 'error'].includes(phase)} onClick={() => void stop()}><Power size={14} /> Stop and preserve data</button>
             </div>
             <div className="desktop-backup-actions">
               <button className="secondary-button" type="button" disabled={busy || phase !== 'ready'} onClick={() => void createBackup()}><Archive size={14} /> Create local backup</button>

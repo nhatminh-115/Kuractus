@@ -83,6 +83,9 @@ export interface ChatPaneProps {
   currentApproval?: ApprovalDetail | null;
   runInProgress?: boolean;
   runCancellationRequested?: boolean;
+  runConnection?: 'reconnecting' | 'disconnected' | null;
+  onReconnectRun?: () => Promise<void>;
+  onRuntimeSettings?: () => void;
   onApprovalDecision?: (
     decision: 'approved' | 'rejected' | 'edited',
     notes?: string,
@@ -149,6 +152,9 @@ export function ChatPane({
   currentApproval,
   runInProgress = false,
   runCancellationRequested = false,
+  runConnection,
+  onReconnectRun,
+  onRuntimeSettings,
   onApprovalDecision,
   isLiveThread = true,
   modelCatalog = { providers: [] },
@@ -177,6 +183,7 @@ export function ChatPane({
   const [stoppingRun, setStoppingRun] = useState(false);
   const timersRef = useRef<number[]>([]);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const sendingLiveTurn = useRef(false);
 
   useEffect(() => {
     if (!messageMenu) return;
@@ -289,6 +296,8 @@ export function ChatPane({
     if (constraints.no_files && includedContext.some((item) => item.fileContentIncluded)) return;
 
     if (onSendMessage && isLiveThread) {
+      if (sendingLiveTurn.current) return;
+      sendingLiveTurn.current = true;
       setDraft('');
       setComposerPopup(null);
       setRunPhase('preparing');
@@ -302,6 +311,7 @@ export function ChatPane({
           selectedReasoning,
         );
       } finally {
+        sendingLiveTurn.current = false;
         setRunPhase(null);
         setStoppingRun(false);
       }
@@ -509,6 +519,13 @@ export function ChatPane({
 
       <div className="chat-composer-wrap">
         {runPhase || runInProgress ? <AIRunStrip phase={runPhase ?? 'preparing'} specialist="Preparing response" onStop={isLiveThread ? onCancelRun ? stopRun : undefined : stopRun} stopping={stoppingRun} stopRequested={runCancellationRequested} /> : null}
+        {runConnection ? (
+          <div className="chat-connection-status" role="status">
+            <span>{runConnection === 'reconnecting' ? 'Reconnecting to this turn…' : 'Connection interrupted. Reconnect to check this turn.'}</span>
+            {runConnection === 'disconnected' && onReconnectRun ? <button type="button" className="secondary-button" onClick={() => void onReconnectRun()}>Reconnect</button> : null}
+            {runConnection === 'disconnected' && onRuntimeSettings ? <button type="button" className="desktop-text-button" onClick={onRuntimeSettings}>Desktop settings</button> : null}
+          </div>
+        ) : null}
         <div className="chat-composer chat-composer--ai">
           {contextOpen ? (
             <AnchoredPopover anchor={contextTrigger} id={`${composerId}-context`} label="Context" width={374} maxHeight={344} className="composer-context-popover" onDismiss={() => setComposerPopup(null)}>
@@ -516,6 +533,8 @@ export function ChatPane({
                 items={contextItems}
                 contextIsLive={contextIsLive}
                 standalone={standalone}
+                sessionId={isLiveThread ? sessionId : null}
+                runActive={Boolean(runPhase || runInProgress || currentApproval)}
                 selectedCount={selectedContextCount}
                 hasMore={contextHasMore}
                 loading={contextLoading}

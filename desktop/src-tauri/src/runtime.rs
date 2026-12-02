@@ -21,12 +21,13 @@ const APPLICATION_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_RUNTIME_LOG_BYTES: u64 = 1024 * 1024;
 const RUNTIME_LOG_BACKUPS: usize = 3;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimePhase {
     Stopped,
     Starting,
     Ready,
+    Reconnecting,
     Degraded,
     Stopping,
     Error,
@@ -121,6 +122,7 @@ struct RuntimeInner {
     legacy_import_completed: bool,
     storage_migration_report_logged: bool,
     supervisor_expected: bool,
+    missed_readiness_probes: u8,
     child: Option<Child>,
     api_token: Option<String>,
     #[cfg(windows)]
@@ -143,6 +145,7 @@ impl Default for DesktopRuntime {
                 legacy_import_completed: false,
                 storage_migration_report_logged: false,
                 supervisor_expected: false,
+                missed_readiness_probes: 0,
                 child: None,
                 api_token: None,
                 #[cfg(windows)]
@@ -548,6 +551,7 @@ impl DesktopRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.phase = phase;
         inner.message = message.into();
+        inner.missed_readiness_probes = 0;
     }
 
     fn set_legacy_data_detected(&self, detected: bool) {
@@ -584,12 +588,17 @@ impl DesktopRuntime {
     }
 
     pub fn refresh_health(&self) {
+        // A probe may finish after the user asks to stop or restart. Serialize
+        // it with those operations and skip overlapping status polls.
+        let Ok(_operation) = self.1.try_lock() else {
+            return;
+        };
         let (child_state, supervisor_expected, migration_required) = {
             let mut inner = self
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !matches!(&inner.phase, RuntimePhase::Ready | RuntimePhase::Degraded) {
+            if !matches!(&inner.phase, RuntimePhase::Ready | RuntimePhase::Reconnecting | RuntimePhase::Degraded) {
                 return;
             }
             (
@@ -617,7 +626,9 @@ impl DesktopRuntime {
                         RuntimePhase::Error,
                         "The Kuractus API process is no longer supervised. Restart the runtime to recover.",
                     );
-                    self.log("The Kuractus API process handle was lost while the runtime was active.");
+                    self.log(
+                        "The Kuractus API process handle was lost while the runtime was active.",
+                    );
                 }
             }
             Some(Err(error)) => self.set_phase(
@@ -644,26 +655,44 @@ impl DesktopRuntime {
                 let message = format!(
                     "The Kuractus API stopped unexpectedly (exit code {code}). Restart the runtime to recover."
                 );
-                self.set_phase(
-                    RuntimePhase::Error,
-                    message.clone(),
-                );
+                self.set_phase(RuntimePhase::Error, message.clone());
                 self.log(message);
             }
-            Some(Ok(None)) => match request_ready() {
-                Ok(true) => self.set_phase(
-                    RuntimePhase::Ready,
-                    "Kuractus is ready. Your data stays on this PC.",
-                ),
-                Ok(false) => self.set_phase(
-                    RuntimePhase::Degraded,
-                    "The Kuractus API is running, but its local SQLite database or checkpoint store is not ready. Check the runtime log, then restart.",
-                ),
-                Err(_) => self.set_phase(
-                    RuntimePhase::Degraded,
-                    "The Kuractus API is running, but the local readiness check failed. Check the runtime log, then restart if needed.",
-                ),
-            },
+            Some(Ok(None)) => self.record_readiness(request_ready()),
+        }
+    }
+
+    fn record_readiness(&self, result: Result<bool, String>) {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (phase, message) = match result {
+            Ok(true) => (RuntimePhase::Ready, "Kuractus is ready. Your data stays on this PC."),
+            Ok(false) => (
+                RuntimePhase::Degraded,
+                "The local API is responding, but its storage is unavailable. Kuractus will check again.",
+            ),
+            Err(_) => {
+                inner.missed_readiness_probes = inner.missed_readiness_probes.saturating_add(1);
+                if inner.missed_readiness_probes < 2 {
+                    return;
+                }
+                (
+                    RuntimePhase::Reconnecting,
+                    "The local API process is still running. Kuractus is checking for a response.",
+                )
+            }
+        };
+        let changed = inner.phase != phase || inner.message != message;
+        inner.phase = phase;
+        inner.message = message.into();
+        if result.is_ok() {
+            inner.missed_readiness_probes = 0;
+        }
+        drop(inner);
+        if changed {
+            self.log(message);
         }
     }
 
@@ -1553,7 +1582,16 @@ fn request_ready() -> Result<bool, String> {
     stream
         .read_to_string(&mut response)
         .map_err(|error| error.to_string())?;
-    Ok(response.starts_with("HTTP/1.1 200") && response.contains("\"status\":\"ready\""))
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "Incomplete API readiness response".to_string())?;
+    let payload: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "Invalid API readiness response".to_string())?;
+    match (headers.split_whitespace().nth(1), payload["status"].as_str()) {
+        (Some("200"), Some("ready")) => Ok(true),
+        (Some("503"), Some("not_ready")) => Ok(false),
+        _ => Err("Unexpected API readiness response".into()),
+    }
 }
 
 fn request_identifies_desktop_api() -> Result<bool, String> {
@@ -2094,6 +2132,27 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn supervised_runtime_reconnects_after_transport_misses() {
+        let runtime = DesktopRuntime::default();
+        runtime.set_phase(RuntimePhase::Ready, "Ready");
+
+        runtime.record_readiness(Err("probe timed out".into()));
+        assert_eq!(runtime.snapshot().phase, RuntimePhase::Ready);
+        runtime.record_readiness(Err("probe timed out again".into()));
+        let reconnecting = runtime.snapshot();
+        assert_eq!(reconnecting.phase, RuntimePhase::Reconnecting);
+        assert!(reconnecting.message.contains("process is still running"));
+        runtime.record_readiness(Ok(true));
+        assert_eq!(runtime.snapshot().phase, RuntimePhase::Ready);
+        runtime.record_readiness(Err("isolated timeout".into()));
+        assert_eq!(runtime.snapshot().phase, RuntimePhase::Ready);
+        runtime.record_readiness(Ok(false));
+        let unavailable = runtime.snapshot();
+        assert_eq!(unavailable.phase, RuntimePhase::Degraded);
+        assert!(unavailable.message.contains("storage is unavailable"));
+    }
 
     #[test]
     fn concurrent_api_token_requests_share_one_credential() {

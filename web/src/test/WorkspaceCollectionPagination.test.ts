@@ -32,7 +32,7 @@ describe('workspace collection pagination', () => {
     vi.stubGlobal('fetch', fetch);
 
     await expect(api.fetchSessionExecutionState('session/one')).resolves.toEqual(state);
-    expect(fetch).toHaveBeenCalledWith('/v1/sessions/session%2Fone/state');
+    expect(fetch).toHaveBeenCalledWith('/v1/sessions/session%2Fone/state', expect.objectContaining({ cache: 'no-store' }));
   });
 
   it('collects every notes page using the response cursor header', async () => {

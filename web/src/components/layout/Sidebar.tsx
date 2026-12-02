@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import type { ProjectRecord } from '../../data/workspaceData';
+import type { RuntimePhase } from '../global/DesktopRuntimeControl';
 
 export type SidebarDestination = 'home' | 'conversation' | 'projects' | 'notes' | 'library' | 'study' | 'automations' | 'preferences';
 
@@ -28,7 +29,7 @@ const globalNav: { label: string; id: SidebarDestination; icon: typeof Home }[] 
 interface SidebarProps {
   projects: ProjectRecord[];
   collapsed: boolean;
-  runtimePhase: 'stopped' | 'starting' | 'ready' | 'degraded' | 'stopping' | 'error' | null;
+  runtimePhase: RuntimePhase | null;
   active: SidebarDestination | null;
   activeProjectId: string | null;
   onCollapsedChange: (collapsed: boolean) => void;

@@ -5,7 +5,7 @@ import hashlib
 import json
 import uuid
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -35,6 +35,7 @@ from app.db.models import (
 )
 from app.conversation_content import RichContent
 from app.db.session import get_db
+from app.db.session_turns import lock_session_turns
 from app.memory.base import MemoryService
 from app.models.router import ModelRouter
 from app.core.errors import (
@@ -76,7 +77,11 @@ async def _existing_chat_response(
     *,
     request_fingerprint: Optional[str],
 ) -> ChatResponse:
-    if request_fingerprint is not None and run.request_fingerprint != request_fingerprint:
+    stopped_before_admission = (
+        run.status == RunStatus.CANCELLED.value
+        and (run.routing_snapshot_json or {}).get("execution_source") == "chat_cancelled_before_admission"
+    )
+    if request_fingerprint is not None and run.request_fingerprint != request_fingerprint and not stopped_before_admission:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -274,6 +279,24 @@ async def _finalize_cancelled_chat_turn_if_idle(
             return True
 
 
+@router.get("/chat/turns/{session_id}/{client_turn_id}", response_model=ChatResponse)
+async def inspect_chat_turn(
+    session_id: str,
+    client_turn_id: str,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> ChatResponse:
+    """Reattach to one durable turn without submitting or invoking anything."""
+    run = await db.scalar(select(RunModel).where(
+        RunModel.session_id == session_id,
+        RunModel.client_turn_id == client_turn_id,
+    ))
+    response.headers["Cache-Control"] = "no-store"
+    if run is None:
+        raise HTTPException(status_code=404, detail="Chat turn not found.", headers={"Cache-Control": "no-store"})
+    return await _existing_chat_response(db, run, request_fingerprint=None)
+
+
 @router.post("/chat", response_model=ChatResponse, status_code=status.HTTP_200_OK)
 async def chat_endpoint(
     req: ChatRequest,
@@ -329,7 +352,7 @@ async def chat_endpoint(
         if title:
             session.title = title[:255]
     session.updated_at = utc_now()
-    if req.project_name:
+    if req.project_name and session.project_name != req.project_name:
         try:
             await mem_service.attach_session_to_project(req.session_id, req.project_name)
         except ValueError as exc:
@@ -423,6 +446,8 @@ async def chat_endpoint(
             } if root_context.reasoning_policy and root_context.reasoning_policy.value == "adaptive" else None,
         }
     )
+    if not await lock_session_turns(db, req.session_id):
+        raise HTTPException(status_code=404, detail="Conversation not found.")
     db.add(run_record)
     try:
         await db.commit()

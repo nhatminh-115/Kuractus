@@ -408,6 +408,18 @@ export interface WorkspaceGraph {
   execution_next_cursor?: string | null;
 }
 
+export interface ConversationContextStatus {
+  availability: 'available' | 'active_run' | 'up_to_date' | 'too_short' | 'no_savings' | 'compacted';
+  recent_turns: number;
+  eligible_messages: number;
+  retained_messages: number;
+  estimated_tokens: number;
+  compacted_messages: number;
+  compacted_at: string | null;
+  before_estimated_tokens: number | null;
+  after_estimated_tokens: number | null;
+}
+
 export interface ChatResponse {
   run_id: string;
   session_id: string;

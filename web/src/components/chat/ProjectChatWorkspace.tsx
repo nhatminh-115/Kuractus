@@ -116,6 +116,9 @@ export interface ProjectChatWorkspaceProps {
   currentApproval?: ApprovalDetail | null;
   runInProgress?: boolean;
   runCancellationRequested?: boolean;
+  runConnection?: 'reconnecting' | 'disconnected' | null;
+  onReconnectRun?: () => Promise<void>;
+  onRuntimeSettings?: () => void;
   onApprovalDecision?: (
     decision: 'approved' | 'rejected' | 'edited',
     notes?: string,
@@ -157,6 +160,9 @@ export function ProjectChatWorkspace({
   currentApproval,
   runInProgress = false,
   runCancellationRequested = false,
+  runConnection,
+  onReconnectRun,
+  onRuntimeSettings,
   onApprovalDecision,
   modelCatalog,
   selectedModel,
@@ -405,6 +411,9 @@ export function ProjectChatWorkspace({
             currentApproval={currentApproval}
             runInProgress={runInProgress}
             runCancellationRequested={runCancellationRequested}
+            runConnection={runConnection}
+            onReconnectRun={onReconnectRun}
+            onRuntimeSettings={onRuntimeSettings}
             onApprovalDecision={onApprovalDecision}
             isLiveThread={activeThread.source === 'live' || Boolean(activeThread.sessionId)}
           />

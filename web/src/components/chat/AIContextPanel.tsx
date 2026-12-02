@@ -1,10 +1,13 @@
 import { BadgeCheck, BookOpen, Braces, FileText, LocateFixed, Network, NotebookPen, ScrollText, Send, X } from 'lucide-react';
 import type { AIContextItem } from '../../types';
+import { ConversationContextControls } from './ConversationContextControls';
 
 interface AIContextPanelProps {
   items: AIContextItem[];
   contextIsLive: boolean;
   standalone?: boolean;
+  sessionId?: string | null;
+  runActive?: boolean;
   selectedCount?: number;
   hasMore?: boolean;
   loading?: boolean;
@@ -27,7 +30,7 @@ const iconByKind = {
   file: FileText,
 } as const;
 
-export function AIContextPanel({ items, contextIsLive, standalone, selectedCount: suppliedCount, hasMore = false, loading = false, loadingOlder = false, loadError = null, onLoadOlder, onRetry, onToggleItem, onToggleFileContent, onFocusItem, onClose }: AIContextPanelProps) {
+export function AIContextPanel({ items, contextIsLive, standalone, sessionId, runActive = false, selectedCount: suppliedCount, hasMore = false, loading = false, loadingOlder = false, loadError = null, onLoadOlder, onRetry, onToggleItem, onToggleFileContent, onFocusItem, onClose }: AIContextPanelProps) {
   const included = items.filter((item) => item.included);
   const selectedCount = suppliedCount ?? included.length;
   const tokens = included.reduce((sum, item) => sum + item.tokens, 0);
@@ -42,6 +45,8 @@ export function AIContextPanel({ items, contextIsLive, standalone, selectedCount
           <X size={14} />
         </button>
       </div>
+
+      {sessionId ? <ConversationContextControls key={sessionId} sessionId={sessionId} runActive={runActive} /> : null}
 
       <div className="ai-context-summary">
         <span><Network size={13} /> {selectedCount} included</span>

@@ -104,14 +104,20 @@ def get_active_checkpointer_path() -> Optional[str]:
 
 
 async def is_checkpointer_available() -> bool:
-    """Probe checkpoint storage with a read-only lookup on a unique thread ID."""
+    """Probe durable SQLite without joining the graph saver's write queue."""
     checkpointer = _global_checkpointer
     if checkpointer is None:
         return False
     try:
-        await checkpointer.aget_tuple({
-            "configurable": {"thread_id": f"aura-readiness-{uuid.uuid4()}"}
-        })
+        if _checkpointer_path and _checkpointer_path != ":memory:":
+            uri = Path(_checkpointer_path).resolve().as_uri() + "?mode=ro"
+            async with aiosqlite.connect(uri, uri=True, timeout=0.2) as connection:
+                async with connection.execute("SELECT 1 FROM checkpoints LIMIT 1") as cursor:
+                    await cursor.fetchone()
+        else:
+            await checkpointer.aget_tuple({
+                "configurable": {"thread_id": f"aura-readiness-{uuid.uuid4()}"}
+            })
     except Exception:
         return False
     return True

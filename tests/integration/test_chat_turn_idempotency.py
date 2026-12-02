@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import func, select
 
-from app.db.models import MessageModel, RunEventModel, RunModel, RunStatus, utc_now
+from app.db.models import MessageModel, RunEventModel, RunModel, RunStatus, SessionModel, utc_now
 from app.models.router import model_router
 
 
@@ -29,6 +29,11 @@ async def test_duplicate_chat_turn_returns_original_run_without_second_model_cal
     call_count = len(provider.call_history)
     assert call_count > 0
 
+    recovered = await async_client.get(f"/v1/chat/turns/{body['session_id']}/{body['client_turn_id']}")
+    assert recovered.status_code == 200
+    assert recovered.headers["Cache-Control"] == "no-store"
+    assert recovered.json()["assistant_message_id"] == first_data["assistant_message_id"]
+
     replay = await async_client.post("/v1/chat", json=body)
     assert replay.status_code == 200
     replay_data = replay.json()
@@ -45,6 +50,25 @@ async def test_duplicate_chat_turn_returns_original_run_without_second_model_cal
     assert await test_db_session.scalar(
         select(func.count()).select_from(MessageModel).where(MessageModel.session_id == body["session_id"])
     ) == 2
+
+
+@pytest.mark.asyncio
+async def test_stop_before_admission_cannot_be_undone_by_a_late_send(async_client, test_db_session):
+    test_db_session.add(SessionModel(id="pending-send"))
+    await test_db_session.commit()
+    key = {"session_id": "pending-send", "client_turn_id": "stop-during-reconnect"}
+    lookup = "/v1/chat/turns/pending-send/stop-during-reconnect"
+    assert (await async_client.get(lookup)).status_code == 404
+    first_stop = await async_client.post("/v1/runs/cancel-turn", json=key)
+    repeated_stop = await async_client.post("/v1/runs/cancel-turn", json=key)
+    assert first_stop.status_code == repeated_stop.status_code == 202
+    assert repeated_stop.json()["already_requested"]
+    response = await async_client.post("/v1/chat", json={**key, "message": "Do not execute this request."})
+    assert response.status_code == 200
+    assert response.json()["run_id"] == first_stop.json()["run_id"]
+    assert response.json()["status"] == (await async_client.get(lookup)).json()["status"] == "cancelled"
+    assert not model_router.get_provider("mock").call_history
+    assert await test_db_session.scalar(select(func.count()).select_from(MessageModel)) == 0
 
 
 @pytest.mark.asyncio
