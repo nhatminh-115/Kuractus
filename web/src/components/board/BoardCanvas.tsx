@@ -22,6 +22,7 @@ import { buildMergedContinuation } from './contextActions';
 import { SmartEdge } from './SmartEdge';
 import { ApiError, api } from '../../services/api';
 import { projectExecutionGraph } from './executionProjection';
+import { layoutBoardNodes } from './autoLayout';
 import type { BoardSnapshot } from '../../hooks/useBoardHistory';
 
 const nodeTypes = { aura: AuraNodeCard };
@@ -147,6 +148,7 @@ interface BoardCanvasProps {
   seedEdges?: AuraFlowEdge[];
   showBranchLabels?: boolean;
   focusNodeId?: string | null;
+  focusRequestId?: number;
   onNodeFocus?: (messageId: string | null, node: AuraFlowNode) => void;
   onToast?: (title: string, detail?: string) => void;
   executionExpanded?: boolean;
@@ -182,7 +184,7 @@ function workspaceObjectWrite(node: AuraFlowNode) {
   };
 }
 
-export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes, seedEdges, showBranchLabels = true, focusNodeId, onNodeFocus, onToast, executionExpanded, workspaceProjectName = null, workspaceSessionIds = EMPTY_SESSION_IDS, workspaceGraphRevision = 0, onAskWithContext, onUseWorkspaceContext, onOpenBranch, onBranchChange }: BoardCanvasProps) {
+export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes, seedEdges, showBranchLabels = true, focusNodeId, focusRequestId = 0, onNodeFocus, onToast, executionExpanded, workspaceProjectName = null, workspaceSessionIds = EMPTY_SESSION_IDS, workspaceGraphRevision = 0, onAskWithContext, onUseWorkspaceContext, onOpenBranch, onBranchChange }: BoardCanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<AuraFlowNode>(seedNodes ?? initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<AuraFlowEdge>(seedEdges ?? initialEdges);
   const [executionNodes, setExecutionNodes] = useState<AuraFlowNode[]>([]);
@@ -213,6 +215,8 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
   const instanceRef = useRef<ReactFlowInstance<AuraFlowNode, AuraFlowEdge> | null>(null);
   const pendingInitialFit = useRef<ReactFlowInstance<AuraFlowNode, AuraFlowEdge> | null>(null);
   const focusNodeIdRef = useRef(focusNodeId);
+  const appliedFocusKey = useRef<string | null>(null);
+  const compactInitialFitKey = useRef<string | null>(null);
   const initialFitTimer = useRef<number | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const idRef = useRef(100);
@@ -389,11 +393,14 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
 
   useEffect(() => {
     if (!compact || !flowReady || !canvasSizeReady || !nodes.length) return;
+    const fitKey = `${boardKey}:${workspaceLoadVersion}`;
+    if (compactInitialFitKey.current === fitKey) return;
+    compactInitialFitKey.current = fitKey;
     const frame = window.requestAnimationFrame(() => {
       void instanceRef.current?.fitView({ padding: 0.2, duration: 0 });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [canvasSizeReady, compact, flowReady, nodes.length, workspaceLoadVersion]);
+  }, [boardKey, canvasSizeReady, compact, flowReady, nodes.length, workspaceLoadVersion]);
 
   const refreshRecentWorkspacePage = useCallback(async (fitView = true) => {
     if (!workspaceProjectName) return;
@@ -1440,20 +1447,14 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
   );
 
   const autoLayout = useCallback(() => {
+    const currentNodes = nodesRef.current;
+    if (currentNodes.length < 2) return;
     recordHistory();
-    const originals = new Map(initialNodes.map((node) => [node.id, node.position]));
-    let extraIndex = 0;
-    setNodes((current) =>
-      current.map((node) => {
-        const original = originals.get(node.id);
-        if (original) return { ...node, position: { ...original } };
-        const position = { x: 1900 + (extraIndex % 2) * 360, y: 150 + Math.floor(extraIndex / 2) * 190 };
-        extraIndex += 1;
-        return { ...node, position };
-      }),
-    );
-    requestAnimationFrame(() => instanceRef.current?.fitView({ padding: 0.16, duration: 450 }));
-    toast('Board re-laid out', 'Prototype layout reset to the curated branch arrangement.');
+    const nextNodes = layoutBoardNodes(currentNodes, edgesRef.current);
+    nodesRef.current = nextNodes;
+    setNodes(nextNodes);
+    requestAnimationFrame(() => instanceRef.current?.fitView({ padding: 0.2, duration: 450 }));
+    toast('Board layout optimized', `Arranged ${nextNodes.length} objects using their relationships and measured sizes. Existing content and links were preserved.`);
   }, [recordHistory, setNodes, toast]);
 
   const clearSelection = useCallback(() => {
@@ -1495,21 +1496,26 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
   }, [clearSelection, deleteEdges, redo, selectedEdges, toast, undo]);
 
   useEffect(() => {
-    if (!focusNodeId) return;
-    const node = nodes.find((item) => item.id === focusNodeId);
-    if (!node) return;
-    if (flowReady && canvasSizeReady && instanceRef.current) {
-      const width = node.measured?.width ?? 300;
-      const height = node.measured?.height ?? 130;
-      instanceRef.current.setCenter(node.position.x + width / 2, node.position.y + height / 2, {
-        zoom: compact ? 0.85 : 1,
-        duration: 450,
-      });
+    if (!focusNodeId) {
+      appliedFocusKey.current = null;
+      return;
     }
+    const requestKey = `${focusRequestId}:${workspaceLoadVersion}:${focusNodeId}`;
+    if (appliedFocusKey.current === requestKey) return;
+    const node = nodesRef.current.find((item) => item.id === focusNodeId);
+    if (!node || !flowReady || !canvasSizeReady || !instanceRef.current) return;
+
+    appliedFocusKey.current = requestKey;
+    const width = node.measured?.width ?? 300;
+    const height = node.measured?.height ?? 130;
+    instanceRef.current.setCenter(node.position.x + width / 2, node.position.y + height / 2, {
+      zoom: compact ? 0.85 : 1,
+      duration: 450,
+    });
     if (!node.selected) {
       setNodes((current) => current.map((item) => ({ ...item, selected: item.id === focusNodeId })));
     }
-  }, [canvasSizeReady, compact, focusNodeId, flowReady, nodes, setNodes]);
+  }, [canvasSizeReady, compact, focusNodeId, focusRequestId, flowReady, nodes, setNodes, workspaceLoadVersion]);
 
   return (
     <div ref={canvasRef} className={`board-canvas ${compact ? 'board-canvas--compact' : ''} ${inspectedNode ? 'board-canvas--inspector-open' : ''}`}>
