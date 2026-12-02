@@ -110,6 +110,28 @@ async def test_deepseek_retries_only_a_pre_send_connection_failure_and_records_i
     assert KEY not in json.dumps(result.provider_diagnostics)
 
 
+async def test_deepseek_records_httpx_stream_closed_without_leaking_exception_text():
+    class BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"choices":'
+            raise httpx.StreamClosed(f"{KEY} private stream detail")
+
+        async def aclose(self):
+            return None
+
+    async def api(request):
+        return httpx.Response(200, stream=BrokenStream(), headers={"x-request-id": "req-safe-stream-01"})
+
+    with pytest.raises(ProviderError) as error:
+        await deepseek(api).generate(ModelRequest(messages=[]))
+
+    diagnostic = error.value.details
+    assert diagnostic["phase"] == "response_body"
+    assert diagnostic["failure_kind"] == "response_stream"
+    assert diagnostic["transport_error_type"] == "StreamClosed"
+    assert KEY not in json.dumps(diagnostic)
+
+
 async def test_deepseek_distinguishes_response_body_stream_from_connection_failure():
     class DroppedBody(httpx.AsyncByteStream):
         async def __aiter__(self):
