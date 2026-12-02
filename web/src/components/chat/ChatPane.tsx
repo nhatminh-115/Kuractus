@@ -21,6 +21,7 @@ import type {
   ExecutionConstraints,
   ExecutionStep,
   ModelCatalog,
+  ReasoningEffort,
   ReasoningSelection,
 } from '../../types';
 import { ApprovalCard } from '../approvals/ApprovalCard';
@@ -240,11 +241,11 @@ export function ChatPane({
   const reasoningCeiling = selectedModelInfo?.reasoning_support;
   // DeepSeek exposes a real no-thinking mode through thinking: disabled.
   // Other providers do not share this wire contract, so do not advertise Instant for them.
-  const reasoningEfforts = selectedProviderId === 'deepseek'
-    ? ['instant', 'low', 'medium', 'high', 'max'] as const
-    : ['low', 'medium', 'high', 'max'] as const;
-  const supportedReasoning = reasoningCeiling && reasoningEfforts.includes(reasoningCeiling as typeof reasoningEfforts[number])
-    ? reasoningEfforts.slice(0, reasoningEfforts.indexOf(reasoningCeiling as typeof reasoningEfforts[number]) + 1)
+  const reasoningEfforts: readonly ReasoningEffort[] = selectedProviderId === 'deepseek'
+    ? ['instant', 'low', 'medium', 'high', 'max']
+    : ['low', 'medium', 'high', 'max'];
+  const supportedReasoning = reasoningCeiling && reasoningEfforts.includes(reasoningCeiling as ReasoningEffort)
+    ? reasoningEfforts.slice(0, reasoningEfforts.indexOf(reasoningCeiling as ReasoningEffort) + 1)
     : [];
   const reasoningOptions = [
     { value: 'auto', label: 'Auto', description: selectedModel ? 'Use the selected model’s default reasoning' : 'Use the default reasoning setting' },
