@@ -1502,9 +1502,14 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       return;
     }
     const requestKey = `${focusRequestId}:${workspaceLoadVersion}:${focusNodeId}`;
-    if (appliedFocusKey.current === requestKey) return;
     const node = nodesRef.current.find((item) => item.id === focusNodeId);
-    if (!node || !flowReady || !canvasSizeReady || !instanceRef.current) return;
+    if (!node) return;
+    if (appliedFocusKey.current === requestKey) return;
+
+    if (!node.selected) {
+      setNodes((current) => current.map((item) => ({ ...item, selected: item.id === focusNodeId })));
+    }
+    if (!flowReady || !canvasSizeReady || !instanceRef.current) return;
 
     appliedFocusKey.current = requestKey;
     const width = node.measured?.width ?? 300;
@@ -1513,9 +1518,6 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       zoom: compact ? 0.85 : 1,
       duration: 450,
     });
-    if (!node.selected) {
-      setNodes((current) => current.map((item) => ({ ...item, selected: item.id === focusNodeId })));
-    }
   }, [canvasSizeReady, compact, focusNodeId, focusRequestId, flowReady, nodes, setNodes, workspaceLoadVersion]);
 
   return (
