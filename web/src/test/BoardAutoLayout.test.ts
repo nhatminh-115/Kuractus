@@ -82,6 +82,21 @@ describe('Board automatic graph layout', () => {
     expectNoOverlaps(laidOut);
   });
 
+  it('reserves the wider footprint of unmeasured bridge and note cards', () => {
+    const bridge = {
+      ...makeNode('bridge', 0, 0),
+      measured: undefined,
+      data: { ...makeNode('bridge-data', 0, 0).data, kind: 'bridge' as const },
+    };
+    const answer = { ...makeNode('answer', 0, 0), measured: undefined };
+    const laidOut = layoutBoardNodes([bridge, answer], [makeEdge('bridge-answer', 'bridge', 'answer')]);
+    const laidOutBridge = laidOut.find((node) => node.id === 'bridge')!;
+    const laidOutAnswer = laidOut.find((node) => node.id === 'answer')!;
+
+    expect(laidOutAnswer.position.x - laidOutBridge.position.x).toBeGreaterThanOrEqual(325 + 176);
+    expectNoOverlaps(laidOut);
+  });
+
   it('keeps semantic cross-links from collapsing unrelated nodes into a hierarchy cycle', () => {
     const nodes = [makeNode('a', 0, 0), makeNode('b', 0, 0), makeNode('c', 0, 0), makeNode('d', 0, 0)];
     const edges = [
