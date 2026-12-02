@@ -690,21 +690,20 @@ describe('Persistent workspace graph Board projection', () => {
       .mockResolvedValueOnce(savedGraph)
       .mockRejectedValueOnce(new Error('offline during refresh'));
     vi.spyOn(api, 'attachWorkspaceSession').mockResolvedValue({ session_id: 'session-1', project_name: 'Kuractus Project' });
-    const createObject = vi.spyOn(api, 'createWorkspaceObject').mockResolvedValue({
-      ...savedGraph.objects[0], id: 'saved-branch', object_type: 'conversation_branch', title: 'Continue from this point…',
+    const createBranch = vi.spyOn(api, 'branchConversation').mockResolvedValue({
+      id: 'saved-branch', title: 'Branch of chat', project_name: 'Kuractus Project',
+      created_at: savedGraph.objects[0].created_at, updated_at: savedGraph.objects[0].updated_at,
     });
     const onToast = vi.fn();
     render(
       <ReactFlowProvider>
-        <BoardCanvas boardKey="branch-refresh-failure" seedNodes={[]} seedEdges={[]} branchRequest={{ nodeId: 'turn-1', nonce: 1 }} workspaceProjectName="Kuractus Project" workspaceSessionIds={['session-1']} onToast={onToast} />
+        <BoardCanvas boardKey="branch-refresh-failure" seedNodes={[]} seedEdges={[]} workspaceProjectName="Kuractus Project" workspaceSessionIds={['session-1']} onToast={onToast} />
       </ReactFlowProvider>,
     );
 
     await screen.findByText('Persistent answer');
-
-    await waitFor(() => expect(createObject).toHaveBeenCalledWith('Kuractus Project', expect.objectContaining({
-      object_type: 'conversation_branch', source_object_ids: ['turn-1'],
-    })));
+    fireEvent.click(screen.getByText('Branch from here'));
+    await waitFor(() => expect(createBranch).toHaveBeenCalledWith(savedGraph.objects[0].session_id, savedGraph.objects[0].source_message_id));
     await waitFor(() => expect(onToast).toHaveBeenCalledWith('Branch saved, but Board could not refresh', expect.anything()));
     expect(onToast).not.toHaveBeenCalledWith('Branch was not saved', expect.anything());
     expect(screen.getByTitle('Undo · Ctrl Z')).toBeDisabled();
@@ -873,57 +872,36 @@ describe('Persistent workspace graph Board projection', () => {
     await waitFor(() => expect(screen.queryByText('Layout not saved')).not.toBeInTheDocument());
   });
 
-  it('offers a live chat action on saved branches and restores the selected branch context', async () => {
+  it('opens the saved branch and deletes it without creating a branch on remount', async () => {
     const branchId = 'branch-object-1';
     const graph: WorkspaceGraph = {
       ...savedGraph,
       objects: [{
-        ...savedGraph.objects[0],
-        id: branchId,
-        session_id: null,
-        source_message_id: null,
-        object_type: 'conversation_branch',
-        created_by: 'user',
-        title: 'Continue after the handoff',
-        content: 'Saved branch point.',
+        ...savedGraph.objects[0], id: branchId, session_id: 'session-branch',
+        source_message_id: null, object_type: 'conversation_branch',
+        created_by: 'user', title: 'Continue after the handoff', content: 'Existing branch.',
       }],
     };
     vi.spyOn(api, 'fetchWorkspaceGraph').mockResolvedValue(graph);
-    const fetchBranchObjects = vi.spyOn(api, 'fetchWorkspaceObjectPage').mockResolvedValue({ objects: graph.objects, nextCursor: null });
     vi.spyOn(api, 'attachWorkspaceSession').mockResolvedValue({ session_id: 'session-branch', project_name: projects[0].name });
-
-    const onContinueBranch = vi.fn();
-    const { rerender, container } = render(
-      <ReactFlowProvider>
-        <BoardCanvas boardKey="branch-live-action" seedNodes={[]} seedEdges={[]} workspaceProjectName={projects[0].name} onUseWorkspaceContext={onContinueBranch} />
-      </ReactFlowProvider>,
-    );
-    expect(await screen.findByText('Continue after the handoff')).toBeInTheDocument();
-    const continueButton = [...container.querySelectorAll('[data-id="branch-object-1"] button')]
-      .find((button) => button.textContent?.includes('Continue in Chat'))!;
-    fireEvent.click(continueButton);
-    expect(onContinueBranch).toHaveBeenCalledWith(branchId);
-
-    const thread = {
-      id: 'branch-live-thread', projectId: projects[0].id, title: 'Continue after the handoff',
-      summary: 'Live backend session', updated: 'just now', messages: [], sessionId: 'session-branch',
-      source: 'live' as const, initialContextObjectIds: [branchId],
-    };
-    rerender(
-      <ProjectChatWorkspace
-        project={projects[0]} threads={[thread]} activeThreadId={thread.id} libraryItems={[]} notes={[]}
-        onSelectThread={() => {}} onNewThread={() => {}} onUpdateMessages={() => {}}
-        onContextObjectIdsChange={(_, ids) => onContinueBranch('selected:' + ids.join(','))}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Message context' }));
-    const context = await screen.findByRole('dialog', { name: 'Context' });
-    await waitFor(() => expect(fetchBranchObjects).toHaveBeenCalledWith(projects[0].name, null));
-    await waitFor(() => expect(context.querySelectorAll('.ai-context-item')).toHaveLength(1));
-    const contextItem = context.querySelector<HTMLButtonElement>('.ai-context-item')!;
-    await waitFor(() => expect(contextItem).toHaveAttribute('aria-pressed', 'true'));
-    fireEvent.click(contextItem);
-    expect(onContinueBranch).toHaveBeenLastCalledWith('selected:');
+    const create = vi.spyOn(api, 'branchConversation');
+    const remove = vi.spyOn(api, 'deleteWorkspaceObject').mockResolvedValue();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const open = vi.fn();
+    const updated = vi.fn();
+    const board = (key: string) => <ReactFlowProvider key={key}>
+      <BoardCanvas boardKey="branch-live-action" seedNodes={[]} seedEdges={[]} workspaceProjectName={projects[0].name}
+        onOpenBranch={open} onBranchChange={updated} />
+    </ReactFlowProvider>;
+    const { rerender } = render(board('first'));
+    fireEvent.click(await screen.findByText('Open branch conversation'));
+    expect(open).toHaveBeenCalledWith('session-branch');
+    rerender(board('second'));
+    fireEvent.click(await screen.findByText('Delete branch'));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith(projects[0].name, branchId, graph.objects[0].revision));
+    expect(updated).toHaveBeenCalledWith('session-branch');
+    await waitFor(() => expect(screen.queryByText('Continue after the handoff')).not.toBeInTheDocument());
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('offers a saved Context Set directly to a new live chat without mutating the set', async () => {

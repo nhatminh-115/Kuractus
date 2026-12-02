@@ -90,6 +90,7 @@ def test_alembic_upgrade_downgrade_cycle():
             "workspace_objects",
             "workspace_edges",
             "workspace_object_project_links",
+            "deepseek_message_state",
         }
         assert expected_tables.issubset(tables), f"Missing tables: {expected_tables - tables}"
 

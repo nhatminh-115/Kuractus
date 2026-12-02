@@ -10,6 +10,26 @@ const event = (event_type: string, payload: Record<string, unknown>): RunEvent =
 });
 
 describe('execution trace event projection', () => {
+  it('presents provider diagnostics without rendering the raw payload', () => {
+    const [step] = mapRunEventsToExecutionSteps([event('model_invocation', {
+      round: 3, provider: 'deepseek', model: 'deepseek-flash', status_code: 429,
+      phase: 'response_headers', category: 'rate_limit', failure_kind: 'http_status',
+      message: 'The provider rate limit was reached (HTTP 429).', duration_ms: 200,
+      timeout_ms: 500, retry_count: 0, provider_request_id: 'req-1234',
+      request_has_reasoning: true, messages_count: 14, tools_count: 15,
+      reasoning_content: 'Hidden fixture', api_key: 'Hidden key',
+    })]);
+    expect(step.status).toBe('failed');
+    expect(step.detail).toContain('HTTP 429');
+    expect(step.details).toEqual(expect.arrayContaining([
+      { label: 'Model round', value: '3' },
+      { label: 'Tool definitions', value: '15' },
+      { label: 'Reasoning present in request', value: 'Yes' },
+      { label: 'Provider request ID', value: 'req-1234' },
+    ]));
+    expect(JSON.stringify(step)).not.toContain('Hidden');
+  });
+
   it('uses the sanitized backend model and provider fields', () => {
     const [step] = mapRunEventsToExecutionSteps([
       event('model_selected', {
@@ -25,11 +45,11 @@ describe('execution trace event projection', () => {
     expect(step.label).toBe('Model selected');
     expect(step.detail).toContain('DeepSeek');
     expect(step.details).toEqual(expect.arrayContaining([
-      { label: 'Context window', value: '64,000 tokens' },
+      { label: 'Context window', value: `${(64000).toLocaleString()} tokens` },
       { label: 'Provider', value: 'DeepSeek' },
       { label: 'Selection reason', value: 'best capability match' },
       { label: 'Privacy boundary', value: 'cloud' },
-      { label: 'Estimated input', value: '1,200 tokens' },
+      { label: 'Estimated input', value: `${(1200).toLocaleString()} tokens` },
     ]));
   });
 
@@ -52,8 +72,8 @@ describe('execution trace event projection', () => {
 
     expect(step.detail).toContain('Included 6 of 9');
     expect(step.details).toEqual(expect.arrayContaining([
-      { label: 'Estimated context', value: '2,400 tokens' },
-      { label: 'Available budget', value: '8,000 tokens' },
+      { label: 'Estimated context', value: `${(2400).toLocaleString()} tokens` },
+      { label: 'Available budget', value: `${(8000).toLocaleString()} tokens` },
       { label: 'Included items', value: '6' },
       { label: 'Privacy requirement', value: 'local only' },
     ]));
@@ -105,12 +125,12 @@ describe('execution trace event projection', () => {
       }),
     ]);
 
-    expect(step.detail).toContain('1,125 tokens');
+    expect(step.detail).toContain(`${(1125).toLocaleString()} tokens`);
     expect(step.detail).toContain('820 ms');
     expect(step.details).toEqual(expect.arrayContaining([
-      { label: 'Input tokens', value: '1,100 tokens' },
+      { label: 'Input tokens', value: `${(1100).toLocaleString()} tokens` },
       { label: 'Output tokens', value: '25 tokens' },
-      { label: 'Total tokens', value: '1,125 tokens' },
+      { label: 'Total tokens', value: `${(1125).toLocaleString()} tokens` },
       { label: 'Duration', value: '820 ms' },
     ]));
   });

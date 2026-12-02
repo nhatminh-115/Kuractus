@@ -2,12 +2,36 @@ import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import App from '../App';
 import { mockSessionCreate } from './sessionFixtures';
-import { api } from '../services/api';
+import { api, ChatConnectionError } from '../services/api';
 
 describe('Live Chat and Backend Integration in v9.1 Shell', () => {
   beforeEach(() => {
     window.localStorage.clear();
     vi.restoreAllMocks();
+  });
+
+  it('keeps the original turn attached when a user reconnects manually', async () => {
+    global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) =>
+      Promise.resolve(mockSessionCreate(url, init) ?? { ok: true, json: async () => [] }));
+    const send = vi.spyOn(api, 'sendChat')
+      .mockRejectedValueOnce(new ChatConnectionError())
+      .mockResolvedValueOnce({
+        session_id: 'session', run_id: 'recovered-run', status: 'completed',
+        response: 'Recovered reply from the same turn.', tool_results: [],
+      });
+    await act(async () => { render(<App />); });
+    fireEvent.click(screen.getByTitle('Kuractus'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Conversations' }));
+    await act(async () => { fireEvent.click(screen.getByTitle('New chat')); });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Recover this message' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.click(reconnect);
+    expect(await screen.findByText('Recovered reply from the same turn.')).toBeInTheDocument();
+    expect(screen.getAllByText('Recover this message')).toHaveLength(1);
+    expect(send.mock.calls[0].slice(0, 9)).toEqual(send.mock.calls[1].slice(0, 9));
+    expect(send.mock.calls[1][9]?.reconnect).toBe(true);
   });
 
   it('requests durable cancellation for an active live turn and keeps the composer locked until completion', async () => {
@@ -407,7 +431,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     expect(screen.getByText(/Choose an eligible model or remove sensitive context/i)).toBeInTheDocument();
   });
 
-  it('sends a saved branch source with the first prompt without opening Context', async () => {
+  it('opens a persisted branch and sends the follow-up to its own session', async () => {
     let chatPayload: Record<string, unknown> | null = null;
     const branchId = 'branch-source-for-first-turn';
     const graph = {
@@ -420,7 +444,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
           created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z',
         },
         {
-          id: branchId, project_name: 'Stateful Architecture', session_id: null, source_message_id: null,
+          id: branchId, project_name: 'Stateful Architecture', session_id: 'branch-session', source_message_id: null,
           object_type: 'conversation_branch', created_by: 'user', title: 'Continue from the saved answer', content: '',
           metadata_json: {}, revision: 1,
           created_at: '2026-11-02T00:00:00Z', updated_at: '2026-11-02T00:00:00Z',
@@ -451,6 +475,19 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
       if (url.includes('/v1/workspace/projects/') && url.includes('/layout')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(graph.layout) });
       }
+      if (url.startsWith('/v1/sessions?')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve([{
+          id: 'branch-session', project_name: graph.project_name, title: 'Saved fork',
+          created_at: '2026-11-02T00:00:00Z', updated_at: '2026-11-02T00:00:00Z',
+        }]) });
+      }
+      if (url === '/v1/sessions/branch-session') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({
+          id: 'branch-session', project_name: graph.project_name, title: 'Saved fork',
+          created_at: '2026-11-02T00:00:00Z', updated_at: '2026-11-02T00:00:00Z',
+          messages: [{ id: 'snapshot-message', role: 'assistant', content: 'Inherited fork message', created_at: '2026-11-02T00:00:00Z' }],
+        }) });
+      }
       if (url.includes('/v1/chat')) {
         chatPayload = JSON.parse(String(init?.body));
         return Promise.resolve({ ok: true, json: () => Promise.resolve({ run_id: 'branch-context-run', session_id: 'branch-session', status: 'completed', response: 'Continued from the saved branch.', tool_results: [] }) });
@@ -473,11 +510,11 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
 
     expect(await screen.findByText('Continue from the saved answer')).toBeInTheDocument();
     const continueInChat = [...container.querySelectorAll(`[data-id="${branchId}"] button`)]
-      .find((button) => button.textContent?.includes('Continue in Chat'));
+      .find((button) => button.textContent?.includes('Open branch conversation'));
     expect(continueInChat).not.toBeNull();
     fireEvent.click(continueInChat!);
     const textarea = await screen.findByPlaceholderText(/Ask Kuractus in this chat…/i);
-    expect(screen.getByRole('button', { name: 'Message context' })).toHaveAttribute('title', 'Context · 1 included');
+    expect(await screen.findByText('Inherited fork message')).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Context' })).not.toBeInTheDocument();
     fireEvent.change(textarea, { target: { value: 'Continue this branch.' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send/i })); });
@@ -485,7 +522,8 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     await waitFor(() => expect(chatPayload).not.toBeNull());
     expect(chatPayload).toMatchObject({
       message: 'Continue this branch.',
-      context_object_ids: [branchId],
+      session_id: 'branch-session',
     });
+    expect(chatPayload).not.toHaveProperty('context_object_ids');
   });
 });

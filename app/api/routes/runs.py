@@ -230,11 +230,13 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
     if event_type == "context_window_blocked":
         return pick(payload, ("provider", "model", "estimated_input_tokens", "reserved_output_tokens", "context_window"))
     if event_type == "model_called":
-        safe = pick(payload, ("messages_count", "tools_count", "estimated_input_tokens", "context_window"))
+        safe = pick(payload, ("round", "messages_count", "tools_count", "estimated_input_tokens", "context_window"))
         decision = payload.get("routing_decision")
         if isinstance(decision, dict):
             safe["routing_decision"] = pick(decision, ("provider", "model", "reason"))
         return safe
+    if event_type == "model_invocation":
+        return sanitize_trace_payload(event_type, payload)
     if event_type == "model_response_received":
         safe = pick(payload, ("provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"))
         for key in ("prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"):

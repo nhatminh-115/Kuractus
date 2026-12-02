@@ -405,7 +405,6 @@ export default function App() {
   const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(params.get('focus'));
   const [selectedNode, setSelectedNode] = useState<AuraFlowNode | undefined>(() => isDesktopApp ? undefined : initialNodes.find((node) => node.id === params.get('focus')));
-  const [branchRequest, setBranchRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastTimers = useRef(new Map<number, number>());
   const toastKeys = useRef(new Set<string>());
@@ -828,14 +827,25 @@ export default function App() {
 
   useEffect(() => {
     if (!isDesktopApp) return;
+    const attempts = new Map<string, { runId: string; failures: number; retryAfter: number; polling: boolean }>();
     const pollBackgroundRuns = () => {
       const current = liveRunTracking.current;
+      for (const [threadId, attempt] of attempts) {
+        if (current.threadLiveStates[threadId]?.runId !== attempt.runId) attempts.delete(threadId);
+      }
       for (const [threadId, live] of Object.entries(current.threadLiveStates)) {
-        if (threadId === current.activeThreadId || !live.runId || !['running', 'cancellation_requested', 'resuming_routing'].includes(live.runStatus ?? '')) continue;
+        if (threadId === current.activeThreadId || !live.runId || live.connection === 'disconnected'
+          || !['running', 'cancellation_requested', 'resuming_routing'].includes(live.runStatus ?? '')) continue;
         const thread = current.chatThreads.find((candidate) => candidate.id === threadId && candidate.source === 'live' && candidate.sessionId);
         if (!thread?.sessionId) continue;
         const runId = live.runId;
+        const attempt = attempts.get(threadId) ?? { runId, failures: 0, retryAfter: 0, polling: false };
+        if (attempt.polling || Date.now() < attempt.retryAfter) continue;
+        attempt.polling = true;
+        attempts.set(threadId, attempt);
         void api.fetchSessionExecutionState(thread.sessionId, live.clientTurnId).then((execution) => {
+          attempt.failures = 0;
+          if (live.connection === 'reconnecting') patchThreadLive(threadId, { connection: null });
           if (execution.run_id !== runId || !['waiting_for_approval', 'completed', 'failed', 'cancelled'].includes(execution.run_status ?? '')) return;
           setThreadLiveStates((states) => {
             const existing = states[threadId];
@@ -852,13 +862,20 @@ export default function App() {
               },
             };
           });
-        }).catch(() => {});
+        }).catch((error) => {
+          if (liveRunTracking.current.threadLiveStates[threadId]?.runId !== runId) return;
+          attempt.failures += 1;
+          attempt.retryAfter = Date.now() + chatRecoveryDelay(attempt.failures);
+          patchThreadLive(threadId, {
+            connection: attempt.failures < 4 && isChatTransportError(error) ? 'reconnecting' : 'disconnected',
+          });
+        }).finally(() => { attempt.polling = false; });
       }
     };
     pollBackgroundRuns();
     const timer = window.setInterval(pollBackgroundRuns, 3000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [patchThreadLive]);
 
   useEffect(() => {
     if (isDesktopApp && runtimePhase !== 'ready') return;
@@ -1157,19 +1174,6 @@ export default function App() {
     const node = initialNodes.find((item) => item.id === target);
     if (node) setSelectedNode(node);
   }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, workspaceGraphProjectName]);
-
-  const handleBranchFromChat = useCallback((message: ChatMessage) => {
-    if (!activeProjectId || !activeProject) return;
-    const sourceNodeId = workspaceGraphProjectName && message.id
-      ? message.id
-      : activeProjectId === 'stateful' && message.nodeId && !message.nodeId.startsWith('runtime-')
-        ? message.nodeId
-        : projectRootNodeId();
-    openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: activeProjectId, mode: 'board' });
-    setFocusNodeId(sourceNodeId);
-    setBranchRequest({ nodeId: sourceNodeId, nonce: Date.now() });
-    pushToast('Branch point requested', workspaceGraphProjectName ? 'The Board will save a link from this persisted conversation turn.' : 'The Board opened at the nearest project turn.');
-  }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, pushToast, workspaceGraphProjectName]);
 
   const openAllConversations = useCallback(() => {
     setShowConversationList(true);
@@ -1823,6 +1827,53 @@ export default function App() {
     }
   }, [activeProject, chatThreads, openOrActivateTab, projectCatalog, pushToast]);
 
+  const openBranchConversation = useCallback(async (sessionId: string, sourceThreadId?: string) => {
+    const session = await api.fetchSession(sessionId);
+    const project = projectCatalog.find((item) => item.name === session.project_name);
+    if (session.project_name && !project) throw new Error('The branch project is unavailable.');
+    const thread = {
+      ...threadFromSession(session, project?.id ?? null),
+      messages: session.messages.map(hydrateSessionMessage),
+      messagesNextCursor: session.messages_next_cursor ?? null,
+    };
+    setChatThreads((current) => [thread, ...current.filter((item) => item.sessionId !== sessionId)]);
+    setActiveThreadByProject((current) => ({ ...current, [thread.projectId ?? STANDALONE_CONVERSATIONS]: thread.id }));
+    if (sourceThreadId) {
+      setConversationModelSettings((current) => current[thread.id] || !current[sourceThreadId]
+        ? current
+        : { ...current, [thread.id]: current[sourceThreadId] });
+    }
+    setShowConversationList(false);
+    setFocusedMessageId(null);
+    openOrActivateTab({
+      id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home',
+      surface: 'conversation', projectId: thread.projectId, mode: 'chat',
+    });
+  }, [openOrActivateTab, projectCatalog]);
+
+  const handleOpenBranch = useCallback((sessionId: string) => {
+    void openBranchConversation(sessionId).catch((error: unknown) => pushToast('Could not open branch', executionErrorText(error)));
+  }, [openBranchConversation, pushToast]);
+
+  const handleBranchFromChat = useCallback(async (message: ChatMessage) => {
+    if (!activeThread?.sessionId || !message.id) return;
+    try {
+      const branch = await api.branchConversation(activeThread.sessionId, message.id);
+      if (branch.project_name) notifyWorkspaceGraphChanged(branch.project_name);
+      refreshSessionCatalog();
+      await openBranchConversation(branch.id, activeThread.id);
+    } catch (error) {
+      pushToast('Could not open branch', executionErrorText(error));
+    }
+  }, [activeThread, notifyWorkspaceGraphChanged, openBranchConversation, pushToast, refreshSessionCatalog]);
+
+  const handleBoardBranchChange = useCallback((deletedSessionId?: string) => {
+    if (deletedSessionId) {
+      setChatThreads((current) => current.filter((thread) => thread.sessionId !== deletedSessionId));
+    }
+    refreshSessionCatalog();
+  }, [refreshSessionCatalog]);
+
   const openMemorySourceRun = useCallback(async (runId: string) => {
     try {
       const detail = await api.fetchRunDetails(runId);
@@ -2038,11 +2089,13 @@ export default function App() {
             return;
           }
           pendingChatTurns.current.delete(threadId);
-          patchThreadLive(threadId, { runStatus: 'failed', clientTurnId: null, connection: null });
+          const failedRunId = error instanceof ApiError && typeof error.details?.run_id === 'string' ? error.details.run_id : null;
+          patchThreadLive(threadId, { runId: failedRunId, runStatus: 'failed', clientTurnId: null, connection: null });
           updateThreadMessages(threadId, (messages) => [...messages, {
             id: `live-err-${turnId}`, role: 'assistant', branch: 'Root', nodeId: `live-err-node-${turnId}`,
-            content: `Error: ${executionErrorText(error)}`, timestamp: 'just now', status: 'Failed',
+            content: `Error: ${executionErrorText(error)}`, timestamp: 'just now', status: 'Failed', runId: failedRunId ?? undefined,
           }]);
+          if (failedRunId) void refreshInspectorData(threadId, failedRunId);
         } finally {
           busy = false;
         }
@@ -3760,7 +3813,8 @@ export default function App() {
               focusNodeId={focusNodeId}
               onNodeFocus={handleBoardNodeFocus}
               onToast={pushToast}
-              branchRequest={branchRequest}
+              onOpenBranch={handleOpenBranch}
+              onBranchChange={handleBoardBranchChange}
               executionExpanded={params.get('execution') === '1'}
               onAskWithContext={handleBoardAskWithContext}
               onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }}
@@ -3818,7 +3872,7 @@ export default function App() {
             </div>
             <div className="split-workspace__board">
               <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
-                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} branchRequest={branchRequest} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} />
+                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} />
               </Suspense>
             </div>
           </div>

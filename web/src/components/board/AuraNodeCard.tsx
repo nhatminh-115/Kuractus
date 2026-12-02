@@ -192,7 +192,7 @@ export function AuraNodeCard({ id, data, selected }: NodeProps<AuraFlowNode>) {
         </div>
       ) : null}
 
-      {data.kind === 'answer' ? (
+      {data.onBranch && (data.kind === 'answer' || data.workspaceObjectType === 'conversation_turn') ? (
         <div className="aura-node__actions nodrag nopan">
           <button type="button" onClick={() => data.onBranch?.(id)}>
             <GitBranch size={11} /> Branch from here
@@ -200,10 +200,16 @@ export function AuraNodeCard({ id, data, selected }: NodeProps<AuraFlowNode>) {
         </div>
       ) : null}
 
-      {(data.workspaceObjectType === 'conversation_branch' || data.workspaceObjectType === 'context_set') && data.onUseWorkspaceContext ? (
+      {data.workspaceObjectType === 'conversation_branch' ? (
+        <div className="aura-node__actions nodrag nopan">
+          {data.workspaceSessionId && data.onOpenBranch ? <button type="button" onClick={() => data.onOpenBranch?.(data.workspaceSessionId!)}><GitBranch size={11} /> Open branch conversation</button> : null}
+          {data.onDeleteBranch ? <button type="button" onClick={() => data.onDeleteBranch?.(id)}>Delete branch</button> : null}
+        </div>
+      ) : null}
+      {data.workspaceObjectType === 'context_set' && data.onUseWorkspaceContext ? (
         <div className="aura-node__actions nodrag nopan">
           <button type="button" onClick={() => data.onUseWorkspaceContext?.(id)}>
-            {data.workspaceObjectType === 'conversation_branch' ? <><GitBranch size={11} /> Continue in Chat</> : <>Use in Chat</>}
+            Use in Chat
           </button>
         </div>
       ) : null}

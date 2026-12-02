@@ -195,6 +195,7 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       addDetail(details, 'Model context window', formatTokens(payload.context_window));
       break;
     case 'model_called': {
+      addDetail(details, 'Model round', payload.round);
       addDetail(details, 'Messages sent', payload.messages_count);
       addDetail(details, 'Tools available', payload.tools_count);
       addDetail(details, 'Estimated input', formatTokens(payload.estimated_input_tokens));
@@ -207,6 +208,25 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       }
       break;
     }
+    case 'model_invocation':
+      addDetail(details, 'Model round', payload.round);
+      addDetail(details, 'Provider', friendlyProviderName(payload.provider));
+      addDetail(details, 'Model', modelName(payload.model));
+      addHumanized('Request phase', payload.phase);
+      addDetail(details, 'HTTP status', payload.status_code);
+      addHumanized('Error category', payload.category);
+      addDetail(details, 'Provider message', payload.message);
+      addDetail(details, 'Duration', formatDuration(payload.duration_ms));
+      addDetail(details, 'Timeout', formatDuration(payload.timeout_ms));
+      addDetail(details, 'Retries', payload.retry_count);
+      addDetail(details, 'Provider request ID', payload.provider_request_id);
+      addDetail(details, 'Messages sent', payload.messages_count);
+      addDetail(details, 'Tool definitions', payload.tools_count);
+      addDetail(details, 'Tool calls in request', payload.request_tool_calls);
+      addDetail(details, 'Tool calls in response', payload.response_tool_calls);
+      if (typeof payload.request_has_reasoning === 'boolean') addDetail(details, 'Reasoning present in request', payload.request_has_reasoning ? 'Yes' : 'No');
+      if (typeof payload.response_has_reasoning === 'boolean') addDetail(details, 'Reasoning present in response', payload.response_has_reasoning ? 'Yes' : 'No');
+      break;
     case 'model_response_received':
       addDetail(details, 'Provider', friendlyProviderName(payload.provider));
       addDetail(details, 'Model', modelName(payload.model));
@@ -264,7 +284,7 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       break;
   }
 
-  return details.slice(0, 8);
+  return eventType === 'model_invocation' ? details : details.slice(0, 8);
 }
 
 function buildStepSummary(eventType: string, payload: Payload, details: StepDetail[]): string {
@@ -323,6 +343,8 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
       const duration = formatDuration(payload.duration_ms);
       return [providerModel, tokens, duration].filter(Boolean).join(' · ') || 'Received a response from the model';
     }
+    case 'model_invocation':
+      return typeof payload.message === 'string' ? payload.message : 'Provider finished processing this invocation';
     case 'response_generated':
       return typeof payload.response_length === 'number' ? `Generated ${payload.response_length.toLocaleString()} characters` : 'Formatted the final response';
     case 'tool_requested':
@@ -373,6 +395,7 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
     const details = buildStepDetails(event.event_type, payload);
     const status = event.event_type.endsWith('_failed')
       || event.event_type === 'run_failed'
+      || (event.event_type === 'model_invocation' && typeof payload.failure_kind === 'string')
       || (event.event_type === 'tool_executed' && (
         payload.status === 'failed' || asRecord(payload.result)?.success === false
       ))
@@ -395,6 +418,7 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
       context_window_blocked: 'Context window check',
       model_called: 'Model request sent',
       model_response_received: 'Model response received',
+      model_invocation: 'Provider diagnostics',
       response_generated: 'Response generated',
       tool_requested: 'Tool requested',
       tool_executed: 'Tool executed',

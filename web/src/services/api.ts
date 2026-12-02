@@ -350,6 +350,14 @@ export const api = {
     await handleResponse(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }));
   },
 
+  async branchConversation(sessionId: string, messageId: string): Promise<SessionSummary> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/sessions/${encodeURIComponent(sessionId)}/branches`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_id: messageId }),
+    }));
+  },
+
   async fetchSessionExecutionState(sessionId: string, clientTurnId?: string | null): Promise<SessionExecutionState> {
     const query = clientTurnId ? `?client_turn_id=${encodeURIComponent(clientTurnId)}` : '';
     return handleResponse<SessionExecutionState>(await apiFetch(
@@ -967,7 +975,9 @@ export const api = {
       try {
         existing = await api.fetchChatTurn(sessionId, turnId);
       } catch (error) {
-        if (!isChatTransportError(error)) throw error;
+        // The first request may already be running. An authentication error
+        // stops automatic recovery, but the turn ID is still needed after sign-in.
+        if (!isChatTransportError(error)) throw new ChatConnectionError();
         continue;
       }
       if (existing) return existing;

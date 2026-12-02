@@ -103,6 +103,10 @@ def deepseek_fixture():
             assert payload["model"] == "deepseek-flash"
             assert payload["thinking"] == {"type": "disabled"}
             assert "reasoning_effort" not in payload
+            if payload["messages"][-1]["content"] == "Check compacted history":
+                history = [message["content"] for message in payload["messages"]]
+                assert sum(message.startswith("Earlier conversation excerpts") for message in history) == 1
+                assert not any(message.startswith("Long transcript 0:") for message in history)
             self.reply({"choices": [{"message": {"content": "Packaged DeepSeek mock reply."}}]})
 
         def log_message(self, *_):
@@ -197,13 +201,37 @@ def verify(sidecar: Path, root: Path):
             deepseek = next(entry for entry in catalog["providers"] if entry["id"] == "deepseek")
             assert deepseek["privacy_status"] == "cloud"
             assert [item["id"] for item in deepseek["models"]] == ["deepseek-flash", "deepseek-v4-pro"]
-            response, _ = request(base, "/v1/chat", "POST", {
+            turn = {
                 "session_id": "packaged-deepseek-fixture", "message": "Reply with a short sentence.",
                 "model_override": "deepseek:deepseek-flash", "reasoning_override": "instant",
-            })
+            }
+            response, _ = request(base, "/v1/chat", "POST", turn)
             assert response["status"] == "completed", response
             assert response["response"] == "Packaged DeepSeek mock reply.", response
+            path = f"/v1/sessions/{turn['session_id']}"
+            for index in range(8):
+                response, _ = request(base, "/v1/chat", "POST", dict(
+                    turn, message=f"Long transcript {index}: " + "Fixture context. " * 90,
+                    client_turn_id=f"packaged-turn-{index}",
+                ))
+                assert response["status"] == "completed", response
+            compacted, _ = request(base, f"{path}/context/compact", "POST")
+            assert compacted["availability"] == "compacted", compacted
+            assert compacted["after_estimated_tokens"] < compacted["before_estimated_tokens"]
+            transcript, _ = request(base, path)
+            earlier = transcript["messages"][1]
+            request(base, "/v1/chat", "POST", dict(turn, message="Check compacted history", client_turn_id="packaged-compact"))
+            recorded, _ = request(base, "/v1/chat/turns/packaged-deepseek-fixture/packaged-compact")
+            assert recorded["status"] == "completed"
+            branch_path = f"{path}/branches"
+            fork, _ = request(base, branch_path, "POST", {"message_id": earlier["id"]})
+            repeated_fork, _ = request(base, branch_path, "POST", {"message_id": earlier["id"]})
+            assert fork["id"] == repeated_fork["id"]
+            fork_detail, _ = request(base, f"/v1/sessions/{fork['id']}")
+            assert [message["content"] for message in fork_detail["messages"]] == [turn["message"], earlier["content"]]
+            request(base, f"/v1/sessions/{fork['id']}", "DELETE")
     print("Packaged DeepSeek model discovery and Instant inference verified with deterministic HTTP.")
+    print("Packaged turn recovery, context compaction and independent branch lifecycle verified.")
     print("Packaged restore verified: 3 snapshot sessions, 10 removed sessions, all pages, 2 clean restarts, safety backup retained.")
 
 

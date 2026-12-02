@@ -84,6 +84,7 @@ const providerPresets: Record<Exclude<ProviderType, 'unconfigured' | 'mock'>, { 
 
 export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onBackupRestored, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
+  const [bridgeUnavailable, setBridgeUnavailable] = useState(false);
   const [open, setOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'provider' | 'web-search' | 'desktop'>('desktop');
   const [busy, setBusy] = useState(false);
@@ -165,6 +166,8 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
   useEffect(() => {
     if (!isDesktop) return;
     let active = true;
+    let bridgeMisses = 0;
+    let timer: number | undefined;
     let unlistenOpen: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
     let unlistenDropRejected: (() => void) | undefined;
@@ -178,11 +181,22 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       }
     };
     const poll = async () => {
-      try { if (active) await refresh(); }
-      catch (cause) { if (active) setError(cause instanceof Error ? cause.message : String(cause)); }
+      if (!active) return;
+      try {
+        await refresh();
+        bridgeMisses = 0;
+        if (active) setBridgeUnavailable(false);
+      } catch {
+        bridgeMisses += 1;
+        if (active && bridgeMisses >= 2) setBridgeUnavailable(true);
+      } finally {
+        if (active) {
+          const delay = Math.min(2_000 * 2 ** bridgeMisses, 10_000);
+          timer = window.setTimeout(() => void poll(), delay);
+        }
+      }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 2_000);
     void listen('desktop:open-settings', () => { setSettingsSection('desktop'); setOpen(true); }).then((unlisten) => {
       unlistenOpen = unlisten;
       if (!active) unlisten();
@@ -200,7 +214,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     });
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
       unlistenOpen?.();
       unlistenDrop?.();
       unlistenDropRejected?.();
@@ -585,7 +599,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     } finally { setBusy(false); }
   };
 
-  const phase = snapshot?.phase ?? 'starting';
+  const phase = bridgeUnavailable ? 'reconnecting' : snapshot?.phase ?? 'starting';
   const phaseLabel = phase === 'ready' ? 'Connected' : phase === 'starting' ? 'Starting' : phase === 'stopping' ? 'Stopping' : phase === 'reconnecting' ? 'Reconnecting' : phase === 'degraded' ? 'Degraded' : phase === 'error' ? 'Needs attention' : 'Stopped';
   const StatusIcon = ['error', 'degraded', 'reconnecting'].includes(phase) ? CircleAlert : phase === 'ready' ? Activity : Database;
   const restartRuntime = !snapshot?.legacyDataDetected && ['ready', 'reconnecting', 'degraded'].includes(phase);
@@ -610,7 +624,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
             {notice ? <p role="status">{notice}</p> : null}
             {settingsSection === 'desktop' ? <>
             <div className={`desktop-runtime-summary desktop-runtime-summary--${phase}`}>
-              <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
+              <div><span className="desktop-runtime-summary__icon"><StatusIcon size={18} /></span><span><strong>{phaseLabel}</strong><small>{bridgeUnavailable ? 'Kuractus is retrying the desktop connection.' : snapshot?.message ?? 'Checking the local runtime…'}</small></span></div>
             </div>
             <div className="desktop-runtime-actions">
               <button className="primary-soft-button" type="button" disabled={busy || phase === 'starting' || phase === 'stopping' || snapshot?.legacyDataDetected} onClick={() => void start(restartRuntime)}>{busy || phase === 'starting' ? <RefreshCw size={15} className="desktop-spin" /> : <Activity size={15} />}{restartRuntime ? 'Restart runtime' : 'Start runtime'}</button>

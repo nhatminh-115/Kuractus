@@ -57,7 +57,7 @@ export function ConversationContextControls({ sessionId, runActive }: { sessionI
       <strong>Conversation history</strong>
       {status ? (
         <>
-          <p>{status.estimated_tokens.toLocaleString()} estimated tokens in conversation history</p>
+          <p>{status.estimated_tokens.toLocaleString()} estimated tokens in conversation text</p>
           {status.compacted_at && typeof status.before_estimated_tokens === 'number' && typeof status.after_estimated_tokens === 'number' ? (
             <p>Last compaction <strong>{status.before_estimated_tokens.toLocaleString()} → {status.after_estimated_tokens.toLocaleString()}</strong> estimated tokens</p>
           ) : null}

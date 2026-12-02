@@ -10,6 +10,7 @@ from app.core.settings import settings
 from app.models.base import ChatMessage, ModelRequest, RoutingContext, ToolCallRequest, ToolDefinition
 from app.models.discovery import ModelCatalogResponse, ModelDiscoveryService
 from app.models.openai_provider import OpenAICompatibleProvider
+from app.models.provider_diagnostics import sanitize_model_invocation
 from app.models.router import ModelRouter
 
 
@@ -68,15 +69,42 @@ async def test_deepseek_thinking_payload(effort, wire, thinking_enabled):
     assert SENTINEL not in repr(mask_sensitive_data({"details": {"reasoning_content": SENTINEL}}))
 
 
-@pytest.mark.parametrize(("status", "expected"), [(401, "status 401"), (429, "status 429"), (None, "timed out")])
-async def test_deepseek_failures_are_sanitized(status, expected):
+@pytest.mark.parametrize(("status", "category"), [
+    (401, "authentication"), (402, "billing"), (403, "forbidden"), (429, "rate_limit"),
+    (500, "upstream"), (503, "upstream"), (None, "timeout"),
+])
+async def test_deepseek_failures_are_sanitized(status, category):
     async def api(request):
         if status is None:
             raise httpx.ReadTimeout(f"{KEY} {SENTINEL}", request=request)
-        return httpx.Response(status, text=f"{KEY} {SENTINEL}")
-    with pytest.raises(ProviderError, match=expected) as failure:
+        return httpx.Response(status, text=f"{KEY} {SENTINEL}", headers={"x-request-id": "req-safe-01"})
+    with pytest.raises(ProviderError) as failure:
         await deepseek(api).generate(ModelRequest(messages=[]))
     assert KEY not in str(failure.value) and SENTINEL not in str(failure.value)
+    diagnostic = sanitize_model_invocation(failure.value.details)
+    assert diagnostic["category"] == category and diagnostic["retry_count"] == 0
+    assert diagnostic["duration_ms"] >= 0 and diagnostic["timeout_ms"] > 0
+    if status:
+        assert diagnostic["status_code"] == status and diagnostic["provider_request_id"] == "req-safe-01"
+    assert SENTINEL not in json.dumps(diagnostic) and KEY not in json.dumps(diagnostic)
+
+
+async def test_deepseek_distinguishes_response_body_stream_from_connection_failure():
+    class DroppedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"choices":'
+            raise httpx.ReadError(SENTINEL)
+
+    async def api(_):
+        return httpx.Response(200, stream=DroppedBody(), headers={"x-request-id": KEY})
+
+    with pytest.raises(ProviderError) as failure:
+        await deepseek(api).generate(ModelRequest(messages=[]))
+    diagnostic = sanitize_model_invocation(failure.value.details)
+    assert diagnostic["phase"] == "response_body"
+    assert diagnostic["category"] == "response_stream"
+    assert diagnostic["status_code"] == 200 and diagnostic["retry_count"] == 0
+    assert "provider_request_id" not in diagnostic
 
 
 @pytest.mark.parametrize("message", [

@@ -609,7 +609,10 @@ impl DesktopRuntime {
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !matches!(&inner.phase, RuntimePhase::Ready | RuntimePhase::Reconnecting | RuntimePhase::Degraded) {
+            if !matches!(
+                &inner.phase,
+                RuntimePhase::Ready | RuntimePhase::Reconnecting | RuntimePhase::Degraded
+            ) {
                 return;
             }
             (
@@ -1677,7 +1680,10 @@ fn request_ready() -> Result<bool, String> {
         .ok_or_else(|| "Incomplete API readiness response".to_string())?;
     let payload: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "Invalid API readiness response".to_string())?;
-    match (headers.split_whitespace().nth(1), payload["status"].as_str()) {
+    match (
+        headers.split_whitespace().nth(1),
+        payload["status"].as_str(),
+    ) {
         (Some("200"), Some("ready")) => Ok(true),
         (Some("503"), Some("not_ready")) => Ok(false),
         _ => Err("Unexpected API readiness response".into()),
@@ -1962,7 +1968,7 @@ pub async fn desktop_set_provider_mode(
     runtime.apply_preferences(preferences);
     if matches!(
         runtime.snapshot().phase,
-        RuntimePhase::Ready | RuntimePhase::Degraded
+        RuntimePhase::Ready | RuntimePhase::Reconnecting | RuntimePhase::Degraded
     ) {
         tauri::async_runtime::spawn_blocking(move || runtime.restart(&app))
             .await

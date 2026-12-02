@@ -88,6 +88,9 @@ export interface AuraNodeData extends Record<string, unknown> {
   onBridgeSection?: (id: string, key: 'conclusions' | 'observations' | 'failed' | 'artifacts' | 'constraints' | 'decisions', value: string) => void;
   onContinueMerge?: (id: string) => void;
   onUseWorkspaceContext?: (id: string) => void;
+  workspaceSessionId?: string;
+  onOpenBranch?: (sessionId: string) => void;
+  onDeleteBranch?: (id: string) => void;
 }
 
 export type AuraFlowNode = Node<AuraNodeData>;

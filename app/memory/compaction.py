@@ -28,6 +28,7 @@ ACTIVE_RUN_STATUSES = (
 class ContextCheckpoint(BaseModel):
     through_id: str
     through_created_at: datetime
+    through_run_id: str | None = None
     compacted_at: datetime
     compacted_messages: int
     excerpts: list[tuple[str, str]]
@@ -82,7 +83,8 @@ async def _summarize(
 ) -> ContextCheckpoint:
     history_order = (MessageModel.created_at, MessageModel.id)
     boundary = (await db.execute(
-        select(*history_order).where(*covered).order_by(*(col.desc() for col in history_order)).limit(1)
+        select(*history_order, MessageModel.metadata_json["run_id"].as_string().label("run_id"))
+        .where(*covered).order_by(*(col.desc() for col in history_order)).limit(1)
     )).one()
 
     privacy = prior.privacy_policy if prior else "public"
@@ -110,6 +112,7 @@ async def _summarize(
     checkpoint = ContextCheckpoint(
         through_id=boundary.id,
         through_created_at=boundary.created_at,
+        through_run_id=boundary.run_id,
         compacted_at=utc_now(),
         compacted_messages=(prior.compacted_messages if prior else 0) + eligible,
         excerpts=excerpts,

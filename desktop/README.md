@@ -85,6 +85,10 @@ These version numbers are separate:
 
 ## Build
 
+See [Conversation recovery and context](../docs/conversation-recovery.md) for
+manual compaction, independent branches and the provider diagnostics in the
+Execution Inspector.
+
 Windows CI builds the frozen Python sidecar and unsigned per-user NSIS
 installer. A local Windows build requires Python 3.12, Node 24, Rust stable,
 WebView2 and Visual Studio C++ Build Tools; Docker is not required to build or

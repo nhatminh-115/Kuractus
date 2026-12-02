@@ -20,6 +20,7 @@ import type {
   CapabilityProviderMetadata,
 } from '../../types';
 import { api } from '../../services/api';
+import { mapRunEventsToExecutionSteps } from '../../lib/executionEvents';
 
 export interface InspectorPanelProps {
   selectedNode?: AuraFlowNode;
@@ -71,6 +72,7 @@ const executionEventLabels: Record<string, string> = {
   fallback_blocked: 'Model needs your approval',
   model_called: 'Model response requested',
   model_response_received: 'Model response received',
+  model_invocation: 'Provider diagnostics',
 };
 const modelDecisionEvents = new Set(Object.keys(executionEventLabels));
 
@@ -395,6 +397,7 @@ export function InspectorPanel({
                       const evKey = ev.id || `event-${idx}`;
                       const isExpanded = Boolean(expandedEvents[evKey]);
                       const sanitizedModelDecision = modelDecisionEvents.has(ev.event_type);
+                      const invocation = ev.event_type === 'model_invocation' ? mapRunEventsToExecutionSteps([ev])[0]?.details : null;
                       return (
                         <div key={evKey} className="inspector-event-item" data-testid="run-event-item">
                           <div className="inspector-event-header">
@@ -403,6 +406,14 @@ export function InspectorPanel({
                               {ev.created_at ? new Date(ev.created_at).toLocaleTimeString() : ''}
                             </span>
                           </div>
+                          {invocation?.length ? (
+                            <details>
+                              <summary className="inspector-payload-toggle">View provider details</summary>
+                              <dl className="inspector-provider-details">
+                                {invocation.map((item) => <div className="inspector-row" key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
+                              </dl>
+                            </details>
+                          ) : null}
                           {ev.payload && Object.keys(ev.payload).length > 0 && !sanitizedModelDecision ? (
                             <>
                               <button

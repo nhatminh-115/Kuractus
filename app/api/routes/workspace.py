@@ -1498,6 +1498,13 @@ async def delete_workspace_object(
         return
     if item.created_by != "user" or item.object_type not in {"manual_note", "file_reference", "context_bridge", "context_set", "conversation_branch"}:
         raise HTTPException(status_code=409, detail="Only user-authored workspace objects can be deleted.")
+    if item.object_type == "conversation_branch" and item.session_id and (item.metadata_json or {}).get("fork_session_id"):
+        # Use the session lifecycle so the fork's messages, projected turns,
+        # layout entries and edges are removed in the same transaction.
+        from app.api.routes.sessions import delete_session
+
+        await delete_session(item.session_id, db)
+        return
     deleted = await db.execute(
         sa_delete(WorkspaceObjectModel).where(
             WorkspaceObjectModel.id == object_id,

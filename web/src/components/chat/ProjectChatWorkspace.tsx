@@ -368,6 +368,7 @@ export function ProjectChatWorkspace({
       <div className="project-chat-workspace__main">
         {activeThread ? (
           <ChatPane
+            key={activeThread.id}
             compact={compact}
             standalone={!activeThread.projectId && !activeThread.projectName}
             projectName={projectName ?? activeThread.projectName ?? 'Standalone conversation'}
@@ -393,7 +394,7 @@ export function ProjectChatWorkspace({
             focusedMessageId={focusedMessageId}
             onMessageFocus={onMessageFocus}
             onInspectMessage={onInspectMessage}
-            onBranchFromMessage={project ? onBranchFromMessage : undefined}
+            onBranchFromMessage={activeThread.sessionId ? onBranchFromMessage : undefined}
             onContextObjectFocus={onContextObjectFocus}
             onAttachRequest={project ? onAttachRequest : undefined}
             onSendMessage={onSendMessage}

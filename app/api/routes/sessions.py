@@ -1,9 +1,10 @@
 """Sessions inspection endpoint: GET /v1/sessions."""
 
 from typing import List, Optional
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,14 +17,102 @@ from app.api.schemas import (
     SessionSummaryResponse,
     SessionTitleUpdateRequest,
 )
-from app.db.models import ApprovalModel, MessageModel, RunEventModel, RunModel, RunStatus, SessionModel
+from app.db.models import (
+    ApprovalModel, DeepSeekMessageStateModel, MessageModel, RunEventModel, RunModel, RunStatus, SessionModel,
+    WorkspaceEdgeModel, WorkspaceLayoutModel, WorkspaceObjectModel,
+)
 from app.db.session import get_db
 from app.db.session_turns import lock_session_turns
 from app.artifacts import ArtifactRecord, artifact_ref, content_digest, owned_artifact
 from app.conversation_content import RichContent
-from app.memory.compaction import ConversationContextStatus, conversation_context
+from app.memory.compaction import ACTIVE_RUN_STATUSES, ConversationContextStatus, conversation_context
 
 router = APIRouter(prefix="/v1/sessions", tags=["Sessions"])
+
+
+class BranchRequest(BaseModel):
+    message_id: str = Field(min_length=1, max_length=36)
+
+
+@router.post("/{session_id}/branches", response_model=SessionSummaryResponse)
+async def branch_conversation(
+    session_id: str, body: BranchRequest, db: AsyncSession = Depends(get_db)
+) -> SessionSummaryResponse:
+    """Snapshot a saved conversation through one canonical message."""
+    if not await lock_session_turns(db, session_id):
+        raise HTTPException(status_code=404, detail="Source conversation not found.")
+    source = await db.get(SessionModel, session_id)
+    fork = await db.get(MessageModel, body.message_id)
+    if fork is None or fork.session_id != session_id or fork.role not in {"user", "assistant"}:
+        raise HTTPException(status_code=404, detail="Saved fork message not found in this conversation.")
+
+    branch_uuid = uuid5(NAMESPACE_URL, f"kuractus:branch:{session_id}:{fork.id}")
+    branch = await db.get(SessionModel, str(branch_uuid))
+    if branch is not None:
+        return SessionSummaryResponse.model_validate(branch, from_attributes=True)
+
+    branch = SessionModel(
+        id=str(branch_uuid), title=f"Branch of {source.title}"[:255], project_name=source.project_name,
+        routing_profile_id=source.routing_profile_id,
+        metadata_json={"fork_session_id": session_id, "fork_message_id": fork.id},
+    )
+    db.add(branch)
+    await db.flush()
+    history = await db.execute(
+        select(MessageModel, DeepSeekMessageStateModel.reasoning)
+        .outerjoin(DeepSeekMessageStateModel, DeepSeekMessageStateModel.message_id == MessageModel.id)
+        .where(
+            MessageModel.session_id == session_id,
+            or_(
+                MessageModel.created_at < fork.created_at,
+                and_(MessageModel.created_at == fork.created_at, MessageModel.id <= fork.id),
+            ),
+        )
+        .order_by(MessageModel.created_at, MessageModel.id)
+    )
+    continuation_states = []
+    for index, (message, reasoning) in enumerate(history):
+        # Keep stable chronology even when multiple source messages have the
+        # same timestamp. The ID suffix sorts snapshots in source order.
+        copied_id = str(UUID(hex=f"{branch_uuid.hex[:20]}{index:012x}"))
+        metadata = {}
+        source_metadata = message.metadata_json or {}
+        if "privacy_policy" in source_metadata:
+            metadata["privacy_policy"] = source_metadata["privacy_policy"]
+        rich = RichContent.from_metadata(message.metadata_json) if message.role == "assistant" else None
+        if rich:
+            # Workspace artifacts belong to the source run. Inline rich content
+            # remains visible; copied turns don't grant access to those files.
+            metadata["rich_content"] = rich.model_copy(update={"artifacts": []}).model_dump(mode="json")
+        db.add(MessageModel(
+            id=copied_id, session_id=branch.id, role=message.role, content=message.content,
+            token_count=message.token_count, metadata_json=metadata, created_at=message.created_at,
+        ))
+        if reasoning:
+            continuation_states.append(DeepSeekMessageStateModel(message_id=copied_id, reasoning=reasoning))
+    await db.flush()
+    db.add_all(continuation_states)
+
+    if branch.project_name:
+        marker = WorkspaceObjectModel(
+            id=str(uuid5(branch_uuid, "board-card")), project_name=branch.project_name,
+            session_id=branch.id, object_type="conversation_branch", created_by="user",
+            title=branch.title, content="Open this conversation to continue from the saved fork.",
+            metadata_json={"fork_session_id": session_id, "fork_message_id": fork.id},
+        )
+        db.add(marker)
+        await db.flush()
+        fork_object = await db.scalar(select(WorkspaceObjectModel.id).where(
+            WorkspaceObjectModel.source_message_id == fork.id,
+            WorkspaceObjectModel.project_name == branch.project_name,
+        ))
+        if fork_object:
+            db.add(WorkspaceEdgeModel(
+                project_name=branch.project_name, source_object_id=fork_object, target_object_id=marker.id,
+                relation_type="branches_to", edge_family="context", created_by="system",
+            ))
+    await db.commit()
+    return SessionSummaryResponse.model_validate(branch, from_attributes=True)
 
 
 @router.get("/{session_id}/context", response_model=ConversationContextStatus)
@@ -99,24 +188,33 @@ async def delete_session(
     session_id: str,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    session = await db.get(SessionModel, session_id)
-    if session is None:
+    if not await lock_session_turns(db, session_id):
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+    session = await db.get(SessionModel, session_id, populate_existing=True)
     active_run = await db.scalar(
         select(RunModel.id)
         .where(
             RunModel.session_id == session_id,
-            RunModel.status.in_([
-                RunStatus.CREATED.value,
-                RunStatus.RUNNING.value,
-                RunStatus.WAITING_FOR_APPROVAL.value,
-                RunStatus.WAITING_FOR_ROUTING_CONFIRMATION.value,
-            ]),
+            RunModel.status.in_(ACTIVE_RUN_STATUSES),
         )
         .limit(1)
     )
     if active_run is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This chat has an active run. Stop or finish it before deleting the chat.")
+    if session.project_name and (session.metadata_json or {}).get("fork_session_id"):
+        object_ids = set(await db.scalars(
+            select(WorkspaceObjectModel.id).where(WorkspaceObjectModel.session_id == session.id)
+        ))
+        layout = await db.get(WorkspaceLayoutModel, session.project_name, with_for_update=True)
+        if layout:
+            cleaned = {
+                key: {node: value for node, value in data.items() if node not in object_ids}
+                if key in {"positions", "densities"} and isinstance(data, dict) else data
+                for key, data in layout.layout_json.items()
+            }
+            if cleaned != layout.layout_json:
+                layout.layout_json = cleaned
+                layout.revision += 1
     await db.delete(session)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

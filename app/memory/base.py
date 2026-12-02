@@ -50,6 +50,7 @@ class MemoryService(ABC):
         metadata: Optional[Dict[str, Any]] = None,
         *,
         commit: bool = True,
+        deepseek_reasoning: str | None = None,
     ) -> MessageModel:
         """Persist a conversation message, optionally leaving commit to the caller."""
         pass

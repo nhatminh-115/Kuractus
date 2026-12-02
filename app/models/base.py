@@ -135,3 +135,4 @@ class ModelResponse(BaseModel):
     finish_reason: Literal["stop", "tool_calls", "length", "error"] = "stop"
     applied_reasoning: str | None = None
     reasoning_content: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    provider_diagnostics: dict = Field(default_factory=dict, exclude=True, repr=False)

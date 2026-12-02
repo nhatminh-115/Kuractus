@@ -495,7 +495,7 @@ export function ChatPane({
                         <ChevronRight size={12} />
                       </button>
                     ) : null}
-                    <button
+                    {onBranchFromMessage && message.id ? <button
                       className="message-action"
                       type="button"
                       onClick={(event) => {
@@ -504,7 +504,7 @@ export function ChatPane({
                       }}
                     >
                       <GitBranch size={12} /> Branch from here
-                    </button>
+                    </button> : null}
                   </div>
                 ) : null}
               </div>
@@ -514,6 +514,7 @@ export function ChatPane({
 
         {messageMenu ? <div className="chat-message-context-menu" role="menu" style={{ left: messageMenu.x, top: messageMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
           <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const message = messageMenu.message; setMessageMenu(null); onInspectMessage?.(message); }}>Inspect input, context &amp; run</button>
+          {onBranchFromMessage && messageMenu.message.id ? <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const message = messageMenu.message; setMessageMenu(null); onBranchFromMessage(message); }}>Branch from here</button> : null}
         </div> : null}
 
         {currentApproval ? (

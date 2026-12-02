@@ -31,6 +31,7 @@ def get_engine(database_url: str | None = None) -> AsyncEngine:
     engine = create_async_engine(
         url,
         echo=settings.DATABASE_ECHO,
+        hide_parameters=True,
         future=True,
         connect_args={"timeout": 5} if url.startswith("sqlite") else {},
     )

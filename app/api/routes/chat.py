@@ -7,7 +7,7 @@ import uuid
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,7 @@ from app.approvals.service import ApprovalService
 from app.core.logging import logger
 from app.db.models import (
     ApprovalModel,
+    DeepSeekMessageStateModel,
     DelegationModel,
     MessageModel,
     RoutingConfirmationModel,
@@ -131,7 +132,11 @@ async def _existing_chat_response(
         run_id=run.id,
         session_id=run.session_id,
         status=run.status,
-        response=run.final_response,
+        response=run.final_response or (
+            MODEL_PROVIDER_FAILURE_STORAGE_MESSAGE
+            if run.status == RunStatus.FAILED.value and run.error_message == MODEL_PROVIDER_FAILURE_STORAGE_MESSAGE
+            else None
+        ),
         approval_id=approval_id,
         routing_confirmation_id=confirmation.id if confirmation else None,
         proposed_provider=confirmation.proposed_provider if confirmation else None,
@@ -171,13 +176,17 @@ async def _close_pending_decisions_for_cancelled_run(db: AsyncSession, run_id: s
 
 async def _replace_cancelled_run_response(db: AsyncSession, session_id: str, run_id: str, response: str) -> None:
     """Keep a late cancellation response consistent with any already-persisted assistant turn."""
+    matching = (
+        MessageModel.session_id == session_id,
+        MessageModel.role == "assistant",
+        MessageModel.metadata_json["run_id"].as_string() == run_id,
+    )
+    await db.execute(delete(DeepSeekMessageStateModel).where(
+        DeepSeekMessageStateModel.message_id.in_(select(MessageModel.id).where(*matching))
+    ))
     await db.execute(
         update(MessageModel)
-        .where(
-            MessageModel.session_id == session_id,
-            MessageModel.role == "assistant",
-            MessageModel.metadata_json["run_id"].as_string() == run_id,
-        )
+        .where(*matching)
         .values(content=response)
     )
 
@@ -487,7 +496,7 @@ async def chat_endpoint(
     # 4. Construct initial state for LangGraph
     merged_metadata = dict(req.metadata or {})
     merged_metadata.pop("delegation_context", None)
-    merged_metadata["routing_context_dict"] = root_context.model_dump()
+    merged_metadata["routing_context_dict"] = root_context.model_dump(mode="json")
     merged_metadata["profile_id"] = profile.id
     merged_metadata["winning_scope"] = root_context.winning_scope
     merged_metadata["is_lock_all"] = root_context.is_lock_all
@@ -691,7 +700,7 @@ async def chat_endpoint(
             payload={"error_category": "provider_failure" if provider_failure else "graph_failure"},
         )
         if provider_failure:
-            safe_provider_details: dict[str, str | int] = {}
+            safe_provider_details: dict[str, str | int] = {"run_id": run_id}
             provider_label = "Model provider"
             if isinstance(e, ProviderError):
                 raw_details = e.details if isinstance(e.details, dict) else {}
@@ -701,7 +710,7 @@ async def chat_endpoint(
                     safe_provider_details["provider"] = str(provider)
                 status_code = raw_details.get("status_code")
                 failure_kind = raw_details.get("failure_kind")
-                if type(status_code) is int and 100 <= status_code <= 599:
+                if type(status_code) is int and 400 <= status_code <= 599:
                     safe_provider_details["status_code"] = status_code
                     if status_code in {400, 422}:
                         provider_message = f"{provider_label} rejected the inference request (HTTP {status_code}). The request format or one of its parameters may be unsupported."

@@ -55,6 +55,8 @@ class AgentState(TypedDict, total=False):
     public_web_tainted: bool
     rich_content: Dict[str, Any]
     deepseek_tool_state: DeepSeekToolState | None
+    deepseek_history: dict[str, str]
+    deepseek_final_reasoning: str | None
 
 
 def create_initial_agent_state(

@@ -62,7 +62,12 @@ async def serve() -> None:
         for message in body["messages"]:
             if message.get("tool_calls"):
                 assert message["reasoning_content"] == "private browser reasoning fixture"
-        completion = completions.popleft()
+        if body["messages"][-1]["content"] == "Recover this branch turn":
+            assert any(message.get("content", "").startswith("## Coroutine basics") for message in body["messages"])
+            assert not any("Concurrency comparison" in message.get("content", "") for message in body["messages"])
+            completion = ModelResponse(content="## Recovered branch response")
+        else:
+            completion = completions.popleft()
         response = {"content": completion.content, "reasoning_content": "private browser reasoning fixture"}
         if completion.tool_calls:
             response["tool_calls"] = [

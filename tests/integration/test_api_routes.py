@@ -139,7 +139,9 @@ async def test_chat_provider_failure_is_classified_and_redacted(
     })
 
     assert response.status_code == 502
-    assert response.json() == {
+    payload = response.json()
+    run_id = payload["details"].pop("run_id")
+    assert payload == {
         "error": "ModelProviderError",
         "code": "ModelProviderError",
         "message": "DeepSeek reports insufficient API balance or quota (HTTP 402).",
@@ -153,7 +155,7 @@ async def test_chat_provider_failure_is_classified_and_redacted(
         .where(RunModel.session_id == "provider-failure-session")
         .order_by(RunModel.created_at.desc(), RunModel.id.desc())
     )
-    assert run is not None
+    assert run is not None and run.id == run_id
     assert run.status == "failed"
     assert run.error_message == "Model provider request failed."
     assert "private runner diagnostic" not in run.error_message
