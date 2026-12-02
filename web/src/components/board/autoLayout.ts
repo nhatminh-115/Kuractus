@@ -187,6 +187,29 @@ function layoutComponent(
   const layerById = new Map<string, number>();
   for (const id of ids) layerById.set(id, groupLayer.get(groupByNode.get(id)!) ?? 0);
   const maxLayer = Math.max(0, ...layerById.values());
+  if (maxLayer === 0 && ids.length > 1) {
+    const orderedIds = [...ids].sort((a, b) => compareNodes(nodeById.get(a)!, nodeById.get(b)!));
+    const columnCount = Math.ceil(Math.sqrt(orderedIds.length));
+    const columns = Array.from({ length: columnCount }, () => [] as string[]);
+    orderedIds.forEach((id, index) => columns[index % columnCount].push(id));
+    const widths = columns.map((column) => Math.max(...column.map((id) => sizes.get(id)!.width)));
+    const heights = columns.map((column) => column.reduce((sum, id) => sum + sizes.get(id)!.height, 0) + Math.max(0, column.length - 1) * VERTICAL_GAP);
+    const boardHeight = Math.max(...heights);
+    const positions = new Map<string, { x: number; y: number }>();
+    let boardWidth = 0;
+
+    columns.forEach((column, columnIndex) => {
+      let y = (boardHeight - heights[columnIndex]) / 2;
+      for (const id of column) {
+        positions.set(id, { x: Math.round(boardWidth), y: Math.round(y) });
+        y += sizes.get(id)!.height + VERTICAL_GAP;
+      }
+      boardWidth += widths[columnIndex] + HORIZONTAL_GAP;
+    });
+
+    return { ids, positions, width: boardWidth - HORIZONTAL_GAP, height: boardHeight };
+  }
+
   const layers = new Map<number, string[]>();
   for (let layer = 0; layer <= maxLayer; layer += 1) layers.set(layer, []);
   for (const id of ids) layers.get(layerById.get(id)!)!.push(id);
@@ -270,10 +293,12 @@ export function layoutBoardNodes(nodes: AuraFlowNode[], edges: AuraFlowEdge[]): 
 
   for (const edge of edges) {
     if (!nodeById.has(edge.source) || !nodeById.has(edge.target) || edge.source === edge.target) continue;
-    outgoing.get(edge.source)!.add(edge.target);
-    incoming.get(edge.target)!.add(edge.source);
     neighbors.get(edge.source)!.add(edge.target);
     neighbors.get(edge.target)!.add(edge.source);
+    if (edge.data?.edgeKind === 'reply' || edge.data?.edgeKind == null) {
+      outgoing.get(edge.source)!.add(edge.target);
+      incoming.get(edge.target)!.add(edge.source);
+    }
   }
 
   const sizes = new Map(nodes.map((node) => [node.id, nodeSize(node)]));
