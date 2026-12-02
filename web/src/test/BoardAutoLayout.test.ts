@@ -97,6 +97,27 @@ describe('Board automatic graph layout', () => {
     expectNoOverlaps(laidOut);
   });
 
+  it('lays out context-flow and provenance edges in their directed order', () => {
+    const nodes = [
+      makeNode('source-a', 0, 0),
+      makeNode('source-b', 0, 0),
+      makeNode('context-bridge', 0, 0, 210),
+      makeNode('study-session', 0, 0),
+    ];
+    const edges = [
+      { ...makeEdge('a-bridge', 'source-a', 'context-bridge'), data: { edgeKind: 'context' as const, edgeFamily: 'context' as const } },
+      { ...makeEdge('b-bridge', 'source-b', 'context-bridge'), data: { edgeKind: 'context' as const, edgeFamily: 'context' as const } },
+      { ...makeEdge('bridge-study', 'context-bridge', 'study-session'), data: { edgeKind: 'semantic' as const, edgeFamily: 'provenance' as const } },
+    ];
+
+    const laidOut = layoutBoardNodes(nodes, edges);
+    const byId = new Map(laidOut.map((node) => [node.id, node]));
+    expect(byId.get('context-bridge')!.position.x).toBeGreaterThan(byId.get('source-a')!.position.x);
+    expect(byId.get('context-bridge')!.position.x).toBeGreaterThan(byId.get('source-b')!.position.x);
+    expect(byId.get('study-session')!.position.x).toBeGreaterThan(byId.get('context-bridge')!.position.x);
+    expectNoOverlaps(laidOut);
+  });
+
   it('keeps semantic cross-links from collapsing unrelated nodes into a hierarchy cycle', () => {
     const nodes = [makeNode('a', 0, 0), makeNode('b', 0, 0), makeNode('c', 0, 0), makeNode('d', 0, 0)];
     const edges = [
