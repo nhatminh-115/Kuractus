@@ -28,15 +28,29 @@ function compareNodes(a: AuraFlowNode, b: AuraFlowNode): number {
 
 function nodeSize(node: AuraFlowNode): NodeSize {
   const density = node.data.density;
+  const kind = node.data.kind;
   const bodyLength = typeof node.data.body === 'string' ? node.data.body.length : 0;
-  const maxLines = density === 'full' ? 12 : density === 'compact' ? 3 : 1;
-  const estimatedLines = Math.min(maxLines, Math.max(1, Math.ceil(bodyLength / 44)));
-  const minimumHeight = density === 'full' ? 190 : density === 'collapsed' ? 96 : 136;
+  const maxLines = density === 'full' ? 32 : density === 'compact' ? 3 : 1;
+  const estimatedLines = Math.min(maxLines, Math.max(1, Math.ceil(bodyLength / 38)));
+  const fallbackWidth = kind === 'bridge' ? 325
+    : kind === 'merge' ? 315
+      : kind === 'note' ? 287
+        : kind === 'paper' ? 280
+          : kind === 'execution' ? 205 : 296;
+  const kindMinimumHeight = kind === 'bridge'
+    ? density === 'full' ? 320 : density === 'compact' ? 220 : 100
+    : kind === 'merge'
+      ? density === 'full' ? 260 : density === 'compact' ? 180 : 96
+      : kind === 'note'
+        ? density === 'full' ? 220 : density === 'compact' ? 150 : 96
+        : kind === 'paper'
+          ? density === 'full' ? 210 : density === 'compact' ? 145 : 96
+          : density === 'full' ? 190 : density === 'collapsed' ? 96 : 136;
   return {
-    width: positive(node.measured?.width) ?? positive(node.width) ?? 296,
+    width: positive(node.measured?.width) ?? positive(node.width) ?? fallbackWidth,
     height: positive(node.measured?.height)
       ?? positive(node.height)
-      ?? Math.max(minimumHeight, 58 + estimatedLines * 18),
+      ?? Math.max(kindMinimumHeight, 58 + estimatedLines * 18),
   };
 }
 
