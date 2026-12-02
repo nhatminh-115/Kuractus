@@ -30,8 +30,10 @@ REQUEST_ID = re.compile(r"(?:[0-9a-fA-F-]{20,64}|(?:req|request|chatcmpl|ds)[_-]
 
 TRANSPORT_ERROR_TYPES = frozenset({
     "ConnectError", "ConnectTimeout", "ReadError", "ReadTimeout", "WriteError", "WriteTimeout",
-    "PoolTimeout", "RemoteProtocolError", "LocalProtocolError", "ProxyError", "NetworkError",
-    "CloseError", "UnsupportedProtocol", "DecodingError", "TooManyRedirects", "StreamError",
+    "PoolTimeout", "RemoteProtocolError", "LocalProtocolError", "ProtocolError", "ProxyError",
+    "NetworkError", "TransportError", "TimeoutException", "RequestError", "CloseError",
+    "UnsupportedProtocol", "DecodingError", "TooManyRedirects", "StreamError", "StreamClosed",
+    "StreamConsumed", "RequestNotRead", "ResponseNotRead",
 })
 
 
