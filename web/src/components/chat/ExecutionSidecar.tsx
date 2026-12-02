@@ -65,13 +65,13 @@ function ExecutionStepRow({ step, index, isLast }: { step: ExecutionStep; index:
           aria-label={canExpand ? `${expanded ? 'Hide' : 'Show'} details for ${step.label}` : undefined}
           onClick={() => setExpanded((value) => !value)}
         >
-          <div className="execution-step__heading">
+          <span className="execution-step__heading">
             <strong>{step.label}</strong>
             <span className="execution-step__meta">
               <small>{step.status}</small>
               {canExpand ? <ChevronRight size={13} className="execution-step__chevron" /> : null}
             </span>
-          </div>
+          </span>
           {step.detail ? <span>{step.detail}</span> : null}
         </button>
 
