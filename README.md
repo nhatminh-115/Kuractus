@@ -12,7 +12,7 @@
 </div>
 
 > [!WARNING]
-> 🚧 **Kuractus is under active development.** Features, interfaces, and architecture are still evolving; some functionality may be incomplete or change between releases.
+> **Kuractus is under active development.** Features, interfaces, and architecture are still evolving; some functionality may be incomplete or change between releases.
 
 ---
 
