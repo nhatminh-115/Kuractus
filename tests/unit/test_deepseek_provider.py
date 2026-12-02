@@ -86,7 +86,28 @@ async def test_deepseek_failures_are_sanitized(status, category):
     assert diagnostic["duration_ms"] >= 0 and diagnostic["timeout_ms"] > 0
     if status:
         assert diagnostic["status_code"] == status and diagnostic["provider_request_id"] == "req-safe-01"
+    else:
+        assert diagnostic["transport_error_type"] == "ReadTimeout"
     assert SENTINEL not in json.dumps(diagnostic) and KEY not in json.dumps(diagnostic)
+    assert "transport_error_type" not in sanitize_model_invocation({"transport_error_type": "UntrustedExceptionText"})
+
+
+async def test_deepseek_retries_only_a_pre_send_connection_failure_and_records_its_type():
+    attempts = 0
+
+    async def api(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError(f"{KEY} private transport detail", request=request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Recovered"}}]})
+
+    result = await deepseek(api).generate(ModelRequest(messages=[]))
+    assert attempts == 2
+    assert result.content == "Recovered"
+    assert result.provider_diagnostics["retry_count"] == 1
+    assert result.provider_diagnostics["transport_error_type"] == "ConnectError"
+    assert KEY not in json.dumps(result.provider_diagnostics)
 
 
 async def test_deepseek_distinguishes_response_body_stream_from_connection_failure():
@@ -103,6 +124,7 @@ async def test_deepseek_distinguishes_response_body_stream_from_connection_failu
     diagnostic = sanitize_model_invocation(failure.value.details)
     assert diagnostic["phase"] == "response_body"
     assert diagnostic["category"] == "response_stream"
+    assert diagnostic["transport_error_type"] == "ReadError"
     assert diagnostic["status_code"] == 200 and diagnostic["retry_count"] == 0
     assert "provider_request_id" not in diagnostic
 
