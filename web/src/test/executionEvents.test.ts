@@ -24,8 +24,8 @@ describe('execution trace event projection', () => {
 
     expect(step.label).toBe('Model selected');
     expect(step.detail).toContain('DeepSeek');
-    expect(step.detail).toContain('64,000 tokens');
     expect(step.details).toEqual(expect.arrayContaining([
+      { label: 'Context window', value: '64,000 tokens' },
       { label: 'Provider', value: 'DeepSeek' },
       { label: 'Selection reason', value: 'best capability match' },
       { label: 'Privacy boundary', value: 'cloud' },
