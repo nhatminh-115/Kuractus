@@ -1,272 +1,186 @@
-# Kuractus
-
-> **A persistent personal AI workspace and governed agent runtime for long-running knowledge work.**
-
-Kuractus brings a project-based workspace and a stateful AI execution runtime into one environment. It is designed for work that spans conversations and sessions: keeping project context connected, researching and organizing knowledge, producing useful artifacts, and delegating bounded tasks to models and tools without losing control of what the system can access or change.
-
-Rather than treating every chat as an isolated prompt, Kuractus connects conversations, selected context, workspace objects, research, notes, automations, and execution history into persistent state that can be inspected and recovered.
-
-The product is designed primarily as a **single-person desktop workspace**. The Windows Desktop app stores application data locally by default. Hosted model providers and external research services are supported, but local storage does not imply that every inference or search stays on-device; privacy and routing policy govern those boundaries.
-
----
-
-## What Kuractus brings together
-
-### A persistent workspace
-
-Kuractus organizes work around projects rather than isolated chat threads.
-
-- **Home and Projects** provide an entry point into ongoing work.
-- Each project brings together **Overview, Conversation, Board, Split, and Files** views.
-- Conversation and Board operate on the same persisted project conversation graph. A user can branch a conversation from a selected message and keep the branch independent from its source.
-- **Library** references and indexes material without silently moving the user's external files into a Kuractus-owned vault.
-- **Notes** preserve durable knowledge, while **Study** turns supported findings into sessions and reviewable learning cards.
-- **Automations** provide scheduled and event-triggered workflows with persistent run history.
-
-### Context that stays scoped and inspectable
-
-Kuractus does not treat the entire workspace as one prompt.
-
-- Project and session scope are resolved before a run starts.
-- The Context Compiler assembles bounded context from conversation history, memory, and explicitly selected or linked workspace objects.
-- Context selection observes privacy classifications, source scope, model context budgets, and provenance.
-- Context Bridges and context sets make deliberate handoffs between saved workspace material and a new run.
-- Manual context compaction can reduce the context sent on a later turn without deleting the original conversation transcript.
-
-### A governed agent runtime
-
-Kuractus uses a **single root orchestrator** to coordinate model reasoning, tool execution, and bounded specialist work.
-
-- A provider-neutral Model Router resolves model calls using routing profiles, provider capabilities, and execution constraints.
-- The root runtime can answer directly or follow an ordered plan that uses scoped tools and specialist child runs.
-- Coding and Research specialists inherit the parent run's scope and limits; they are not an unrestricted peer-agent swarm.
-- A capability registry and permission policy control which tools are available and under what conditions.
-- Consequential operations can pause for explicit approval and resume from the saved execution state.
-
-### Research, learning, and artifacts
-
-- Research workflows can combine public web search with scholarly discovery from sources such as Semantic Scholar and arXiv, with Crossref used for bibliographic metadata fallback.
-- Research artifacts preserve source, evidence, claim, and provenance relationships in the workspace.
-- Research Radar provides a read-only view over saved research objects.
-- Verified findings can feed Study sessions, reflections, and reviewable learning cards.
-- Conversations support rich Markdown, code, tables, charts, Mermaid diagrams, file previews, and saved document artifacts.
-
-### Durable automations and execution history
-
-- A transactional event outbox and persistent scheduler support one-shot, recurring, and webhook-triggered work.
-- Runs retain their status, trace events, approval state, and checkpointed execution state.
-- Interrupted work can be recovered or resumed where the run's state and operation allow it.
-- Chat retries use stable turn identity to avoid accidentally executing an already-admitted turn twice.
-- Stop requests are cooperative: an in-flight model or tool call may finish before the runtime observes cancellation.
-- The Inspector and Board Execution Graph expose operational progress and safe diagnostics without turning hidden model reasoning into telemetry.
+<div align="center">
+  <img src="desktop/src-tauri/icons/kuractus-icon.png" width="112" alt="Kuractus logo" />
+  <h1>Kuractus</h1>
+  <p><strong>Personal AI Workspace &amp; Governed Agent Runtime</strong></p>
+  <p>Carry work across projects, conversations and time — with persistent context and AI execution you can inspect and control.</p>
+  <p>
+    <img src="https://img.shields.io/badge/version-0.4.0-48d6b3?style=flat-square&labelColor=172327" alt="Version 0.4.0" />
+    <img src="https://img.shields.io/badge/desktop-Tauri%202-78bfff?style=flat-square&labelColor=172327" alt="Tauri 2 desktop" />
+    <img src="https://img.shields.io/badge/backend-FastAPI-48d6b3?style=flat-square&labelColor=172327" alt="FastAPI backend" />
+    <img src="https://img.shields.io/badge/orchestration-LangGraph-f0b15e?style=flat-square&labelColor=172327" alt="LangGraph orchestration" />
+  </p>
+</div>
 
 ---
 
-## Architecture overview
+Kuractus is a **persistent personal workspace with a stateful AI execution runtime at its core**. It brings projects, conversations, notes, research, learning material, files and automations into one connected environment.
 
-The diagram shows the main runtime boundaries and how workspace context, policy, tools, persistence, recovery, and observability interact. It is a conceptual map of the current implementation, not a sequence of every internal function call.
+Most chat interfaces treat each conversation as a temporary exchange. Kuractus is built around continuity: work should remain organized by project, useful context should be recoverable, and model-driven actions should operate within explicit boundaries.
+
+The Windows Desktop application stores workspace data locally by default. Model inference and external research can still use remote providers when the selected route and privacy policy allow them; *local storage does not mean every operation is on-device*.
+
+## Why Kuractus
+
+| Continuity | Control | Inspectability |
+| --- | --- | --- |
+| Projects, conversations, notes, context and execution history persist as connected workspace state. | Model routing, scoped capabilities, privacy constraints and approval gates define what an agent can do. | Checkpoints, run traces, recovery state and the Board Execution Graph make work observable. |
+
+## Workspace capabilities
+
+### Projects and conversations
+
+- Projects provide a persistent home for related conversations, files, notes, context and execution history.
+- Overview, Conversation, Board, Split and Files are different views over the same project workspace.
+- Conversation and Board share persisted conversation objects. Branching lets a user explore a direction without replacing the source thread.
+- Rich responses support Markdown, code, tables, charts, Mermaid diagrams, file previews and saved artifacts.
+
+### Context and memory
+
+- The Context Compiler assembles bounded context from conversation history, user and project memory, and selected or linked workspace objects.
+- Context is resolved against project scope, privacy classification, provenance and model token budgets before invocation.
+- Context Bridges and context sets support deliberate handoffs between saved workspace material and a new run.
+- Context compaction changes what is sent on a later turn; it does not delete or rewrite the original transcript.
+
+### Research and learning
+
+- Research can combine public web retrieval with academic discovery from sources such as Semantic Scholar and arXiv.
+- Research artifacts preserve source, evidence, claim and provenance relationships.
+- Verified findings can flow into Notes and Study sessions, with learning cards and review progress retained in the workspace.
+- Research Radar presents saved research objects; it does not invent evidence or silently rewrite the underlying artifacts.
+
+### Library, notes and automations
+
+- Library keeps references and indexes for imported or connected material. External files are not silently moved into a Kuractus-owned vault.
+- Notes preserve durable knowledge and can be linked to projects.
+- Automations support scheduled and webhook-triggered work through a persistent event outbox and scheduler.
+- Automation runs retain their origin, approval state, trace and execution history.
+
+---
+
+## Architecture at a glance
+
+The overview below shows the major system boundaries: the desktop workspace, context and governance layers, root orchestrator, integrations, persistence, recovery and observability.
+
+<p align="center">
+  <img src="docs/assets/architecture-overview.svg" alt="Kuractus architecture overview" width="100%" />
+</p>
+
+### The execution loop
+
+A single root LangGraph StateGraph coordinates model reasoning and tool-backed work. Simple requests can finish with a direct response; tool-backed tasks pass through capability and approval checks, then return their observations to the root runtime.
 
 ```mermaid
-flowchart TB
-  subgraph CONTEXT["MEMORY & CONTEXT"]
-    direction LR
-    History["Conversation history"]
-    Memory["User and project memory"]
-    WorkspaceGraph["Workspace Object Graph<br/>selected Board items · notes · context links"]
-    Compiler["Context Compiler<br/>scope · privacy · token budget · provenance"]
-    History --> Compiler
-    Memory --> Compiler
-    WorkspaceGraph --> Compiler
-  end
-
-  subgraph GOVERNANCE["MODEL ROUTING & EXECUTION POLICY"]
-    direction LR
-    Router["ModelRouter<br/>provider and model selection"]
-    Constraints["Run constraints<br/>privacy · local-only · project scope"]
-    Capabilities["Capability registry<br/>tool scope and permission policy"]
-    Approval["Approval service<br/>approve · reject · edit"]
-  end
-
-  subgraph INTEGRATIONS["TOOLS & SPECIALIST RUNTIMES"]
-    direction LR
-    WorkspaceTools["Workspace tools<br/>files · artifacts · workspace objects"]
-    MCP["Configured MCP servers"]
-    Research["Web search and academic research"]
-    Sandbox["Optional Docker execution sandbox"]
-    Specialists["Bounded Coding and Research<br/>specialist child runs"]
-  end
-
-  UI["React and TypeScript workspace<br/>packaged in the Tauri Desktop app"]
-  API["FastAPI application API"]
-  Tauri["Tauri desktop shell<br/>supervises the native Python sidecar"]
-
-  UI --> API
-  Tauri -. process lifecycle .-> API
-  API --> Load["load_context"]
-
-  subgraph CORE["DURABLE AGENT RUNTIME · LANGGRAPH STATEGRAPH"]
-    direction LR
-    Load --> Reason["reason<br/>model invocation"]
-    Reason --> Decision["route_decision"]
-    Decision -->|Direct response| Update["update_memory"]
-    Decision -->|Tool or specialist work| Execute["execute_tool"]
-    Execute --> Observe["observe"]
-    Observe -->|Continue the task| Reason
-    Observe -->|Complete the task| Update
-  end
-
-  Compiler --> Load
-  Reason -. selected provider .-> Router
-  Constraints -. constrain context and execution .-> Compiler
-  Capabilities -. authorize tool calls .-> Execute
-  Execute -->|Approval required| Approval
-  Approval -->|Resume the same run| Execute
-
-  Execute --> WorkspaceTools
-  Execute --> MCP
-  Execute --> Research
-  Execute --> Sandbox
-  Execute --> Specialists
-  WorkspaceTools --> Observe
-  MCP --> Observe
-  Research --> Observe
-  Sandbox --> Observe
-  Specialists --> Observe
-
-  subgraph DATA["APPLICATION DATA & WORKSPACE STORAGE"]
-    direction LR
-    AppDB["Application database<br/>SQLite on Windows Desktop<br/>PostgreSQL for server deployments"]
-    Checkpoints["Separate LangGraph checkpoint store<br/>SQLite"]
-    LibraryFiles["Library file storage<br/>Desktop app storage or browser IndexedDB"]
-    Scheduler["Transactional event outbox<br/>persistent scheduler and webhook events"]
-  end
-
-  Update --> AppDB
-  WorkspaceGraph <--> AppDB
-  API <--> Scheduler
-  CORE -. checkpointed run state .-> Checkpoints
-  Approval -. pending approval state .-> Checkpoints
-  WorkspaceGraph -. file references .-> LibraryFiles
-
-  subgraph OPERATIONS["RECOVERY & OBSERVABILITY"]
-    direction LR
-    Recovery["Recovery and continuation<br/>resume · retry · cooperative Stop"]
-    Trace["Run trace and safe diagnostics"]
-    Inspector["Inspector and Board<br/>Execution Graph"]
-  end
-
-  Execute --> Trace
-  Observe --> Trace
-  Update --> Trace
-  Checkpoints --> Recovery
-  Recovery --> API
-  Trace --> Inspector
-
-  classDef teal fill:#102d2a,stroke:#36b99a,color:#e8fff8,stroke-width:1.5px;
-  classDef amber fill:#332617,stroke:#e8a23a,color:#fff4df,stroke-width:1.5px;
-  classDef blue fill:#142b3b,stroke:#55b8ec,color:#eaf7ff,stroke-width:1.5px;
-  classDef neutral fill:#20282b,stroke:#83949a,color:#f0f4f5,stroke-width:1.2px;
-
-  class History,Memory,WorkspaceGraph,Compiler,AppDB,LibraryFiles teal;
-  class Router,Constraints,Capabilities,Approval,Reason,Decision,Execute,Update,Checkpoints amber;
-  class MCP,Research,Sandbox,Specialists,Trace,Inspector blue;
-  class UI,API,Tauri,Load,Observe,WorkspaceTools,Scheduler,Recovery neutral;
+flowchart LR
+    A[Incoming turn] --> B[Load scoped context]
+    B --> C[Reason and route]
+    C -->|Direct response| H[Persist outcome]
+    C -->|Tool-backed task| D[Policy and approval]
+    D --> E[Execute scoped capability]
+    E --> F[Observe result]
+    F -->|Continue| C
+    F -->|Complete| H
 ```
 
-### How a run progresses
+### Context compilation
 
-The root LangGraph StateGraph is built around a compact execution loop:
+Context is assembled from explicit workspace sources rather than treating the entire project as one unrestricted prompt.
 
-1. **Load context** — resolve the current conversation, project scope, selected workspace context, and effective constraints.
-2. **Reason** — invoke the selected model through the provider-neutral routing layer.
-3. **Route the result** — either produce a direct response or continue with a tool-backed or delegated task.
-4. **Execute under policy** — validate the requested capability and tool scope; pause for approval when required.
-5. **Observe** — record the tool result and determine whether the task needs another reasoning step.
-6. **Update and persist** — save the outcome, workspace changes, and run events.
+```mermaid
+flowchart LR
+    A[Conversation history] --> D[Context Compiler]
+    B[User and project memory] --> D
+    C[Selected workspace objects] --> D
+    D --> E[Scope and privacy filters]
+    E --> F[Provenance and token budget]
+    F --> G[Model input]
+```
 
-A direct answer can finish without a tool call. Tool-backed work loops from observation back to reasoning until the task is complete or the run reaches a blocked, failed, cancelled, or approval-paused state.
+### Tool and approval boundary
 
----
+The model can request a capability, but the runtime validates that request before execution. Approval-required actions pause the run and can resume from its saved state after a decision.
+
+```mermaid
+flowchart LR
+    A[Prepared tool request] --> B[Capability registry]
+    B --> C[Permission policy]
+    C -->|Allowed| E[Execute tool]
+    C -->|Approval required| D[Approval checkpoint]
+    D -->|Approved| E
+    D -->|Rejected| F[Return decision]
+    E --> G[Observe tool result]
+    G --> H[Root orchestrator]
+```
 
 ## Engineering foundations
 
 ### Orchestration and delegation
 
 - **LangGraph StateGraph** provides the root execution state machine and checkpoint integration.
-- The root orchestrator owns the effective project scope, privacy constraints, available capabilities, and final outcome.
-- Specialist runs are bounded children for work such as Coding and Research. They inherit the parent's execution boundaries and cannot recursively delegate.
-- Ordered task plans distinguish completed, pending, and blocked work. A tool-backed step is not treated as verified until its result has been observed.
+- The root orchestrator owns the effective project scope, privacy constraints, available capabilities and final outcome.
+- Coding and Research specialists are bounded child runs for focused work. They inherit parent limits and cannot recursively delegate.
+- A tool-backed step is not considered verified until its result has been observed by the run.
 
-### Context engineering and workspace graph
+### Model routing and execution governance
 
-- Workspace objects represent durable conversations, notes, context handoffs, context sets, branches, research artifacts, learning objects, and execution provenance where supported.
-- Explicit edges describe relationships and context flow. Board layout is stored separately from semantic relationships.
-- The Context Compiler applies project scope, explicit selection, privacy classification, source limits, and token budgets before model invocation.
-- A provenance manifest records which workspace objects informed a run.
-- Context compaction changes the context used by a later request; it does not rewrite or delete the original transcript.
-
-### Model routing and tool governance
-
-- Routing profiles can be resolved at system, project, and session scope, with per-message or temporary overrides where supported.
-- Provider capability metadata distinguishes supported, unsupported, and unknown capabilities. Autonomous tool use requires verified function-calling support.
-- Tools are registered with explicit capabilities and exposed only within the current runtime scope.
-- Unknown capabilities do not silently receive permission. High-risk operations and capabilities such as filesystem writes, shell execution, network access, and external side effects are subject to the approval policy.
+- Routing profiles can be resolved at system, project and session scope, with supported per-message or temporary overrides.
+- Provider metadata distinguishes supported, unsupported and unknown capabilities. Autonomous tool use requires verified function-calling support.
+- A capability registry exposes only tools available to the current runtime scope.
+- Permission policy and approval checks govern consequential operations, including filesystem writes, shell execution, network access and external side effects.
 - Local-only and confidential constraints are enforced at external provider boundaries, not merely displayed as UI preferences.
 
-### Durable state and recovery
+### Persistence and recovery
 
-- Windows Desktop stores application data in a local SQLite database and LangGraph checkpoints in a separate SQLite store.
-- PostgreSQL remains available for server deployments; semantic memory uses the corresponding SQLite or pgvector store.
-- Approval pauses preserve the run state so a decision can resume the same execution.
-- The event outbox and scheduler persist automation triggers and execution history.
-- Recovery, idempotent turn admission, and cooperative cancellation are designed for interruption as normal runtime conditions.
+| State | Current implementation |
+| --- | --- |
+| Application data | SQLite for Windows Desktop; PostgreSQL remains available for server deployments. |
+| Agent execution checkpoints | A separate SQLite-backed LangGraph checkpoint store. |
+| Library files | Desktop app-owned storage or browser IndexedDB, depending on the client. |
+| Automation events | Transactional event outbox and persistent scheduler. |
+| Run history | Persisted status, approval state, trace events and execution provenance. |
+
+Approval pauses preserve the run so a decision can resume the same execution. Recovery can retry or continue eligible interrupted runs. Stop is cooperative: an in-flight model or tool call may finish before the runtime observes cancellation, and completed side effects cannot be rolled back automatically.
 
 ### Isolation and privacy
 
 - Workspace file operations are confined to the configured workspace root.
-- The optional Docker sandbox runs code in a constrained container with a non-root user, a read-only root filesystem, disabled networking by default, and resource limits.
-- External MCP tools are discovered from configured servers, validated against their advertised schemas, and still pass through Kuractus capability and permission checks.
-- Research and web retrieval treat external content as untrusted reference data. Privacy policy can block external search or model routes before workspace content is sent.
-- Operational traces use sanitized payloads and safe provider diagnostics; raw credentials, provider response bodies, and hidden reasoning are not intended for telemetry.
-
----
+- The optional Docker sandbox is used for isolated code execution; it is not the normal Windows Desktop runtime or database container.
+- The default sandbox profile uses a non-root user, a read-only root filesystem, disabled networking and resource limits.
+- MCP tools are discovered from configured servers, validated against their advertised schemas, and still pass through Kuractus capability and permission checks.
+- Retrieved web content and tool output are treated as untrusted data. Privacy policy can block external search or model routes before workspace content is sent.
+- Operational traces use safe diagnostics; credentials, raw provider response bodies and hidden reasoning are not intended for telemetry.
 
 ## Technology
 
 | Layer | Technologies |
 | --- | --- |
 | Desktop application | Tauri 2, React, TypeScript |
-| Backend and API | Python, FastAPI, SQLAlchemy |
+| Backend and API | Python 3.12+, FastAPI, SQLAlchemy |
 | Agent orchestration | LangGraph StateGraph |
-| Application persistence | SQLite on Windows Desktop; PostgreSQL for server deployments |
-| Execution checkpoints | Separate SQLite-backed LangGraph checkpointer |
-| Context and retrieval | Workspace Object Graph, embedding providers, SQLite semantic retrieval, pgvector |
-| Tool integrations | Capability-scoped native tools, MCP, web search, academic research |
+| Application persistence | SQLite, PostgreSQL |
+| Execution checkpoints | LangGraph SQLite checkpointer |
+| Context and retrieval | Workspace Object Graph, embeddings, SQLite semantic retrieval, pgvector |
+| Tool integrations | Native capability-scoped tools, MCP, web search, academic research |
 | Isolated execution | Optional Docker sandbox |
-| Frontend build and testing | Vite, TypeScript, Vitest |
+| Frontend build and tests | Vite, TypeScript, Vitest |
 
----
-
-## Repository structure
+## Repository map
 
 | Path | Responsibility |
 | --- | --- |
-| `app/` | Backend API, orchestration, model routing, memory, tools, approvals, events, research, sandbox, and observability |
-| `web/` | React workspace UI, Conversation, Board, Library, Notes, Study, Automations, and project views |
+| `app/` | API, orchestration, model routing, memory, tools, approvals, events, research, sandbox and observability |
+| `web/` | React workspace UI, projects, Conversation, Board, Library, Notes, Study and Automations |
 | `desktop/` | Tauri desktop shell and native Python sidecar lifecycle |
-| `docs/` | Product direction, current architecture, design decisions, and capability documentation |
-| `tests/` | Backend, frontend, integration, recovery, and end-to-end verification |
-
----
+| `docs/` | Product direction, architecture, design decisions and capability documentation |
+| `tests/` | Backend, frontend, integration, recovery and end-to-end verification |
 
 ## Further documentation
 
 - [Product vision and personal workspace roadmap](docs/PRODUCT_VISION_AND_V1_ROADMAP.md)
 - [Current runtime architecture](docs/architecture/current-runtime.md)
-- [Rich responses, artifacts, and Web Search](docs/rich-responses-and-web-search.md)
+- [Rich responses, artifacts and Web Search](docs/rich-responses-and-web-search.md)
 - [Architecture decision records](docs/architecture/adr/)
 - [Live dogfooding and acceptance notes](docs/dogfooding.md)
 
 ---
 
-Kuractus is an actively developed personal software project. The README describes the current repository architecture and product surfaces; implementation-level contracts and operational procedures remain in the linked documentation.
+<p align="center"><sub>Kuractus is an actively developed personal software project. This README describes the current repository architecture; detailed operational contracts and release acceptance status live in the linked documentation.</sub></p>
