@@ -310,6 +310,7 @@ export function layoutBoardNodes(nodes: AuraFlowNode[], edges: AuraFlowEdge[]): 
     neighbors.get(edge.source)!.add(edge.target);
     neighbors.get(edge.target)!.add(edge.source);
     const directionalFlow = edge.data?.edgeKind === 'reply'
+      || edge.data?.edgeKind === 'context'
       || edge.data?.edgeFamily === 'context'
       || edge.data?.edgeFamily === 'provenance'
       || edge.data?.edgeKind == null;
