@@ -12,7 +12,9 @@ from app.core.settings import settings
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.router import ModelRouter, model_router
-from app.models.wire_capabilities import local_endpoint, openai_compatible_settings, reasoning_support, tool_support
+from app.models.wire_capabilities import (
+    DEEPSEEK_CONTEXT_WINDOW, DEEPSEEK_MODELS, local_endpoint, openai_compatible_settings, reasoning_support, tool_support,
+)
 from app.models.routing_policy import ProviderMetadata
 
 _SENSITIVE_PROVIDER_URL_QUERY_NAMES = {
@@ -346,8 +348,8 @@ class ModelDiscoveryService:
 
     def get_cloud_openai(self) -> ProviderEntry:
         """Construct the configured OpenAI-compatible provider entry without exposing credentials."""
-        provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "local"} else "openai"
-        provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "local": "Local"}[provider_id]
+        provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "deepseek", "local"} else "openai"
+        provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "deepseek": "DeepSeek", "local": "Local"}[provider_id]
         local = provider_id == "local"
         base_url, default_model, api_key = openai_compatible_settings(provider_id)
         is_configured = bool((api_key and api_key.strip()) or local)
@@ -381,10 +383,10 @@ class ModelDiscoveryService:
 
     async def discover_cloud_openai(self, timeout: float = 8.0) -> ProviderEntry:
         """Verify the configured cloud endpoint and expose only models it reports."""
-        provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "local"} else "openai"
-        provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "local": "Local"}[provider_id]
+        provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "deepseek", "local"} else "openai"
+        provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "deepseek": "DeepSeek", "local": "Local"}[provider_id]
         local = provider_id == "local"
-        base_url, _default_model, key = openai_compatible_settings(provider_id)
+        base_url, default_model, key = openai_compatible_settings(provider_id)
         base_url = base_url.rstrip("/")
         api_key = (key or "").strip()
         if not api_key and not local:
@@ -413,16 +415,20 @@ class ModelDiscoveryService:
                     if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS or model_id in seen:
                         continue
                     seen.add(model_id)
-                    models.append(ModelEntry(
-                        id=model_id,
-                        label=model_id,
-                        capabilities=["general"],
-                        tool_support=tool_support(provider_id, model_id),
-                        reasoning_support=reasoning_support(provider_id, model_id),
-                    ))
+                    models.append(
+                        self._deepseek_entry(model_id, raw_model) if provider_id == "deepseek" else ModelEntry(
+                            id=model_id,
+                            label=model_id,
+                            capabilities=["general"],
+                            tool_support=tool_support(provider_id, model_id),
+                            reasoning_support=reasoning_support(provider_id, model_id),
+                        )
+                    )
         except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
             logger.info("Configured cloud model discovery failed (%s).", type(exc).__name__)
 
+        if provider_id == "deepseek":
+            models.sort(key=lambda model: (model.id != default_model, model.id != "deepseek-flash"))
         return ProviderEntry(
             id=provider_id,
             label=provider_label,
@@ -431,6 +437,27 @@ class ModelDiscoveryService:
             base_url=base_url,
             models=models,
             privacy_status="local" if local and local_endpoint(base_url) else "cloud",
+        )
+
+    @staticmethod
+    def _deepseek_entry(model_id: str, raw_model: dict[str, Any]) -> ModelEntry:
+        name = raw_model.get("name")
+        context_window = raw_model.get("context_window")
+        if type(context_window) is not int or context_window <= 0:
+            context_window = DEEPSEEK_CONTEXT_WINDOW if model_id in DEEPSEEK_MODELS else None
+        reasoning = reasoning_support("deepseek", model_id)
+        effort = raw_model.get("effort")
+        levels = effort.get("supported_levels") if isinstance(effort, dict) else None
+        if isinstance(levels, list):
+            reasoning = next((level for level in ("max", "high", "low") if level in levels), reasoning)
+        tools = extract_runtime_tool_capability(raw_model) or tool_support("deepseek", model_id)
+        return ModelEntry(
+            id=model_id,
+            label=name[:MAX_MODEL_ID_CHARS] if isinstance(name, str) and name else model_id,
+            capabilities=["general", "code", "reasoning", "research"] if model_id in DEEPSEEK_MODELS else ["general"],
+            context_window=context_window,
+            tool_support=tools,
+            reasoning_support=reasoning,
         )
 
     async def discover_anthropic(self, timeout: float = 8.0) -> ProviderEntry:
@@ -586,7 +613,7 @@ class ModelDiscoveryService:
                 )
                 logger.info(f"Registered local LM Studio provider with {len(p.models)} models")
 
-            elif p.id in {"openai", "gemini", "local"} and p.available and p.models:
+            elif p.id in {"openai", "gemini", "deepseek", "local"} and p.available and p.models:
                 is_local = p.id == "local"
                 prov = OpenAICompatibleProvider(
                     provider_name=p.id,
@@ -605,9 +632,9 @@ class ModelDiscoveryService:
                         latency_class="low" if is_local else "medium",
                         default_model=p.models[0].id,
                         models=[model.id for model in p.models],
-                        allow_arbitrary_models=True,
+                        allow_arbitrary_models=p.id != "deepseek",
                         tool_support=tool_support_map,
-                        reasoning_support={model.id: reasoning_support(p.id, model.id) for model in p.models},
+                        reasoning_support={model.id: model.reasoning_support for model in p.models},
                         model_context_windows={model.id: model.context_window for model in p.models if model.context_window is not None},
                     ),
                 )

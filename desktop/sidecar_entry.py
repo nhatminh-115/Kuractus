@@ -164,6 +164,13 @@ async def serve(host: str, port: int) -> None:
     if os.environ.get("RESEARCH_PROVIDER_MODE") != "live":
         os.environ["RESEARCH_PROVIDER_MODE"] = "offline"
     import uvicorn
+    from app.core.settings import settings
+
+    # Read the credential from the parent-supplied environment once. MCP
+    # interpolation and subprocesses must never gain access to it.
+    if os.environ.pop("TAVILY_API_KEY", None) is None:
+        settings.TAVILY_API_KEY = None
+
     from app.api.server import app
 
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info", access_log=False))

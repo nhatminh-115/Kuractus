@@ -71,6 +71,6 @@ async def test_http_failure_does_not_raise_provider_response_body(monkeypatch):
         await provider.generate(request)
 
     assert str(error.value) == "Provider ollama returned status 503."
-    assert error.value.details == {"status_code": 503}
+    assert error.value.details == {"provider": "ollama", "status_code": 503}
     assert diagnostic not in str(error.value.details)
 

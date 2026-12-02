@@ -39,6 +39,7 @@ async def test_tavily_basic_search_normalizes_and_deduplicates():
         assert body["search_depth"] == "basic"
         assert body["time_range"] == "month"
         assert body["include_domains"] == ["python.org"]
+        assert body["include_domains_mode"] == "restrict"
         assert body["max_results"] == 3 and body["include_answer"] is False
         assert body["include_published_date"] is True
         return httpx.Response(200, json={"results": [
@@ -60,7 +61,30 @@ async def test_tavily_basic_search_normalizes_and_deduplicates():
     assert second.published_date is None
 
 
-@pytest.mark.parametrize(("status", "code"), [(429, "rate_limited"), (432, "rate_limited"), (401, "provider_unavailable"), (302, "provider_unavailable"), (503, "provider_unavailable")])
+async def test_tavily_unrestricted_search_omits_domain_filter_mode():
+    def handler(request):
+        body = json.loads(request.content)
+        assert body["query"] == "NASA Voyager mission"
+        assert "include_domains" not in body
+        assert "include_domains_mode" not in body
+        return httpx.Response(200, json={"results": []})
+
+    adapter = TavilySearch("placeholder", transport=httpx.MockTransport(handler))
+    assert await adapter.search(SearchQuery(query="NASA Voyager mission", limit=1)) == []
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (429, "rate_limited"),
+    (432, "quota_exceeded"),
+    (433, "quota_exceeded"),
+    (434, "plan_unavailable"),
+    (401, "invalid_credentials"),
+    (403, "invalid_credentials"),
+    (400, "invalid_request"),
+    (422, "invalid_request"),
+    (302, "provider_unavailable"),
+    (503, "upstream_error"),
+])
 async def test_tavily_returns_bounded_failure_and_never_follows_redirects(status, code):
     def handler(request):
         return httpx.Response(status, headers={"location": "https://www.python.org"}, text="should not appear")

@@ -21,6 +21,7 @@ import type {
   ExecutionConstraints,
   ExecutionStep,
   ModelCatalog,
+  ReasoningEffort,
   ReasoningSelection,
 } from '../../types';
 import { ApprovalCard } from '../approvals/ApprovalCard';
@@ -245,16 +246,22 @@ export function ChatPane({
     || !selectedModelInfo
     || selectedModelInfo.reasoning_support === 'unknown';
   const reasoningCeiling = selectedModelInfo?.reasoning_support;
-  const reasoningEfforts = ['low', 'medium', 'high', 'max'] as const;
-  const supportedReasoning = reasoningCeiling && reasoningEfforts.includes(reasoningCeiling as typeof reasoningEfforts[number])
-    ? reasoningEfforts.slice(0, reasoningEfforts.indexOf(reasoningCeiling as typeof reasoningEfforts[number]) + 1)
+  // DeepSeek exposes a real no-thinking mode through thinking: disabled.
+  // Other providers do not share this wire contract, so do not advertise Instant for them.
+  const reasoningEfforts: readonly ReasoningEffort[] = selectedProviderId === 'deepseek'
+    ? ['instant', 'low', 'medium', 'high', 'max']
+    : ['low', 'medium', 'high', 'max'];
+  const supportedReasoning = reasoningCeiling && reasoningEfforts.includes(reasoningCeiling as ReasoningEffort)
+    ? reasoningEfforts.slice(0, reasoningEfforts.indexOf(reasoningCeiling as ReasoningEffort) + 1)
     : [];
   const reasoningOptions = [
     { value: 'auto', label: 'Auto', description: selectedModel ? 'Use the selected model’s default reasoning' : 'Use the default reasoning setting' },
     ...supportedReasoning.map((value) => ({
       value,
       label: value[0].toUpperCase() + value.slice(1),
-      description: value === 'max' ? 'Use maximum reasoning effort' : `Use ${value} reasoning effort`,
+      description: value === 'instant'
+        ? 'Disable DeepSeek thinking for the fastest response'
+        : value === 'max' ? 'Use maximum reasoning effort' : `Use ${value} reasoning effort`,
     })),
   ];
 

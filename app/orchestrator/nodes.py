@@ -173,6 +173,8 @@ def _build_model_messages(
                 len(state_messages),
             )
 
+    deepseek = state.get("deepseek_tool_state")
+    reasoning_by_call_id = deepseek["reasoning_by_call_id"] if deepseek else {}
     for index, message in enumerate(state_messages):
         if context_message is not None and index == context_index:
             chat_messages.append(ChatMessage(role=ModelRole.USER, content=context_message))
@@ -192,6 +194,7 @@ def _build_model_messages(
                     role=ModelRole.ASSISTANT,
                     content=message.get("content", ""),
                     tool_calls=tool_calls,
+                    reasoning_content=reasoning_by_call_id.get(tool_calls[0].id) if tool_calls else None,
                 )
             )
         elif role_str == "tool":
@@ -766,6 +769,12 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     if state.get("autonomous_task"):
         routing_ctx.require_verified_tools = True
 
+    # A thinking-mode tool exchange must continue on the same DeepSeek model.
+    # The normal router still checks the explicit route against the privacy policy.
+    deepseek = state.get("deepseek_tool_state")
+    if deepseek:
+        routing_ctx.explicit_model_override = f"deepseek:{deepseek['model']}"
+
     # Keep an approved route for later model calls in this run only.
     # Delegated children resolve their own role policy and confirmation.
     meta["routing_context_dict"] = routing_ctx.model_dump(mode="json")
@@ -1012,7 +1021,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         max_tokens=reserved_output_tokens,
         routing_context=routing_ctx,
         selected_model=selection.model_name,
-        selected_reasoning=selection.reasoning_effort_selected,
+        selected_reasoning=deepseek["effort"] if deepseek else selection.reasoning_effort_selected,
     )
     if trace_service:
         agent_role = delegation.get("specialist_name") or ("root" if not delegation else "specialist")
@@ -1174,8 +1183,18 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             "content": response.content or "",
             "tool_calls": formatted_calls,
         })
+        continuation = deepseek
+        if selection.provider_name == "deepseek" and response.reasoning_content is not None:
+            reasoning_by_call_id = dict(deepseek["reasoning_by_call_id"]) if deepseek else {}
+            reasoning_by_call_id[call_ids[0]] = response.reasoning_content.get_secret_value()
+            continuation = {
+                "model": selection.model_name,
+                "effort": model_req.selected_reasoning,
+                "reasoning_by_call_id": reasoning_by_call_id,
+            }
         return {
             "messages": messages,
+            "deepseek_tool_state": continuation,
             "tool_requests": formatted_calls,
             "current_plan": f"Plan to invoke tools: {[tc['name'] for tc in formatted_calls]}",
             "metadata": meta,
@@ -1225,6 +1244,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     return {
         "messages": messages,
         "final_response": response_text,
+        "deepseek_tool_state": None,
         "execution_status": RunStatus.COMPLETED.value,
         "metadata": meta,
     }

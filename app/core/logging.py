@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 # Sensitive patterns that must never be leaked in logs
-SENSITIVE_KEYS = {"api_key", "secret", "password", "token", "authorization"}
+SENSITIVE_KEYS = {"api_key", "secret", "password", "token", "authorization", "reasoning_content", "deepseek_tool_state"}
 
 
 def mask_sensitive_data(data: Any) -> Any:

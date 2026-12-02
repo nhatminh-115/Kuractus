@@ -97,3 +97,43 @@ async def test_tool_call_shaped_text_is_not_executed_as_a_provider_tool_call():
     assert result.content == text
     assert result.tool_calls == []
     assert result.finish_reason == "stop"
+
+
+def test_deepseek_reasoning_state_is_rehydrated_only_into_internal_assistant_message():
+    reasoning = "private DeepSeek reasoning sentinel"
+    state = {
+        "user_message": "Search for the latest release notes.",
+        "messages": [
+            {"role": "user", "content": "Search for the latest release notes."},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call-search-1",
+                    "name": "web_search",
+                    "arguments": {"query": "latest release notes"},
+                }],
+            },
+            {
+                "role": "tool",
+                "name": "web_search",
+                "tool_call_id": "call-search-1",
+                "content": "Found one source.",
+            },
+        ],
+        "deepseek_tool_state": {
+            "model": "deepseek-flash",
+            "effort": "high",
+            "reasoning_by_call_id": {"call-search-1": reasoning},
+        },
+    }
+
+    messages = _build_model_messages(state)
+    assistant = next(message for message in messages if message.tool_calls)
+
+    assert assistant.reasoning_content is not None
+    assert assistant.reasoning_content.get_secret_value() == reasoning
+    assert reasoning not in repr(assistant)
+    assert reasoning not in assistant.model_dump_json()
+    tool_message = next(message for message in messages if message.tool_call_id == "call-search-1")
+    assert tool_message.reasoning_content is None

@@ -1,7 +1,8 @@
-"""OpenAI-compatible model provider adapter (OpenAI, Ollama, vLLM, Azure)."""
+"""OpenAI-compatible inference, including DeepSeek thinking mode."""
 
 import json
 from typing import Any
+
 import httpx
 
 from app.core.errors import ProviderError
@@ -29,8 +30,11 @@ class OpenAICompatibleProvider(ModelProvider):
         model_name: str | None = None,
         provider_name: str = "openai",
         request_timeout_seconds: float | None = None,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._name = provider_name
+        self._transport = transport
         default_base_url, default_model, default_key = openai_compatible_settings(provider_name)
         self._api_key = api_key or default_key or "dummy-key"
         self._base_url = (base_url or default_base_url).rstrip("/")
@@ -45,7 +49,7 @@ class OpenAICompatibleProvider(ModelProvider):
     def name(self) -> str:
         return self._name
 
-    def _convert_messages(self, messages: list[ChatMessage]) -> list[dict[str, Any]]:
+    def _convert_messages(self, messages: list[ChatMessage], *, deepseek_tool_thinking: bool = False) -> list[dict[str, Any]]:
         converted = []
         for msg in messages:
             role_val = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
@@ -66,6 +70,9 @@ class OpenAICompatibleProvider(ModelProvider):
                     }
                     for tc in msg.tool_calls
                 ]
+            if deepseek_tool_thinking and role_val == ModelRole.ASSISTANT:
+                # Earlier visible chat turns may predate this provider or run.
+                item["reasoning_content"] = msg.reasoning_content.get_secret_value() if msg.reasoning_content is not None else ""
             converted.append(item)
         return converted
 
@@ -85,6 +92,9 @@ class OpenAICompatibleProvider(ModelProvider):
         ]
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
+        deepseek = self._name == "deepseek"
+        if deepseek and self._api_key == "dummy-key":
+            raise ProviderError("DeepSeek API key is not configured.")
         url = f"{self._base_url}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -93,31 +103,44 @@ class OpenAICompatibleProvider(ModelProvider):
 
         model = request.selected_model or self._model_name
         effort = wire_effort(self._name, model, request.selected_reasoning)
+        converted_tools = self._convert_tools(request.tools)
+        thinking_enabled = deepseek and effort != "none"
         payload: dict[str, Any] = {
             "model": model,
-            "messages": self._convert_messages(request.messages),
+            "messages": self._convert_messages(
+                request.messages, deepseek_tool_thinking=thinking_enabled and bool(converted_tools),
+            ),
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
         }
         if self._name == "openai" and model in OPENAI_HIGH_REASONING | OPENAI_MAX_REASONING:
             payload.pop("temperature")
             payload["max_completion_tokens"] = payload.pop("max_tokens")
-        if effort is not None:
+        # "none" is Kuractus' internal sentinel for Instant mode. DeepSeek
+        # Chat Completions disables thinking through the separate "thinking"
+        # field; reasoning_effort only accepts low/high/max.
+        if effort is not None and not (deepseek and effort == "none"):
             payload["reasoning_effort"] = effort
 
-        converted_tools = self._convert_tools(request.tools)
+        if deepseek:
+            payload["thinking"] = {"type": "enabled" if thinking_enabled else "disabled"}
+            if thinking_enabled:
+                payload.pop("temperature")
         if converted_tools:
             payload["tools"] = converted_tools
-            payload["tool_choice"] = "auto"
+            if not thinking_enabled:
+                payload["tool_choice"] = "auto"
 
         try:
             options = {"trust_env": False} if local_endpoint(self._base_url) else {}
+            if self._transport is not None:
+                options['transport'] = self._transport
             async with httpx.AsyncClient(timeout=self._request_timeout_seconds, **options) as client:
                 response = await client.post(url, headers=headers, json=payload)
                 if response.status_code >= 400:
                     raise ProviderError(
                         f"Provider {self._name} returned status {response.status_code}.",
-                        details={"status_code": response.status_code},
+                        details={"provider": self._name, "status_code": response.status_code},
                     )
 
                 data = response.json()
@@ -150,8 +173,15 @@ class OpenAICompatibleProvider(ModelProvider):
                     total_tokens=usage_data.get("total_tokens", 0),
                 )
 
+                reasoning = message.get("reasoning_content") if thinking_enabled else None
+                if reasoning is not None and not isinstance(reasoning, str):
+                    raise ValueError("Invalid DeepSeek reasoning field.")
+                if thinking_enabled and tool_calls and reasoning is None:
+                    raise ValueError("Missing DeepSeek tool-call continuation state.")
+
                 return ModelResponse(
                     content=message.get("content"),
+                    reasoning_content=reasoning,
                     tool_calls=tool_calls,
                     usage=usage,
                     finish_reason=(
@@ -160,9 +190,20 @@ class OpenAICompatibleProvider(ModelProvider):
                     ),
                     applied_reasoning=request.selected_reasoning if effort is not None else None,
                 )
-        except httpx.RequestError:
+        except httpx.RequestError as error:
+            if isinstance(error, httpx.TimeoutException):
+                raise ProviderError(
+                    f"Request to provider {self._name} timed out.",
+                    details={"provider": self._name, "failure_kind": "timeout"},
+                ) from None
             logger.error("HTTP request to model provider '%s' failed.", self._name)
-            raise ProviderError(f"Connection to provider {self._name} failed.") from None
-        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
-            raise ProviderError(f"Provider {self._name} returned an invalid completion or tool call.") from None
+            raise ProviderError(
+                f"Connection to provider {self._name} failed.",
+                details={"provider": self._name, "failure_kind": "connection"},
+            ) from None
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
+            raise ProviderError(
+                f"Provider {self._name} returned an invalid completion or tool call.",
+                details={"provider": self._name, "failure_kind": "invalid_response"},
+            ) from None
 

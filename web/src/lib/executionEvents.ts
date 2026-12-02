@@ -1,10 +1,359 @@
 import type { ExecutionStep, RunEvent } from '../types';
 import { friendlyModelName } from './modelName';
 
-function friendlyProviderName(provider?: unknown): string {
-  if (typeof provider !== 'string') return 'Connected provider';
-  const known: Record<string, string> = { openai: 'OpenAI', ollama: 'Ollama', lmstudio: 'LM Studio', mock: 'Demo mode' };
-  return known[provider.toLowerCase()] ?? 'Connected provider';
+type StepDetail = NonNullable<ExecutionStep['details']>[number];
+type Payload = Record<string, unknown>;
+
+function asRecord(value: unknown): Payload | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Payload
+    : undefined;
+}
+
+function displayValue(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed.slice(0, 180) : undefined;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value.toLocaleString();
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return undefined;
+}
+
+function addDetail(details: StepDetail[], label: string, value: unknown): void {
+  const formatted = displayValue(value);
+  if (formatted) details.push({ label, value: formatted });
+}
+
+function addListDetail(details: StepDetail[], label: string, value: unknown): void {
+  if (!Array.isArray(value)) return;
+  const entries = value
+    .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+    .slice(0, 6);
+  if (entries.length) details.push({ label, value: entries.join(' · ') });
+}
+
+function friendlyProviderName(provider?: unknown): string | undefined {
+  if (typeof provider !== 'string' || !provider.trim()) return undefined;
+  const normalized = provider.toLowerCase();
+  const known: Record<string, string> = {
+    openai: 'OpenAI',
+    deepseek: 'DeepSeek',
+    anthropic: 'Anthropic',
+    google: 'Google',
+    ollama: 'Ollama',
+    lmstudio: 'LM Studio',
+    mock: 'Demo mode',
+  };
+  return known[normalized] ?? friendlyModelName(provider);
+}
+
+function modelName(model?: unknown): string | undefined {
+  return typeof model === 'string' && model.trim() ? friendlyModelName(model) : undefined;
+}
+
+function humanize(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim()
+    ? value.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
+    : undefined;
+}
+
+function formatDuration(value: unknown): string | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${Math.round(value)} ms`;
+}
+
+function formatTokens(value: unknown): string | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return `${value.toLocaleString()} tokens`;
+}
+
+function modelAndProvider(payload: Payload): string | undefined {
+  const model = modelName(payload.model);
+  const provider = friendlyProviderName(payload.provider);
+  if (model && provider) return `${provider} · ${model}`;
+  return model ?? provider;
+}
+
+function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
+  const details: StepDetail[] = [];
+  const addHumanized = (label: string, value: unknown) => addDetail(details, label, humanize(value));
+
+  switch (eventType) {
+    case 'request_received':
+      addDetail(details, 'Specialist', payload.specialist);
+      break;
+    case 'run_executor_started':
+      addHumanized('Started from', payload.source);
+      break;
+    case 'run_recovered':
+      addHumanized('Recovery action', payload.recovery_action);
+      addHumanized('Recovery source', payload.source);
+      break;
+    case 'run_interrupted':
+      addHumanized('Recovery action', payload.recovery_action);
+      addHumanized('Error category', payload.error_category);
+      break;
+    case 'routing_profile_resolved':
+      addHumanized('Profile scope', payload.winning_scope);
+      addHumanized('Privacy policy', payload.privacy_policy);
+      addHumanized('Fallback policy', payload.fallback_policy);
+      addHumanized('Reasoning policy', payload.reasoning_policy);
+      addHumanized('Reasoning effort', payload.reasoning_effort);
+      addDetail(details, 'Profile version', payload.profile_version);
+      break;
+    case 'context_loaded': {
+      addDetail(details, 'Context items', payload.context_count);
+      addDetail(details, 'Conversation messages', payload.history_length);
+      addDetail(details, 'Compiled objects', payload.compiled_object_count);
+      for (const [field, label] of [
+        ['profile_memory_ids', 'Profile memories'],
+        ['project_memory_ids', 'Project memories'],
+        ['semantic_memory_ids', 'Semantic memories'],
+        ['episode_memory_ids', 'Episode memories'],
+      ] as const) {
+        if (Array.isArray(payload[field])) addDetail(details, label, payload[field].length);
+      }
+      break;
+    }
+    case 'context_compiled': {
+      addDetail(details, 'Estimated context', formatTokens(payload.estimated_tokens));
+      addDetail(details, 'Source characters', payload.character_count);
+      addHumanized('Privacy requirement', payload.privacy_requirement);
+      const objects = Array.isArray(payload.objects) ? payload.objects.map(asRecord).filter((item): item is Payload => Boolean(item)) : [];
+      if (objects.length) {
+        addDetail(details, 'Workspace objects', objects.length);
+        addDetail(details, 'Selected by you', objects.filter((item) => item.selected_by_user === true).length);
+        const types = [...new Set(objects.map((item) => item.object_type).filter((item): item is string => typeof item === 'string'))];
+        if (types.length) {
+          addDetail(details, 'Object types', types.slice(0, 5).map((type) => {
+            const count = objects.filter((item) => item.object_type === type).length;
+            return `${humanize(type)}: ${count}`;
+          }).join(' · '));
+        }
+      }
+      addListDetail(details, 'Required capabilities', payload.required_capabilities);
+      addListDetail(details, 'Resolved tools', payload.resolved_tool_names);
+      break;
+    }
+    case 'context_package_compiled': {
+      const budget = asRecord(payload.budget);
+      if (budget) {
+        addDetail(details, 'Estimated context', formatTokens(budget.estimated_context_tokens));
+        addDetail(details, 'Available budget', formatTokens(budget.available_context_tokens));
+        addDetail(details, 'Model context window', formatTokens(budget.model_context_window));
+        addDetail(details, 'Reserved output', formatTokens(budget.reserved_output_tokens));
+        addHumanized('Tokenizer', budget.tokenizer);
+      }
+      addDetail(details, 'Candidate items', payload.candidate_count);
+      addDetail(details, 'Included items', payload.included_item_count);
+      addDetail(details, 'Excluded items', payload.excluded_item_count);
+      addHumanized('Privacy requirement', payload.privacy_requirement);
+      break;
+    }
+    case 'model_selected':
+      addDetail(details, 'Provider', friendlyProviderName(payload.provider));
+      addDetail(details, 'Model', modelName(payload.model));
+      addHumanized('Selection reason', payload.selection_reason);
+      addHumanized('Task type', payload.task_type);
+      addHumanized('Privacy boundary', payload.privacy);
+      addHumanized('Fallback policy', payload.fallback_policy);
+      addDetail(details, 'Context window', formatTokens(payload.context_window));
+      addDetail(details, 'Estimated input', formatTokens(payload.estimated_input_tokens));
+      addDetail(details, 'Reserved output', formatTokens(payload.reserved_output_tokens));
+      addListDetail(details, 'Required capabilities', payload.required_capabilities);
+      break;
+    case 'reasoning_effort_selected': {
+      const effort = humanize(payload.selected_effort);
+      addDetail(details, 'Selected effort', effort ? (effort.toLowerCase() === 'auto' ? 'Auto · provider default' : effort) : 'Provider default · no explicit override');
+      addHumanized('Policy mode', payload.policy_mode);
+      const bounds = asRecord(payload.configured_bounds);
+      if (bounds) {
+        addHumanized('Minimum effort', bounds.min);
+        addHumanized('Maximum effort', bounds.max);
+      }
+      break;
+    }
+    case 'fallback_considered':
+      addHumanized('Fallback policy', payload.fallback_policy);
+      addDetail(details, 'Primary provider', friendlyProviderName(payload.primary_provider));
+      addDetail(details, 'Selected provider', friendlyProviderName(payload.selected_provider));
+      addDetail(details, 'Candidate model', modelName(payload.candidate_model));
+      break;
+    case 'fallback_blocked':
+      addHumanized('Policy', payload.policy);
+      addHumanized('Reason', payload.error_type);
+      addHumanized('Privacy boundary', payload.privacy_boundary);
+      addDetail(details, 'Proposed provider', friendlyProviderName(payload.proposed_provider));
+      addDetail(details, 'Proposed model', modelName(payload.proposed_model));
+      break;
+    case 'context_window_blocked':
+      addDetail(details, 'Provider', friendlyProviderName(payload.provider));
+      addDetail(details, 'Model', modelName(payload.model));
+      addDetail(details, 'Estimated input', formatTokens(payload.estimated_input_tokens));
+      addDetail(details, 'Reserved output', formatTokens(payload.reserved_output_tokens));
+      addDetail(details, 'Model context window', formatTokens(payload.context_window));
+      break;
+    case 'model_called': {
+      addDetail(details, 'Messages sent', payload.messages_count);
+      addDetail(details, 'Tools available', payload.tools_count);
+      addDetail(details, 'Estimated input', formatTokens(payload.estimated_input_tokens));
+      addDetail(details, 'Model context window', formatTokens(payload.context_window));
+      const decision = asRecord(payload.routing_decision);
+      if (decision) {
+        addDetail(details, 'Routed provider', friendlyProviderName(decision.provider));
+        addDetail(details, 'Routed model', modelName(decision.model));
+        addHumanized('Routing reason', decision.reason);
+      }
+      break;
+    }
+    case 'model_response_received':
+      addDetail(details, 'Provider', friendlyProviderName(payload.provider));
+      addDetail(details, 'Model', modelName(payload.model));
+      addDetail(details, 'Input tokens', formatTokens(payload.prompt_tokens));
+      addDetail(details, 'Output tokens', formatTokens(payload.completion_tokens));
+      addDetail(details, 'Total tokens', formatTokens(payload.total_tokens));
+      addDetail(details, 'Duration', formatDuration(payload.duration_ms));
+      break;
+    case 'response_generated':
+      addDetail(details, 'Response length', typeof payload.response_length === 'number' ? `${payload.response_length.toLocaleString()} characters` : undefined);
+      addDetail(details, 'Execution step', payload.step);
+      break;
+    case 'tool_requested':
+      addDetail(details, 'Tool', payload.tool_name ?? payload.tool);
+      break;
+    case 'tool_executed': {
+      addDetail(details, 'Tool', payload.tool_name ?? payload.tool);
+      addHumanized('Result', payload.status);
+      addHumanized('Error category', asRecord(payload.result)?.error_category);
+      addDetail(details, 'Execution step', payload.step);
+      break;
+    }
+    case 'approval_requested':
+      addDetail(details, 'Tool', payload.tool_name);
+      addHumanized('Risk level', payload.risk_level);
+      break;
+    case 'approval_granted':
+    case 'approval_rejected':
+      addDetail(details, 'Tool', payload.tool_name);
+      addDetail(details, 'Input edited', payload.edited);
+      break;
+    case 'delegation_started':
+    case 'delegation_completed':
+    case 'delegation_failed':
+      addHumanized('Specialist', payload.specialist);
+      addHumanized('Status', payload.status);
+      addDetail(details, 'Reported steps', payload.steps);
+      break;
+    case 'step_completed':
+      addDetail(details, 'Step', payload.step);
+      addDetail(details, 'Tool calls', payload.total_tool_calls);
+      addDetail(details, 'Tool results', payload.tool_results_count);
+      addDetail(details, 'Consecutive failures', payload.consecutive_failures);
+      break;
+    case 'memory_updated':
+      addDetail(details, 'Memory items updated', payload.memory_count);
+      addDetail(details, 'Project', payload.project_name);
+      break;
+    case 'run_failed':
+      addHumanized('Error category', payload.error_category);
+      break;
+    case 'run_completed':
+    case 'run_cancelled':
+      addHumanized('Final status', payload.status);
+      break;
+  }
+
+  return details.slice(0, 8);
+}
+
+function buildStepSummary(eventType: string, payload: Payload, details: StepDetail[]): string {
+  const providerModel = modelAndProvider(payload);
+  const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+  switch (eventType) {
+    case 'request_received':
+      return 'Chat request accepted';
+    case 'run_executor_started':
+      return payload.source === 'chat' ? 'Started the chat execution pipeline' : 'Execution pipeline started';
+    case 'routing_profile_resolved':
+      return 'Applied the conversation routing and privacy policies';
+    case 'context_loaded': {
+      const contextCount = count(payload.context_count);
+      const historyLength = count(payload.history_length);
+      if (contextCount !== undefined && historyLength !== undefined) return `Loaded ${contextCount} context items and ${historyLength} conversation messages`;
+      return 'Loaded conversation context and history';
+    }
+    case 'context_compiled': {
+      const objects = Array.isArray(payload.objects) ? payload.objects.length : undefined;
+      const tokens = formatTokens(payload.estimated_tokens);
+      return objects !== undefined ? `Compiled ${objects} workspace objects${tokens ? ` · ${tokens}` : ''}` : 'Compiled the selected workspace context';
+    }
+    case 'context_package_compiled': {
+      const included = count(payload.included_item_count);
+      const candidates = count(payload.candidate_count);
+      const budget = asRecord(payload.budget);
+      const tokens = formatTokens(budget?.estimated_context_tokens);
+      if (included !== undefined && candidates !== undefined) return `Included ${included} of ${candidates} context candidates${tokens ? ` · ${tokens}` : ''}`;
+      return 'Prepared the context package within the model budget';
+    }
+    case 'model_selected':
+      return providerModel ?? 'Selected a compatible model';
+    case 'reasoning_effort_selected': {
+      const effort = humanize(payload.selected_effort);
+      return effort ? (effort.toLowerCase() === 'auto' ? 'Auto · provider default' : `${effort} reasoning effort`) : 'Provider default · no explicit override';
+    }
+    case 'fallback_considered': {
+      const candidate = modelName(payload.candidate_model);
+      const provider = friendlyProviderName(payload.selected_provider ?? payload.primary_provider);
+      return candidate ? `Evaluated ${candidate}` : provider ? `Evaluated route through ${provider}` : 'Evaluated compatible fallback routes';
+    }
+    case 'fallback_blocked':
+      return humanize(payload.error_type) ?? 'Fallback was blocked by routing policy';
+    case 'context_window_blocked':
+      return 'Request exceeded the available model context window';
+    case 'model_called': {
+      const messages = count(payload.messages_count);
+      const tools = count(payload.tools_count);
+      if (messages !== undefined && tools !== undefined) return `Sent ${messages} messages · ${tools} tools available`;
+      return 'Sent the prepared request to the selected model';
+    }
+    case 'model_response_received': {
+      const tokens = formatTokens(payload.total_tokens);
+      const duration = formatDuration(payload.duration_ms);
+      return [providerModel, tokens, duration].filter(Boolean).join(' · ') || 'Received a response from the model';
+    }
+    case 'response_generated':
+      return typeof payload.response_length === 'number' ? `Generated ${payload.response_length.toLocaleString()} characters` : 'Formatted the final response';
+    case 'tool_requested':
+      return `Requested tool: ${String(payload.tool_name ?? payload.tool ?? 'action')}`;
+    case 'tool_executed':
+      return `${payload.status === 'failed' ? 'Tool failed' : 'Tool finished'}: ${String(payload.tool_name ?? payload.tool ?? 'action')}`;
+    case 'approval_requested':
+      return `Authorization requested for ${String(payload.tool_name ?? 'a tool')}`;
+    case 'approval_granted':
+      return `Approved ${String(payload.tool_name ?? 'the requested operation')}`;
+    case 'approval_rejected':
+      return `Rejected ${String(payload.tool_name ?? 'the requested operation')}`;
+    case 'delegation_started':
+      return `Started ${String(payload.specialist ?? 'specialist')} work`;
+    case 'delegation_completed':
+      return `${String(payload.specialist ?? 'Specialist')} work completed`;
+    case 'delegation_failed':
+      return `${String(payload.specialist ?? 'Specialist')} work failed`;
+    case 'step_completed':
+      return typeof payload.step === 'number' ? `Completed execution step ${payload.step}` : 'Completed an execution step';
+    case 'memory_updated':
+      return typeof payload.memory_count === 'number' ? `Updated ${payload.memory_count} memory item${payload.memory_count === 1 ? '' : 's'}` : 'Updated conversation memory';
+    case 'run_failed':
+      return humanize(payload.error_category) ? `Stopped · ${humanize(payload.error_category)}` : 'Execution stopped with an error';
+    case 'run_cancelled':
+      return 'Execution cancelled';
+    case 'run_completed':
+      return 'Final response produced';
+    default:
+      return details.length ? 'Operational metadata recorded' : eventType.replace(/_/g, ' ');
+  }
 }
 
 export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[] {
@@ -19,84 +368,55 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
     ];
   }
 
-  return events.map((ev, idx) => {
-    let label = ev.event_type;
-    let detail = '';
-    const p = ev.payload || {};
+  return events.map((event, index) => {
+    const payload = event.payload || {};
+    const details = buildStepDetails(event.event_type, payload);
+    const status = event.event_type.endsWith('_failed')
+      || event.event_type === 'run_failed'
+      || (event.event_type === 'tool_executed' && (
+        payload.status === 'failed' || asRecord(payload.result)?.success === false
+      ))
+      ? 'failed'
+      : 'done';
 
-    switch (ev.event_type) {
-      case 'request_received':
-        label = 'Request received';
-        detail = p.session_id ? `Session ${String(p.session_id).slice(0, 8)}…` : 'Session initialized';
-        break;
-      case 'routing_profile_resolved':
-        label = 'Model settings applied';
-        detail = 'Conversation preferences are ready';
-        break;
-      case 'model_selected':
-        label = 'Model selected';
-        detail = p.model_id ? `${friendlyModelName(String(p.model_id))} · ${friendlyProviderName(p.provider_id)}` : 'Automatic model choice';
-        break;
-      case 'reasoning_effort_selected':
-        label = 'Reasoning selected';
-        detail = p.reasoning_effort || 'Automatic';
-        break;
-      case 'fallback_considered':
-        label = 'Checking another available model';
-        detail = 'Kuractus is checking compatible options';
-        break;
-      case 'fallback_blocked':
-        label = p.error_type === 'RoutingConfirmationRequired' ? 'Cloud model needs your approval' : 'No suitable alternate model';
-        detail = p.error_type === 'RoutingConfirmationRequired' ? 'Your message has not been sent to the provider yet' : 'Available models could not handle this request';
-        break;
-      case 'model_called':
-        label = 'Model invocation';
-        detail = p.model ? `Called ${friendlyModelName(String(p.model))}` : 'Synthesis execution';
-        break;
-      case 'tool_requested':
-        label = `Tool requested: ${p.tool_name || 'action'}`;
-        detail = p.arguments ? JSON.stringify(p.arguments).slice(0, 50) : 'Arguments parsed';
-        break;
-      case 'tool_executed':
-        label = `Tool executed: ${p.tool_name || 'action'}`;
-        detail = p.status || 'Execution finished';
-        break;
-      case 'approval_required':
-      case 'approval_waiting':
-        label = 'Waiting for user authorization';
-        detail = `${p.tool_name || 'Tool'} · ${p.risk_level || 'HIGH'} risk`;
-        break;
-      case 'approval_decision':
-        label = `Approval decision: ${p.decision || 'recorded'}`;
-        detail = p.decision_notes || p.notes || '';
-        break;
-      case 'delegation_started':
-        label = `Delegated to ${p.specialist || 'specialist'}`;
-        detail = p.goal || 'Subtask delegation started';
-        break;
-      case 'delegation_completed':
-        label = 'Specialist execution completed';
-        detail = p.specialist || 'Child run returned';
-        break;
-      case 'run_completed':
-        label = 'Run completed';
-        detail = 'Final response produced';
-        break;
-      case 'run_failed':
-        label = 'Run failed';
-        detail = p.error || 'Execution stopped';
-        break;
-      default:
-        label = ev.event_type.replace(/_/g, ' ');
-        detail = Object.keys(p).length > 0 ? Object.keys(p).slice(0, 3).join(', ') : '';
-    }
+    const labels: Record<string, string> = {
+      request_received: 'Request received',
+      run_executor_started: 'Execution started',
+      run_recovered: 'Execution recovered',
+      run_interrupted: 'Execution interrupted',
+      routing_profile_resolved: 'Model settings applied',
+      context_loaded: 'Context loaded',
+      context_compiled: 'Context compiled',
+      context_package_compiled: 'Context package prepared',
+      model_selected: 'Model selected',
+      reasoning_effort_selected: 'Reasoning mode applied',
+      fallback_considered: 'Fallback route evaluated',
+      fallback_blocked: 'Fallback route blocked',
+      context_window_blocked: 'Context window check',
+      model_called: 'Model request sent',
+      model_response_received: 'Model response received',
+      response_generated: 'Response generated',
+      tool_requested: 'Tool requested',
+      tool_executed: 'Tool executed',
+      approval_requested: 'Approval requested',
+      approval_granted: 'Approval granted',
+      approval_rejected: 'Approval rejected',
+      delegation_started: 'Specialist started',
+      delegation_completed: 'Specialist completed',
+      delegation_failed: 'Specialist failed',
+      step_completed: 'Execution step completed',
+      memory_updated: 'Memory updated',
+      run_failed: 'Run failed',
+      run_cancelled: 'Run cancelled',
+      run_completed: 'Run completed',
+    };
 
     return {
-      id: ev.id || `event-step-${idx}`,
-      label,
-      detail,
-      status: ev.event_type.includes('failed') ? 'failed' : 'done',
-      payload: p,
+      id: event.id || `event-step-${index}`,
+      label: labels[event.event_type] ?? event.event_type.replace(/_/g, ' '),
+      detail: buildStepSummary(event.event_type, payload, details),
+      status,
+      details,
     };
   });
 }

@@ -31,6 +31,7 @@ export interface ExecutionStep {
   label: string;
   detail?: string;
   status: 'done' | 'running' | 'queued' | 'failed';
+  details?: Array<{ label: string; value: string }>;
   children?: ExecutionStep[];
   payload?: Record<string, any>;
 }

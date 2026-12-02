@@ -4,7 +4,8 @@ from pathlib import Path
 import aiosqlite
 import pytest
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from langgraph.types import Command
+from langgraph.graph import END, StateGraph
+from langgraph.types import Command, interrupt
 from sqlalchemy import select
 
 from app.approvals.service import ApprovalService
@@ -14,6 +15,7 @@ from app.memory.context_engineering import ContextItem
 from app.models.router import model_router
 from app.observability.tracer import TraceService
 from app.orchestrator.graph import build_orchestrator_graph
+from app.orchestrator.nodes import _build_model_messages
 from app.orchestrator.state import AgentState
 from app.tools.registry import tool_registry
 
@@ -120,4 +122,79 @@ async def test_waiting_approval_survives_restart(test_db_session, setup_test_wor
     assert target_file.exists()
     assert target_file.read_text(encoding="utf-8") == "persistent test"
 
+    await conn2.close()
+
+
+
+@pytest.mark.asyncio
+async def test_deepseek_reasoning_state_survives_approval_checkpoint_and_restart(tmp_path: Path):
+    checkpoint_db = tmp_path / "deepseek_reasoning_checkpoints.db"
+    run_id = "deepseek-reasoning-restart"
+    reasoning = "private checkpoint reasoning sentinel"
+    deepseek_state = {
+        "model": "deepseek-flash",
+        "effort": "high",
+        "reasoning_by_call_id": {"call-search-1": reasoning},
+    }
+    initial_state: AgentState = {
+        "run_id": run_id,
+        "session_id": "deepseek-reasoning-session",
+        "user_message": "Search for release notes.",
+        "messages": [
+            {"role": "user", "content": "Search for release notes."},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call-search-1",
+                    "name": "web_search",
+                    "arguments": {"query": "release notes"},
+                }],
+            },
+            {
+                "role": "tool",
+                "name": "web_search",
+                "tool_call_id": "call-search-1",
+                "content": "One source found.",
+            },
+        ],
+        "deepseek_tool_state": deepseek_state,
+    }
+
+    def approval_gate(_state: AgentState):
+        interrupt("waiting for approval")
+        return {}
+
+    workflow = StateGraph(AgentState)
+    workflow.add_node("approval_gate", approval_gate)
+    workflow.set_entry_point("approval_gate")
+    workflow.add_edge("approval_gate", END)
+
+    config = {"configurable": {"thread_id": run_id}}
+
+    conn1 = await aiosqlite.connect(str(checkpoint_db))
+    cp1 = AsyncSqliteSaver(conn1)
+    await cp1.setup()
+    app1 = workflow.compile(checkpointer=cp1)
+    paused = await app1.ainvoke(initial_state, config=config)
+    assert "__interrupt__" in paused
+    await conn1.close()
+
+    conn2 = await aiosqlite.connect(str(checkpoint_db))
+    cp2 = AsyncSqliteSaver(conn2)
+    await cp2.setup()
+    app2 = workflow.compile(checkpointer=cp2)
+    snapshot = await app2.aget_state(config)
+    assert snapshot is not None
+    assert snapshot.values["deepseek_tool_state"] == deepseek_state
+
+    restored_messages = _build_model_messages(snapshot.values)
+    assistant = next(message for message in restored_messages if message.tool_calls)
+    assert assistant.reasoning_content is not None
+    assert assistant.reasoning_content.get_secret_value() == reasoning
+    assert reasoning not in repr(assistant)
+    assert reasoning not in assistant.model_dump_json()
+
+    resumed = await app2.ainvoke(Command(resume="approved"), config=config)
+    assert resumed["deepseek_tool_state"] == deepseek_state
     await conn2.close()

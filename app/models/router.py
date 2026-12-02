@@ -8,7 +8,9 @@ from app.models.mock_provider import MockModelProvider
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.provider import ModelProvider
-from app.models.wire_capabilities import local_endpoint, openai_compatible_settings, reasoning_support, tool_support
+from app.models.wire_capabilities import (
+    DEEPSEEK_CONTEXT_WINDOW, DEEPSEEK_MODELS, local_endpoint, openai_compatible_settings, reasoning_support, tool_support,
+)
 from app.models.routing_policy import (
     DeterministicRoutingPolicy,
     ModelSelection,
@@ -74,7 +76,7 @@ class ModelRouter:
                         reasoning_support={settings.ANTHROPIC_MODEL_NAME: reasoning_support("anthropic", settings.ANTHROPIC_MODEL_NAME)},
                     ),
                 )
-            elif settings.MODEL_PROVIDER in {"gemini", "local"}:
+            elif settings.MODEL_PROVIDER in {"gemini", "deepseek", "local"}:
                 configured_provider = settings.MODEL_PROVIDER
                 base_url, model_name, api_key = openai_compatible_settings(configured_provider)
                 local = configured_provider == "local" and local_endpoint(base_url)
@@ -90,6 +92,7 @@ class ModelRouter:
                         cost_class="low" if local else "medium", latency_class="low" if local else "medium",
                         privacy_status="local" if local else "cloud", default_model=model_name,
                         models=[model_name], allow_arbitrary_models=True,
+                        context_window=DEEPSEEK_CONTEXT_WINDOW if configured_provider == "deepseek" and model_name in DEEPSEEK_MODELS else None,
                         tool_support={model_name: tool_support(configured_provider, model_name)},
                         reasoning_support={model_name: reasoning_support(configured_provider, model_name)},
                     ),
