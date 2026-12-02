@@ -105,7 +105,7 @@ describe('Board automatic graph layout', () => {
       makeNode('study-session', 0, 0),
     ];
     const edges = [
-      { ...makeEdge('a-bridge', 'source-a', 'context-bridge'), data: { edgeKind: 'context' as const, edgeFamily: 'context' as const } },
+      { ...makeEdge('a-bridge', 'source-a', 'context-bridge'), data: { edgeKind: 'context' as const } },
       { ...makeEdge('b-bridge', 'source-b', 'context-bridge'), data: { edgeKind: 'context' as const, edgeFamily: 'context' as const } },
       { ...makeEdge('bridge-study', 'context-bridge', 'study-session'), data: { edgeKind: 'semantic' as const, edgeFamily: 'provenance' as const } },
     ];
