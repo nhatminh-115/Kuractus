@@ -43,7 +43,7 @@ beforeEach(() => {
     value: class {
       constructor(private readonly callback: ResizeObserverCallback) {}
       observe(target: Element) {
-        this.callback([], this as unknown as ResizeObserver);
+        this.callback([{ target, contentRect: new DOMRect(0, 0, 1200, 800) } as ResizeObserverEntry], this as unknown as ResizeObserver);
       }
       unobserve() {}
       disconnect() {}
