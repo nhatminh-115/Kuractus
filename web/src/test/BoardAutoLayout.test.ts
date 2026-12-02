@@ -82,6 +82,19 @@ describe('Board automatic graph layout', () => {
     expectNoOverlaps(laidOut);
   });
 
+  it('keeps semantic cross-links from collapsing unrelated nodes into a hierarchy cycle', () => {
+    const nodes = [makeNode('a', 0, 0), makeNode('b', 0, 0), makeNode('c', 0, 0), makeNode('d', 0, 0)];
+    const edges = [
+      { ...makeEdge('a-b', 'a', 'b'), data: { edgeKind: 'semantic' as const } },
+      { ...makeEdge('b-c', 'b', 'c'), data: { edgeKind: 'semantic' as const } },
+      { ...makeEdge('c-a', 'c', 'a'), data: { edgeKind: 'semantic' as const } },
+    ];
+
+    const laidOut = layoutBoardNodes(nodes, edges);
+    expect(new Set(laidOut.map((node) => node.position.x)).size).toBeGreaterThan(1);
+    expectNoOverlaps(laidOut);
+  });
+
   it('uses measured dimensions, preserves node data, and produces deterministic positions', () => {
     const nodes = [makeNode('a', 500, 300, 310), makeNode('b', 100, 50, 180), makeNode('c', 900, 600, 240)];
     const edges = [makeEdge('a-b', 'a', 'b'), makeEdge('b-c', 'b', 'c')];
