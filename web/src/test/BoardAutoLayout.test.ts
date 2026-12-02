@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import type { AuraFlowEdge, AuraFlowNode } from '../types';
+import { layoutBoardNodes } from '../components/board/autoLayout';
+
+function makeNode(id: string, x: number, y: number, height = 132): AuraFlowNode {
+  return {
+    id,
+    type: 'aura',
+    position: { x, y },
+    measured: { width: 296, height },
+    data: {
+      kind: 'answer',
+      title: id,
+      body: `Content for ${id}`,
+      density: 'compact',
+      layer: 'conversation',
+    },
+  };
+}
+
+function makeEdge(id: string, source: string, target: string): AuraFlowEdge {
+  return { id, source, target, type: 'smoothstep', data: { edgeKind: 'reply' } };
+}
+
+function expectNoOverlaps(nodes: AuraFlowNode[]) {
+  for (let i = 0; i < nodes.length; i += 1) {
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const a = nodes[i];
+      const b = nodes[j];
+      const aWidth = a.measured?.width ?? 296;
+      const aHeight = a.measured?.height ?? 132;
+      const bWidth = b.measured?.width ?? 296;
+      const bHeight = b.measured?.height ?? 132;
+      const separated = a.position.x + aWidth <= b.position.x
+        || b.position.x + bWidth <= a.position.x
+        || a.position.y + aHeight <= b.position.y
+        || b.position.y + bHeight <= a.position.y;
+      expect(separated, `Expected ${a.id} and ${b.id} not to overlap`).toBe(true);
+    }
+  }
+}
+
+describe('Board automatic graph layout', () => {
+  it('places conversation descendants in successive columns and keeps sibling cards apart', () => {
+    const nodes = [
+      makeNode('root', 0, 0, 160),
+      makeNode('branch-a', 0, 0, 220),
+      makeNode('branch-b', 0, 0, 132),
+      makeNode('answer-a', 0, 0, 260),
+    ];
+    const edges = [
+      makeEdge('root-a', 'root', 'branch-a'),
+      makeEdge('root-b', 'root', 'branch-b'),
+      makeEdge('a-answer', 'branch-a', 'answer-a'),
+    ];
+
+    const laidOut = layoutBoardNodes(nodes, edges);
+    const byId = new Map(laidOut.map((node) => [node.id, node]));
+
+    expect(byId.get('root')!.position.x).toBeLessThan(byId.get('branch-a')!.position.x);
+    expect(byId.get('branch-a')!.position.x).toBeLessThan(byId.get('answer-a')!.position.x);
+    expect(byId.get('root')!.position.x).toBeLessThan(byId.get('branch-b')!.position.x);
+    expectNoOverlaps(laidOut);
+  });
+
+  it('handles cycles and disconnected objects without overlapping cards', () => {
+    const nodes = [
+      makeNode('cycle-a', 0, 0, 220),
+      makeNode('cycle-b', 0, 0, 140),
+      makeNode('cycle-c', 0, 0, 180),
+      makeNode('orphan-a', 0, 0, 250),
+      makeNode('orphan-b', 0, 0, 120),
+    ];
+    const edges = [
+      makeEdge('a-b', 'cycle-a', 'cycle-b'),
+      makeEdge('b-c', 'cycle-b', 'cycle-c'),
+      makeEdge('c-a', 'cycle-c', 'cycle-a'),
+    ];
+
+    const laidOut = layoutBoardNodes(nodes, edges);
+    expect(new Set(laidOut.map((node) => node.id)).size).toBe(nodes.length);
+    expectNoOverlaps(laidOut);
+  });
+
+  it('uses measured dimensions, preserves node data, and produces deterministic positions', () => {
+    const nodes = [makeNode('a', 500, 300, 310), makeNode('b', 100, 50, 180), makeNode('c', 900, 600, 240)];
+    const edges = [makeEdge('a-b', 'a', 'b'), makeEdge('b-c', 'b', 'c')];
+
+    const first = layoutBoardNodes(nodes, edges);
+    const second = layoutBoardNodes(nodes, edges);
+
+    expect(first.map((node) => node.position)).toEqual(second.map((node) => node.position));
+    expect(first.map((node) => node.id)).toEqual(nodes.map((node) => node.id));
+    expect(first[0].data).toBe(nodes[0].data);
+    expectNoOverlaps(first);
+  });
+});
