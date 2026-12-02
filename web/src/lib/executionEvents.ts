@@ -215,6 +215,7 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       addHumanized('Request phase', payload.phase);
       addDetail(details, 'HTTP status', payload.status_code);
       addHumanized('Error category', payload.category);
+      addDetail(details, 'Transport exception', payload.transport_error_type);
       addDetail(details, 'Provider message', payload.message);
       addDetail(details, 'Duration', formatDuration(payload.duration_ms));
       addDetail(details, 'Timeout', formatDuration(payload.timeout_ms));
