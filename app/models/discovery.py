@@ -1,6 +1,9 @@
 """Dynamic model and local provider discovery service for Kuractus."""
 
+import asyncio
+import hashlib
 import json
+import random
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -9,8 +12,10 @@ from pydantic import BaseModel, Field
 
 from app.core.logging import logger
 from app.core.settings import settings
+from app.core.tls import default_ssl_context
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.anthropic_provider import AnthropicModelProvider
+from app.models.provider_diagnostics import failure_description, is_tls_verification_error, safe_transport_error_type
 from app.models.router import ModelRouter, model_router
 from app.models.wire_capabilities import (
     DEEPSEEK_CONTEXT_WINDOW, DEEPSEEK_MODELS, local_endpoint, openai_compatible_settings, reasoning_support, tool_support,
@@ -34,6 +39,15 @@ MAX_DISCOVERED_MODELS = 256
 MAX_RUNTIME_CAPABILITIES = 64
 MAX_RUNTIME_CAPABILITY_CHARS = 128
 MAX_MODEL_ID_CHARS = 256
+CLOUD_DISCOVERY_TIMEOUT_SECONDS = 15.0
+CLOUD_DISCOVERY_MAX_ATTEMPTS = 3
+CLOUD_DISCOVERY_RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 529})
+CLOUD_DISCOVERY_RETRYABLE_EXCEPTIONS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.ReadTimeout,
+    httpx.RemoteProtocolError,
+)
 
 
 class ModelEntry(BaseModel):
@@ -49,6 +63,16 @@ class ModelEntry(BaseModel):
     structured_output_support: Optional[bool] = None
 
 
+class ProviderDiagnostic(BaseModel):
+    """Allowlisted, non-secret diagnostic metadata for provider discovery."""
+
+    failure_kind: str
+    category: str
+    status_code: Optional[int] = None
+    transport_error_type: Optional[str] = None
+    message: str
+
+
 class ProviderEntry(BaseModel):
     """Normalized descriptor of a model provider."""
 
@@ -59,6 +83,7 @@ class ProviderEntry(BaseModel):
     base_url: str
     models: List[ModelEntry] = Field(default_factory=list)
     privacy_status: Literal["local", "cloud", "airgap"] = "local"
+    diagnostic: Optional[ProviderDiagnostic] = None
 
 
 class ModelCatalogResponse(BaseModel):
@@ -204,11 +229,56 @@ async def _request_bounded_json(
             return status_code, None
 
 
+def _build_diagnostic(
+    failure_kind: str,
+    *,
+    status_code: Optional[int] = None,
+    error: Optional[BaseException] = None,
+) -> ProviderDiagnostic:
+    """Create a strictly allowlisted discovery diagnostic without raw body or exception text."""
+    category, message = failure_description(failure_kind, status_code)
+    return ProviderDiagnostic(
+        failure_kind=failure_kind,
+        category=category,
+        status_code=status_code,
+        transport_error_type=safe_transport_error_type(error) if error is not None else None,
+        message=message,
+    )
+
+
+def _classify_transport_error(exc: BaseException) -> str:
+    """Classify a transport exception into an allowlisted discovery failure kind."""
+    if is_tls_verification_error(exc):
+        return "tls_verification"
+    if isinstance(exc, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(exc, ValueError):
+        return "invalid_response"
+    return "connection"
+
+
+def _is_transient_diagnostic(diagnostic: Optional[ProviderDiagnostic]) -> bool:
+    """Return True only for transient discovery failures eligible for stale-cache retention."""
+    if diagnostic is None:
+        return False
+    if diagnostic.failure_kind in {"timeout", "connection"}:
+        return True
+    if diagnostic.failure_kind == "http_status" and diagnostic.status_code is not None:
+        return diagnostic.status_code == 429 or 500 <= diagnostic.status_code <= 599
+    return False
+
+
+def _key_fingerprint(api_key: str) -> str:
+    """Return a non-secret digest of an API key for cache invalidation."""
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
 class ModelDiscoveryService:
     """Discovers and registers local (Ollama, LM Studio) and cloud model providers."""
 
     def __init__(self) -> None:
         self._probed_cache: Dict[str, Literal["supported", "unsupported", "unknown"]] = {}
+        self._cloud_catalog_cache: Dict[Tuple[str, str, str], ProviderEntry] = {}
 
     def _resolve_tool_support(
         self,
@@ -242,7 +312,7 @@ class ModelDiscoveryService:
         is_available = False
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, verify=default_ssl_context()) as client:
                 status_code, data = await _request_bounded_json(
                     client,
                     "GET",
@@ -304,7 +374,7 @@ class ModelDiscoveryService:
         is_available = False
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, verify=default_ssl_context()) as client:
                 status_code, data = await _request_bounded_json(
                     client,
                     "GET",
@@ -381,7 +451,131 @@ class ModelDiscoveryService:
             privacy_status="local" if local and local_endpoint(base_url) else "cloud",
         )
 
-    async def discover_cloud_openai(self, timeout: float = 8.0) -> ProviderEntry:
+    def _clear_provider_cache(self, provider_id: str, *, preserve_key: Optional[Tuple[str, str, str]] = None) -> None:
+        """Evict cached cloud discovery entries for provider_id, optionally keeping one active key."""
+        for key in [k for k in self._cloud_catalog_cache if k[0] == provider_id and k != preserve_key]:
+            del self._cloud_catalog_cache[key]
+
+    def _apply_cloud_cache(
+        self,
+        *,
+        provider_id: str,
+        base_url: str,
+        api_key: str,
+        live_entry: ProviderEntry,
+        allow_cached_fallback: bool,
+    ) -> ProviderEntry:
+        """Cache healthy cloud entries and selectively reuse them on transient read-only failures."""
+        if live_entry.kind != "cloud":
+            return live_entry
+
+        cache_key = (provider_id, base_url, _key_fingerprint(api_key))
+        if live_entry.available and live_entry.models:
+            self._clear_provider_cache(provider_id, preserve_key=cache_key)
+            self._cloud_catalog_cache[cache_key] = live_entry.model_copy(update={"diagnostic": None}, deep=True)
+            return live_entry
+
+        if _is_transient_diagnostic(live_entry.diagnostic):
+            self._clear_provider_cache(provider_id, preserve_key=cache_key)
+            if allow_cached_fallback and cache_key in self._cloud_catalog_cache:
+                cached = self._cloud_catalog_cache[cache_key]
+                return cached.model_copy(update={"diagnostic": live_entry.diagnostic}, deep=True)
+            return live_entry
+
+        self._clear_provider_cache(provider_id)
+        return live_entry
+
+    async def _probe_cloud_models(
+        self,
+        *,
+        provider_id: str,
+        base_url: str,
+        headers: Dict[str, str],
+        timeout: float,
+    ) -> Tuple[Optional[List[Any]], Optional[ProviderDiagnostic]]:
+        """Fetch {base_url}/models with bounded retries and safe diagnostic classification."""
+        url = f"{base_url}/models"
+        last_diagnostic: Optional[ProviderDiagnostic] = None
+        try:
+            async with httpx.AsyncClient(timeout=timeout, verify=default_ssl_context()) as client:
+                for attempt in range(1, CLOUD_DISCOVERY_MAX_ATTEMPTS + 1):
+                    try:
+                        status_code, data = await _request_bounded_json(
+                            client,
+                            "GET",
+                            url,
+                            max_bytes=MAX_PROVIDER_JSON_RESPONSE_BYTES,
+                            headers=headers,
+                        )
+                    except CLOUD_DISCOVERY_RETRYABLE_EXCEPTIONS as exc:
+                        failure_kind = _classify_transport_error(exc)
+                        last_diagnostic = _build_diagnostic(failure_kind, error=exc)
+                        if failure_kind == "tls_verification":
+                            logger.warning(
+                                "Configured %s model discovery failed TLS verification (%s).",
+                                provider_id,
+                                type(exc).__name__,
+                            )
+                            return None, last_diagnostic
+                        logger.warning(
+                            "Configured %s model discovery failed (%s, attempt %d/%d).",
+                            provider_id,
+                            type(exc).__name__,
+                            attempt,
+                            CLOUD_DISCOVERY_MAX_ATTEMPTS,
+                        )
+                        if attempt < CLOUD_DISCOVERY_MAX_ATTEMPTS:
+                            await asyncio.sleep(min(0.6, 0.2 * attempt + random.random() * 0.2))
+                            continue
+                        return None, last_diagnostic
+                    except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
+                        failure_kind = _classify_transport_error(exc)
+                        logger.warning(
+                            "Configured %s model discovery failed (%s).",
+                            provider_id,
+                            type(exc).__name__,
+                        )
+                        return None, _build_diagnostic(failure_kind, error=exc)
+
+                    if status_code == 200:
+                        raw_models = data.get("data") if isinstance(data, dict) else None
+                        if isinstance(raw_models, list):
+                            return raw_models, None
+                        logger.warning(
+                            "Configured %s model discovery returned an invalid or oversized payload (HTTP 200).",
+                            provider_id,
+                        )
+                        return None, _build_diagnostic("invalid_response", status_code=200)
+
+                    last_diagnostic = _build_diagnostic("http_status", status_code=status_code)
+                    logger.warning(
+                        "Configured %s model discovery returned HTTP %d (attempt %d/%d).",
+                        provider_id,
+                        status_code,
+                        attempt,
+                        CLOUD_DISCOVERY_MAX_ATTEMPTS,
+                    )
+                    if status_code in CLOUD_DISCOVERY_RETRYABLE_STATUSES and attempt < CLOUD_DISCOVERY_MAX_ATTEMPTS:
+                        await asyncio.sleep(min(0.6, 0.2 * attempt + random.random() * 0.2))
+                        continue
+                    return None, last_diagnostic
+        except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
+            failure_kind = _classify_transport_error(exc)
+            logger.warning(
+                "Configured %s model discovery failed (%s).",
+                provider_id,
+                type(exc).__name__,
+            )
+            return None, _build_diagnostic(failure_kind, error=exc)
+
+        return None, last_diagnostic or _build_diagnostic("connection")
+
+    async def discover_cloud_openai(
+        self,
+        timeout: float = CLOUD_DISCOVERY_TIMEOUT_SECONDS,
+        *,
+        allow_cached_fallback: bool = False,
+    ) -> ProviderEntry:
         """Verify the configured cloud endpoint and expose only models it reports."""
         provider_id = settings.MODEL_PROVIDER if settings.MODEL_PROVIDER in {"openai", "gemini", "deepseek", "local"} else "openai"
         provider_label = {"openai": "ChatGPT", "gemini": "Gemini", "deepseek": "DeepSeek", "local": "Local"}[provider_id]
@@ -390,46 +584,49 @@ class ModelDiscoveryService:
         base_url = base_url.rstrip("/")
         api_key = (key or "").strip()
         if not api_key and not local:
+            self._clear_provider_cache(provider_id)
             return ProviderEntry(
-                id=provider_id, label=provider_label, kind="cloud", available=False,
-                base_url=base_url, models=[], privacy_status="cloud",
+                id=provider_id,
+                label=provider_label,
+                kind="cloud",
+                available=False,
+                base_url=base_url,
+                models=[],
+                privacy_status="cloud",
+                diagnostic=_build_diagnostic("configuration"),
             )
 
+        raw_models, diagnostic = await self._probe_cloud_models(
+            provider_id=provider_id,
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            timeout=timeout,
+        )
         models: List[ModelEntry] = []
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                status_code, data = await _request_bounded_json(
-                    client,
-                    "GET",
-                    f"{base_url}/models",
-                    max_bytes=MAX_PROVIDER_JSON_RESPONSE_BYTES,
-                    headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
-                )
-            raw_models = data.get("data", []) if status_code == 200 and isinstance(data, dict) else []
-            if isinstance(raw_models, list):
-                seen: set[str] = set()
-                for raw_model in raw_models[:MAX_DISCOVERED_MODELS]:
-                    if not isinstance(raw_model, dict):
-                        continue
-                    model_id = raw_model.get("id")
-                    if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS or model_id in seen:
-                        continue
-                    seen.add(model_id)
-                    models.append(
-                        self._deepseek_entry(model_id, raw_model) if provider_id == "deepseek" else ModelEntry(
-                            id=model_id,
-                            label=model_id,
-                            capabilities=["general"],
-                            tool_support=tool_support(provider_id, model_id),
-                            reasoning_support=reasoning_support(provider_id, model_id),
-                        )
+        if raw_models is not None:
+            seen: set[str] = set()
+            for raw_model in raw_models[:MAX_DISCOVERED_MODELS]:
+                if not isinstance(raw_model, dict):
+                    continue
+                model_id = raw_model.get("id")
+                if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS or model_id in seen:
+                    continue
+                seen.add(model_id)
+                models.append(
+                    self._deepseek_entry(model_id, raw_model) if provider_id == "deepseek" else ModelEntry(
+                        id=model_id,
+                        label=model_id,
+                        capabilities=["general"],
+                        tool_support=tool_support(provider_id, model_id),
+                        reasoning_support=reasoning_support(provider_id, model_id),
                     )
-        except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
-            logger.info("Configured cloud model discovery failed (%s).", type(exc).__name__)
+                )
+            if not models and diagnostic is None:
+                diagnostic = _build_diagnostic("invalid_response", status_code=200)
 
         if provider_id == "deepseek":
             models.sort(key=lambda model: (model.id != default_model, model.id != "deepseek-flash"))
-        return ProviderEntry(
+        live_entry = ProviderEntry(
             id=provider_id,
             label=provider_label,
             kind="local" if local else "cloud",
@@ -437,6 +634,14 @@ class ModelDiscoveryService:
             base_url=base_url,
             models=models,
             privacy_status="local" if local and local_endpoint(base_url) else "cloud",
+            diagnostic=diagnostic if not models else None,
+        )
+        return self._apply_cloud_cache(
+            provider_id=provider_id,
+            base_url=base_url,
+            api_key=api_key,
+            live_entry=live_entry,
+            allow_cached_fallback=allow_cached_fallback,
         )
 
     @staticmethod
@@ -460,36 +665,74 @@ class ModelDiscoveryService:
             reasoning_support=reasoning,
         )
 
-    async def discover_anthropic(self, timeout: float = 8.0) -> ProviderEntry:
+    async def discover_anthropic(
+        self,
+        timeout: float = CLOUD_DISCOVERY_TIMEOUT_SECONDS,
+        *,
+        allow_cached_fallback: bool = False,
+    ) -> ProviderEntry:
+        """Verify the configured Anthropic endpoint and expose only models it reports."""
         api_key = (settings.ANTHROPIC_API_KEY or "").strip()
         base_url = (settings.ANTHROPIC_BASE_URL or "https://api.anthropic.com/v1").rstrip("/")
         if not api_key:
-            return ProviderEntry(id="anthropic", label="Claude", kind="cloud", available=False, base_url=base_url, models=[], privacy_status="cloud")
+            self._clear_provider_cache("anthropic")
+            return ProviderEntry(
+                id="anthropic",
+                label="Claude",
+                kind="cloud",
+                available=False,
+                base_url=base_url,
+                models=[],
+                privacy_status="cloud",
+                diagnostic=_build_diagnostic("configuration"),
+            )
+
+        raw_models, diagnostic = await self._probe_cloud_models(
+            provider_id="anthropic",
+            base_url=base_url,
+            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+            timeout=timeout,
+        )
         models: List[ModelEntry] = []
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                status_code, data = await _request_bounded_json(
-                    client,
-                    "GET",
-                    f"{base_url}/models",
-                    max_bytes=MAX_PROVIDER_JSON_RESPONSE_BYTES,
-                    headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        if raw_models is not None:
+            seen: set[str] = set()
+            for raw_model in raw_models[:MAX_DISCOVERED_MODELS]:
+                if not isinstance(raw_model, dict):
+                    continue
+                model_id = raw_model.get("id")
+                if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS or model_id in seen:
+                    continue
+                seen.add(model_id)
+                label = raw_model.get("display_name")
+                models.append(
+                    ModelEntry(
+                        id=model_id,
+                        label=label if isinstance(label, str) and label else model_id,
+                        capabilities=["general", "code", "reasoning", "research"],
+                        tool_support=tool_support("anthropic", model_id),
+                        reasoning_support=reasoning_support("anthropic", model_id),
+                    )
                 )
-            raw_models = data.get("data", []) if status_code == 200 and isinstance(data, dict) else []
-            if isinstance(raw_models, list):
-                seen: set[str] = set()
-                for raw_model in raw_models[:MAX_DISCOVERED_MODELS]:
-                    if not isinstance(raw_model, dict):
-                        continue
-                    model_id = raw_model.get("id")
-                    if not isinstance(model_id, str) or not model_id or len(model_id) > MAX_MODEL_ID_CHARS or model_id in seen:
-                        continue
-                    seen.add(model_id)
-                    label = raw_model.get("display_name")
-                    models.append(ModelEntry(id=model_id, label=label if isinstance(label, str) and label else model_id, capabilities=["general", "code", "reasoning", "research"], tool_support=tool_support("anthropic", model_id), reasoning_support=reasoning_support("anthropic", model_id)))
-        except (httpx.RequestError, httpx.HTTPError, OSError, ValueError) as exc:
-            logger.info("Configured Claude model discovery failed (%s).", type(exc).__name__)
-        return ProviderEntry(id="anthropic", label="Claude", kind="cloud", available=bool(models), base_url=base_url, models=models, privacy_status="cloud")
+            if not models and diagnostic is None:
+                diagnostic = _build_diagnostic("invalid_response", status_code=200)
+
+        live_entry = ProviderEntry(
+            id="anthropic",
+            label="Claude",
+            kind="cloud",
+            available=bool(models),
+            base_url=base_url,
+            models=models,
+            privacy_status="cloud",
+            diagnostic=diagnostic if not models else None,
+        )
+        return self._apply_cloud_cache(
+            provider_id="anthropic",
+            base_url=base_url,
+            api_key=api_key,
+            live_entry=live_entry,
+            allow_cached_fallback=allow_cached_fallback,
+        )
 
     def get_mock_provider(self) -> Optional[ProviderEntry]:
         """Expose mock provider when in mock testing mode."""
@@ -528,13 +771,17 @@ class ModelDiscoveryService:
         self,
         ollama_url: Optional[str] = None,
         lmstudio_url: Optional[str] = None,
+        force_refresh: bool = False,
     ) -> ModelCatalogResponse:
         """Run all provider discovery in parallel and return catalog without sensitive keys."""
-        import asyncio
-
         ollama_task = self.discover_ollama(ollama_url or settings.OLLAMA_BASE_URL)
         lmstudio_task = self.discover_lmstudio(lmstudio_url or settings.LMSTUDIO_BASE_URL)
-        configured_task = self.discover_anthropic() if settings.MODEL_PROVIDER == "anthropic" else self.discover_cloud_openai()
+        allow_cached_fallback = not force_refresh
+        configured_task = (
+            self.discover_anthropic(allow_cached_fallback=allow_cached_fallback)
+            if settings.MODEL_PROVIDER == "anthropic"
+            else self.discover_cloud_openai(allow_cached_fallback=allow_cached_fallback)
+        )
 
         ollama_entry, lmstudio_entry, configured_entry = await asyncio.gather(ollama_task, lmstudio_task, configured_task)
 
@@ -718,7 +965,7 @@ class ModelDiscoveryService:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, verify=default_ssl_context()) as client:
                 status_code, data = await _request_bounded_json(
                     client,
                     "POST",

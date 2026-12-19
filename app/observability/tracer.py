@@ -66,6 +66,10 @@ class TraceService:
                 for row in safe_transforms:
                     if isinstance(row, dict) and row.get("item_id") in transform_counts:
                         row["original_tokens"], row["final_tokens"] = transform_counts[row["item_id"]]
+        elif event_type == "context_compacted":
+            for field in ("before_estimated_tokens", "after_estimated_tokens"):
+                if isinstance(sanitized_payload.get(field), int):
+                    safe_payload[field] = sanitized_payload[field]
 
         event = RunEventModel(
             run_id=run_id,

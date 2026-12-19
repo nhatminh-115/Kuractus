@@ -174,7 +174,14 @@ async def _resolve_checkpoint_interrupt(
     return None, {}, None
 
 
-async def _persist_run_messages(db: AsyncSession, run: RunModel, response: str) -> None:
+async def persist_run_messages(
+    db: AsyncSession,
+    run: RunModel,
+    response: str,
+    *,
+    assistant_status: Optional[str] = None,
+    context_object_ids: Optional[list[str]] = None,
+) -> tuple[Optional[str], Optional[str]]:
     # Keep transcript writes in the caller's transaction so the terminal run
     # state cannot commit without its user-visible response.
     result = await db.execute(
@@ -190,15 +197,20 @@ async def _persist_run_messages(db: AsyncSession, run: RunModel, response: str) 
     roles = {message.role for message in messages}
     privacy_policy = (run.routing_snapshot_json or {}).get("privacy_policy", "public")
     memory = SQLMemoryService(db)
+    user_message_id = next((message.id for message in messages if message.role == "user"), None)
 
     if "user" not in roles:
-        await memory.save_message(
+        user_metadata: Dict[str, Any] = {"run_id": run.id, "privacy_policy": privacy_policy}
+        if context_object_ids:
+            user_metadata["context_object_ids"] = list(dict.fromkeys(context_object_ids))
+        user_message = await memory.save_message(
             run.session_id,
             role="user",
             content=run.user_message,
-            metadata={"run_id": run.id, "privacy_policy": privacy_policy},
+            metadata=user_metadata,
             commit=False,
         )
+        user_message_id = user_message.id
 
     assistant_messages = [message for message in messages if message.role == "assistant"]
     if assistant_messages:
@@ -206,19 +218,36 @@ async def _persist_run_messages(db: AsyncSession, run: RunModel, response: str) 
         await db.execute(delete(DeepSeekMessageStateModel).where(DeepSeekMessageStateModel.message_id.in_(message_ids)))
         for message in assistant_messages:
             message.content = response
+            if assistant_status is not None:
+                existing_meta = dict(message.metadata_json or {})
+                existing_meta["status"] = assistant_status
+                message.metadata_json = existing_meta
         await db.execute(
             update(WorkspaceObjectModel)
             .where(WorkspaceObjectModel.source_message_id.in_(message_ids))
-            .values(content=response, title=response[:255])
+            .values(
+                content=response,
+                title=response.strip().splitlines()[0][:255] if response.strip() else "Conversation turn",
+            )
         )
+        assistant_message_id = assistant_messages[-1].id
     else:
-        await memory.save_message(
+        assistant_metadata: Dict[str, Any] = {"run_id": run.id, "privacy_policy": privacy_policy}
+        if assistant_status is not None:
+            assistant_metadata["status"] = assistant_status
+        assistant_message = await memory.save_message(
             run.session_id,
             role="assistant",
             content=response,
-            metadata={"run_id": run.id, "privacy_policy": privacy_policy},
+            metadata=assistant_metadata,
             commit=False,
         )
+        assistant_message_id = assistant_message.id
+
+    return user_message_id, assistant_message_id
+
+
+_persist_run_messages = persist_run_messages
 
 
 async def _mark_interrupted(
@@ -268,7 +297,7 @@ async def _mark_interrupted(
             )
         )
 
-    await _persist_run_messages(db, root, _INTERRUPTED_RESPONSE)
+    await persist_run_messages(db, root, _INTERRUPTED_RESPONSE, assistant_status=RunStatus.FAILED.value)
     for run in interrupted_runs:
         await trace_service.record_event(
             run_id=run.id,
@@ -325,7 +354,7 @@ async def _finalize_lost_cancellation(
             )
         )
 
-    await _persist_run_messages(db, root, _CANCELLED_RESPONSE)
+    await persist_run_messages(db, root, _CANCELLED_RESPONSE, assistant_status=RunStatus.CANCELLED.value)
     await db.commit()
     for run in cancelled_runs:
         await trace_service.record_event(

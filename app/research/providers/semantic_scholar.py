@@ -8,6 +8,7 @@ import httpx
 
 from app.core.logging import logger
 from app.core.settings import settings
+from app.core.tls import default_ssl_context
 from app.research.cache import research_cache
 from app.research.dedup import compute_canonical_id, extract_arxiv_id, extract_doi
 from app.research.document import FullTextStatus
@@ -214,7 +215,11 @@ class SemanticScholarResearchProvider(ResearchSourceProvider):
             "fields": self.DEFAULT_FIELDS,
         }
 
-        async with httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=False, verify=True) as client:
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            follow_redirects=False,
+            verify=default_ssl_context(),
+        ) as client:
             resp_data = await self._request_with_retry(client, "paper/search", params=params)
 
         if not isinstance(resp_data, dict) or not isinstance(resp_data.get("data"), list):
@@ -252,7 +257,11 @@ class SemanticScholarResearchProvider(ResearchSourceProvider):
 
         params = {"fields": self.DEFAULT_FIELDS}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=False, verify=True) as client:
+            async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            follow_redirects=False,
+            verify=default_ssl_context(),
+        ) as client:
                 resp_data = await self._request_with_retry(client, f"paper/{target_id}", params=params)
         except ResearchProviderUnavailable:
             return None

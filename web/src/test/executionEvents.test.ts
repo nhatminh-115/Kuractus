@@ -156,4 +156,22 @@ describe('execution trace event projection', () => {
       { label: 'Duration', value: '820 ms' },
     ]));
   });
+
+  it('formats context_compacted metrics without exposing transcript content', () => {
+    const [step] = mapRunEventsToExecutionSteps([
+      event('context_compacted', {
+        compacted_messages: 6,
+        before_estimated_tokens: 7200,
+        after_estimated_tokens: 2100,
+      }),
+    ]);
+
+    expect(step.label).toBe('Working context compacted');
+    expect(step.detail).toContain('Compacted 6 earlier messages');
+    expect(step.details).toEqual([
+      { label: 'Compacted messages', value: '6' },
+      { label: 'Before', value: `${(7200).toLocaleString()} tokens` },
+      { label: 'After', value: `${(2100).toLocaleString()} tokens` },
+    ]);
+  });
 });

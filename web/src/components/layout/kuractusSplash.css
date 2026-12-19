@@ -1,0 +1,165 @@
+.kuractus-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 45%, #0d111c 0%, #050608 72%);
+  color: #ffffff;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  opacity: 1;
+  transition: opacity 300ms ease;
+}
+
+.kuractus-splash.is-fading-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.kuractus-splash__wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+}
+
+.kuractus-splash__ambient {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 999px;
+  background: rgba(129, 140, 248, 0.16);
+  filter: blur(68px);
+  pointer-events: none;
+  opacity: 0;
+  animation: kuractusAmbientIn 1.2s ease forwards 0.08s;
+}
+
+.kuractus-splash__mark {
+  width: 176px;
+  height: 176px;
+  position: relative;
+  z-index: 2;
+}
+
+.kuractus-splash__mark svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.kuractus-splash__wordmark {
+  margin-top: 12px;
+  text-align: center;
+  position: relative;
+  z-index: 2;
+}
+
+.kuractus-splash__wordmark h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  opacity: 0;
+  transform: translateY(8px);
+  animation: kuractusFadeUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards 0.95s;
+}
+
+.kuractus-splash__wordmark p {
+  margin: 6px 0 0;
+  font-size: 10.5px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #71717a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  opacity: 0;
+  transform: translateY(6px);
+  animation: kuractusFadeUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards 1.1s;
+}
+
+.kuractus-splash__status {
+  margin-top: 22px;
+  min-height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  z-index: 2;
+  color: #9ca3af;
+  font-size: 12px;
+  letter-spacing: 0.01em;
+}
+
+.kuractus-splash__pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #818cf8;
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.75);
+  animation: kuractusPulse 1.4s ease-in-out infinite;
+}
+
+.kuractus-splash__actions {
+  margin-top: 14px;
+  display: flex;
+  gap: 10px;
+  position: relative;
+  z-index: 2;
+}
+
+.kuractus-splash.is-reduced-motion .kuractus-splash__ambient,
+.kuractus-splash.is-reduced-motion .kuractus-splash__wordmark h1,
+.kuractus-splash.is-reduced-motion .kuractus-splash__wordmark p {
+  animation: none;
+  opacity: 1;
+  transform: none;
+}
+
+.kuractus-splash.is-reduced-motion .kuractus-splash__pulse {
+  animation: none;
+}
+
+@keyframes kuractusFadeUp {
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kuractusAmbientIn {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kuractusPulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kuractus-splash__ambient,
+  .kuractus-splash__wordmark h1,
+  .kuractus-splash__wordmark p {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .kuractus-splash__pulse {
+    animation: none;
+  }
+  .kuractus-splash {
+    transition-duration: 120ms;
+  }
+}

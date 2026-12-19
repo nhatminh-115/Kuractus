@@ -896,3 +896,175 @@ async def test_shared_api_token_preserves_per_automation_webhook_authentication(
     )
     assert valid_webhook_secret.status_code == 422
     assert "X-Aura-Event-Id" in valid_webhook_secret.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_and_followup_persist_without_gap_or_parallel_branch(
+    async_client: AsyncClient,
+    test_db_session,
+    monkeypatch,
+):
+    from app.core.errors import ProviderError
+    from app.db.models import WorkspaceEdgeModel, WorkspaceObjectModel
+    from app.models.base import ModelResponse
+    from app.models.mock_provider import MockModelProvider
+    from app.models.router import model_router
+    import app.orchestrator.graph as graph_mod
+
+    created = await async_client.post(
+        "/v1/sessions",
+        json={"title": "Continuity", "project_name": "Continuity Project"},
+    )
+    assert created.status_code in {200, 201}
+    session_id = created.json()["id"]
+
+    real_get_graph = graph_mod.get_compiled_graph
+
+    class FailingGraph:
+        async def ainvoke(self, *_args, **_kwargs):
+            raise ProviderError(
+                "Provider deepseek returned status 402: secret token sk-leak",
+                details={"provider": "deepseek", "status_code": 402, "body": "secret token sk-leak"},
+            )
+
+    async def get_failing_graph():
+        return FailingGraph()
+
+    monkeypatch.setattr("app.api.routes.chat.get_compiled_graph", get_failing_graph)
+    first_resp = await async_client.post(
+        "/v1/chat",
+        json={
+            "session_id": session_id,
+            "project_name": "Continuity Project",
+            "message": "Turn one before failure.",
+        },
+    )
+    assert first_resp.status_code == 502
+    failed_run_id = first_resp.json()["details"]["run_id"]
+    assert "sk-leak" not in first_resp.text
+
+    monkeypatch.setattr("app.api.routes.chat.get_compiled_graph", real_get_graph)
+    mock = model_router.get_provider("mock")
+    assert isinstance(mock, MockModelProvider)
+    mock.clear_queue()
+    mock.queue_response(ModelResponse(content="Turn two recovered cleanly.", finish_reason="stop"))
+
+    followup_resp = await async_client.post(
+        "/v1/chat",
+        json={
+            "session_id": session_id,
+            "project_name": "Continuity Project",
+            "message": "Tiếp tục đi",
+        },
+    )
+    assert followup_resp.status_code == 200
+    followup_data = followup_resp.json()
+    assert followup_data["status"] == "completed"
+    assert followup_data["response"] == "Turn two recovered cleanly."
+
+    session_resp = await async_client.get(f"/v1/sessions/{session_id}")
+    assert session_resp.status_code == 200
+    msgs = session_resp.json()["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
+    assert msgs[0]["content"] == "Turn one before failure."
+    assert msgs[1]["run_id"] == failed_run_id
+    assert msgs[1]["run_status"] == "failed"
+    assert msgs[1]["execution_step_count"] >= 2
+    assert "DeepSeek reports insufficient API balance or quota (HTTP 402)." in msgs[1]["content"]
+    assert "sk-leak" not in msgs[1]["content"]
+    assert msgs[2]["content"] == "Tiếp tục đi"
+    assert msgs[3]["run_id"] == followup_data["run_id"]
+    assert msgs[3]["run_status"] == "completed"
+    assert msgs[3]["execution_step_count"] >= 2
+
+    run1_detail = await async_client.get(f"/v1/runs/{failed_run_id}")
+    run2_detail = await async_client.get(f"/v1/runs/{followup_data['run_id']}")
+    assert msgs[1]["execution_step_count"] == len(run1_detail.json()["events"])
+    assert msgs[3]["execution_step_count"] == len(run2_detail.json()["events"])
+
+    objects = {
+        obj.source_message_id: obj
+        for obj in (
+            await test_db_session.scalars(
+                select(WorkspaceObjectModel).where(WorkspaceObjectModel.session_id == session_id)
+            )
+        ).all()
+        if obj.source_message_id
+    }
+    edges = (
+        await test_db_session.scalars(
+            select(WorkspaceEdgeModel).where(WorkspaceEdgeModel.project_name == "Continuity Project")
+        )
+    ).all()
+    edge_tuples = {(e.source_object_id, e.relation_type, e.target_object_id) for e in edges}
+    u1, a1, u2, a2 = (objects[m["id"]].id for m in msgs)
+    assert (u1, "reply", a1) in edge_tuples
+    assert (a1, "continues", u2) in edge_tuples
+    assert (u2, "reply", a2) in edge_tuples
+    assert len([e for e in edges if e.relation_type == "continues"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_session_hydration_exposes_run_status_and_step_counts_for_all_outcomes(
+    async_client: AsyncClient,
+    test_db_session,
+):
+    from datetime import datetime, timedelta, timezone
+    from app.db.models import MessageModel, SessionModel
+
+    base_time = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    session = SessionModel(id="sess-all-outcomes", title="All Outcomes", metadata_json={})
+    test_db_session.add(session)
+    await test_db_session.flush()
+
+    outcomes = [
+        ("run-done", "completed", "Done answer", 3),
+        ("run-cancel", "cancelled", "Execution was stopped by user request.", 2),
+        ("run-fail", "failed", "Provider request failed.", 4),
+    ]
+    for idx, (run_id, run_status, answer, event_count) in enumerate(outcomes):
+        test_db_session.add(
+            RunModel(
+                id=run_id,
+                session_id=session.id,
+                status=run_status,
+                user_message=f"Question {idx}",
+                final_response=answer,
+            )
+        )
+        test_db_session.add(
+            MessageModel(
+                session_id=session.id,
+                role="user",
+                content=f"Question {idx}",
+                metadata_json={"run_id": run_id},
+                created_at=base_time + timedelta(seconds=idx * 2),
+            )
+        )
+        test_db_session.add(
+            MessageModel(
+                session_id=session.id,
+                role="assistant",
+                content=answer,
+                metadata_json={"run_id": run_id, "status": run_status},
+                created_at=base_time + timedelta(seconds=idx * 2 + 1),
+            )
+        )
+        for ev_idx in range(event_count):
+            test_db_session.add(
+                RunEventModel(
+                    run_id=run_id,
+                    event_type="step_completed" if ev_idx < event_count - 1 else f"run_{run_status}",
+                    payload={"step": ev_idx + 1},
+                )
+            )
+    await test_db_session.commit()
+
+    resp = await async_client.get(f"/v1/sessions/{session.id}")
+    assert resp.status_code == 200
+    assistants = [m for m in resp.json()["messages"] if m["role"] == "assistant"]
+    assert [(m["run_id"], m["run_status"], m["execution_step_count"]) for m in assistants] == [
+        ("run-done", "completed", 3),
+        ("run-cancel", "cancelled", 2),
+        ("run-fail", "failed", 4),
+    ]

@@ -7,8 +7,14 @@ import httpx
 from app.core.errors import ProviderError
 from app.core.logging import logger
 from app.core.settings import settings
+from app.core.tls import default_ssl_context
 from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole, ModelUsage, ToolCallRequest
 from app.models.provider import ModelProvider
+from app.models.provider_diagnostics import (
+    failure_description,
+    is_tls_verification_error,
+    safe_transport_error_type,
+)
 from app.models.wire_capabilities import wire_effort
 
 
@@ -103,7 +109,10 @@ class AnthropicModelProvider(ModelProvider):
         }
         url = f"{self._base_url}/messages"
         try:
-            async with httpx.AsyncClient(timeout=self._request_timeout_seconds) as client:
+            async with httpx.AsyncClient(
+                timeout=self._request_timeout_seconds,
+                verify=default_ssl_context(),
+            ) as client:
                 response = await client.post(url, headers=headers, json=payload)
             if response.status_code >= 400:
                 raise ProviderError(
@@ -114,18 +123,22 @@ class AnthropicModelProvider(ModelProvider):
             stop_reason = data.get("stop_reason")
             content: list[str] = []
             tool_calls: list[ToolCallRequest] = []
+            truncated_tool_call = False
             for block in data.get("content", []):
                 if not isinstance(block, dict):
                     continue
                 if block.get("type") == "text" and isinstance(block.get("text"), str):
                     content.append(block["text"])
-                elif block.get("type") == "tool_use" and stop_reason == "tool_use":
-                    arguments = block.get("input")
-                    if not isinstance(arguments, dict):
-                        raise ValueError("Claude tool arguments are not a JSON object.")
-                    tool_calls.append(ToolCallRequest(
-                        id=block["id"], name=block["name"], arguments=arguments,
-                    ))
+                elif block.get("type") == "tool_use":
+                    if stop_reason == "tool_use":
+                        arguments = block.get("input")
+                        if not isinstance(arguments, dict):
+                            raise ValueError("Claude tool arguments are not a JSON object.")
+                        tool_calls.append(ToolCallRequest(
+                            id=block["id"], name=block["name"], arguments=arguments,
+                        ))
+                    elif stop_reason in {"max_tokens", "model_context_window_exceeded"}:
+                        truncated_tool_call = True
             usage_data = data.get("usage", {})
             input_tokens = usage_data.get("input_tokens", 0) if isinstance(usage_data, dict) else 0
             output_tokens = usage_data.get("output_tokens", 0) if isinstance(usage_data, dict) else 0
@@ -144,8 +157,19 @@ class AnthropicModelProvider(ModelProvider):
                     else "error"
                 ),
                 applied_reasoning=request.selected_reasoning if effort is not None else None,
+                provider_diagnostics={"truncated_tool_call": True} if truncated_tool_call else {},
             )
-        except httpx.RequestError:
+        except httpx.RequestError as error:
+            if is_tls_verification_error(error):
+                logger.error("TLS certificate verification failed for Anthropic.")
+                raise ProviderError(
+                    failure_description("tls_verification")[1],
+                    details={
+                        "provider": self.name,
+                        "failure_kind": "tls_verification",
+                        "transport_error_type": safe_transport_error_type(error),
+                    },
+                ) from None
             logger.error("HTTP request to Anthropic failed.")
             raise ProviderError("Connection to Claude failed.") from None
         except (AttributeError, KeyError, TypeError, ValueError):

@@ -1,4 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { StackedTurnNode } from './StackedTurnNode';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   ArrowRight,
@@ -17,9 +18,11 @@ import {
   Minimize2,
   Network,
   NotebookPen,
+  Pencil,
   Rows3,
   Sparkles,
   SquareTerminal,
+  Trash2,
   UserRound,
 } from 'lucide-react';
 import type { AuraFlowNode, AuraNodeData, NodeDensity, RoutingPrivacy } from '../../types';
@@ -74,6 +77,10 @@ function kindIcon(kind: AuraNodeData['kind']) {
 }
 
 export function AuraNodeCard({ id, data, selected }: NodeProps<AuraFlowNode>) {
+  if (data.kind === 'turn') {
+    return <StackedTurnNode id={id} data={data} selected={selected} />;
+  }
+
   const Icon = kindIcon(data.kind);
   const DensityIcon = densityIcons[data.density];
   const isExecution = data.kind === 'execution';
@@ -97,6 +104,12 @@ export function AuraNodeCard({ id, data, selected }: NodeProps<AuraFlowNode>) {
   return (
     <div
       onPointerMove={updateGlow}
+      onDoubleClick={(event) => {
+        if (data.kind === 'note' && data.density !== 'full') {
+          event.stopPropagation();
+          data.onCycleDensity?.(id);
+        }
+      }}
       className={`aura-node glow-surface aura-node--${data.kind} aura-node--${data.accent ?? 'slate'} aura-node--${data.density} ${selected ? 'is-selected' : ''} ${data.running ? 'is-running' : ''}`}
     >
       <Handle id="target-left" type="target" position={Position.Left} className="aura-handle aura-handle--target" />
@@ -130,7 +143,17 @@ export function AuraNodeCard({ id, data, selected }: NodeProps<AuraFlowNode>) {
         )}
       </div>
 
-      <h3 className="aura-node__title">{data.title}</h3>
+      {data.kind === 'note' && data.density === 'full' ? (
+        <input
+          className="note-title-input--board nodrag nopan"
+          value={data.title}
+          onChange={(event) => data.onChangeTitle?.(id, event.target.value)}
+          aria-label="Note title"
+          placeholder="Untitled note"
+        />
+      ) : (
+        <h3 className="aura-node__title">{data.title}</h3>
+      )}
 
       {data.kind === 'bridge' && data.density === 'full' ? (
         <BridgeBody id={id} data={data} />
@@ -142,9 +165,10 @@ export function AuraNodeCard({ id, data, selected }: NodeProps<AuraFlowNode>) {
           value={data.body}
           onChange={(event) => data.onChangeBody?.(id, event.target.value)}
           aria-label="Edit manual note"
+          placeholder="Write your note…"
         />
       ) : (
-        <p className="aura-node__body">{displayText}</p>
+        <p className="aura-node__body">{displayText || (data.kind === 'note' ? 'Empty note · click Edit or double-click' : '')}</p>
       )}
 
       {(data.workspaceObjectType === 'manual_note' || data.workspaceObjectType === 'context_bridge') && data.density === 'full' ? (
@@ -192,6 +216,43 @@ export function AuraNodeCard({ id, data, selected }: NodeProps<AuraFlowNode>) {
         </div>
       ) : null}
 
+      {data.kind === 'note' ? (
+        <div className="aura-node__actions nodrag nopan">
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              data.onCycleDensity?.(id);
+            }}
+          >
+            {data.density === 'full' ? <><Check size={11} /> Done</> : <><Pencil size={11} /> Edit</>}
+          </button>
+          {data.onOpenNoteInNotes ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                data.onOpenNoteInNotes?.(id);
+              }}
+            >
+              <NotebookPen size={11} /> Open in Notes
+            </button>
+          ) : null}
+          {data.onDeleteNote ? (
+            <button
+              type="button"
+              className="aura-node__action-danger"
+              aria-label={`Delete note: ${data.title || 'Untitled note'}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                data.onDeleteNote?.(id);
+              }}
+            >
+              <Trash2 size={11} /> Delete
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {data.onBranch && (data.kind === 'answer' || data.workspaceObjectType === 'conversation_turn') ? (
         <div className="aura-node__actions nodrag nopan">
           <button type="button" onClick={() => data.onBranch?.(id)}>

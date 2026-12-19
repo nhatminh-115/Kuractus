@@ -139,11 +139,11 @@ class SQLMemoryService(MemoryService):
             )
         )
         continuation_pairs = {(source_id, target_id) for source_id, target_id in existing_continuations.all()}
-        previous_assistant: Optional[WorkspaceObjectModel] = None
+        previous_turn: Optional[WorkspaceObjectModel] = None
         for message in messages:
             item = objects_by_message[message.id]
             if message.role == "user":
-                pair = (previous_assistant.id, item.id) if previous_assistant else None
+                pair = (previous_turn.id, item.id) if previous_turn else None
                 if pair and pair not in continuation_pairs:
                     self.db.add(WorkspaceEdgeModel(
                         project_name=project_name,
@@ -155,8 +155,9 @@ class SQLMemoryService(MemoryService):
                         metadata_json={},
                     ))
                     continuation_pairs.add(pair)
+                previous_turn = item
             elif message.role == "assistant":
-                previous_assistant = item
+                previous_turn = item
 
         await self.db.commit()
         await self.db.refresh(session)
@@ -206,23 +207,38 @@ class SQLMemoryService(MemoryService):
             await self.db.flush()
 
             if role == "user":
-                prior_assistant_result = await self.db.execute(
+                prior_candidates_result = await self.db.execute(
                     select(WorkspaceObjectModel)
                     .where(
                         WorkspaceObjectModel.session_id == session_id,
-                        (
-                            ((WorkspaceObjectModel.object_type == "conversation_turn") & (WorkspaceObjectModel.created_by == "assistant"))
-                            | (WorkspaceObjectModel.object_type == "conversation_branch")
-                        ),
+                        WorkspaceObjectModel.id != workspace_object.id,
+                        WorkspaceObjectModel.object_type.in_(["conversation_turn", "conversation_branch"]),
                     )
                     .order_by(WorkspaceObjectModel.created_at.desc(), WorkspaceObjectModel.id.desc())
-                    .limit(1)
                 )
-                prior_assistant = prior_assistant_result.scalar_one_or_none()
-                if prior_assistant is not None:
+                replied_users_result = await self.db.execute(
+                    select(WorkspaceEdgeModel.source_object_id).where(
+                        WorkspaceEdgeModel.project_name == session.project_name,
+                        WorkspaceEdgeModel.relation_type == "reply",
+                    )
+                )
+                replied_user_ids = set(replied_users_result.scalars())
+                prior_turn = next(
+                    (
+                        candidate
+                        for candidate in prior_candidates_result.scalars()
+                        if not (
+                            candidate.object_type == "conversation_turn"
+                            and candidate.created_by == "user"
+                            and candidate.id in replied_user_ids
+                        )
+                    ),
+                    None,
+                )
+                if prior_turn is not None:
                     self.db.add(WorkspaceEdgeModel(
                         project_name=session.project_name,
-                        source_object_id=prior_assistant.id,
+                        source_object_id=prior_turn.id,
                         target_object_id=workspace_object.id,
                         relation_type="continues",
                         edge_family="context",

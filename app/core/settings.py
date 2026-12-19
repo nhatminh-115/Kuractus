@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434/v1"
     LMSTUDIO_BASE_URL: str = "http://127.0.0.1:1234/v1"
     MODEL_TEMPERATURE: float = 0.0
-    MODEL_MAX_TOKENS: int = 2048
+    MODEL_MAX_TOKENS: int = 16384
     MODEL_REQUEST_TIMEOUT_SECONDS: float = Field(
         default=60.0,
         gt=0,

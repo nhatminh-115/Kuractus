@@ -17,6 +17,7 @@ from app.api.schemas import (
     ApprovalResponse,
 )
 from app.api.pagination import decode_timestamp_id_cursor, set_next_cursor_header
+from app.api.run_recovery import persist_run_messages
 from app.api.run_resume_lock import lock_run_resume
 from app.approvals.service import ApprovalService
 from app.core.errors import (
@@ -54,7 +55,12 @@ def _get_active_interrupt(snapshot: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def _record_parent_resume_failure(parent: RunModel, exc: Exception, trace_service: TraceService) -> None:
+async def _record_parent_resume_failure(
+    parent: RunModel,
+    exc: Exception,
+    trace_service: TraceService,
+    db: Optional[AsyncSession] = None,
+) -> None:
     provider_failure = isinstance(exc, ProviderError)
     if provider_failure:
         logger.error(
@@ -63,6 +69,7 @@ async def _record_parent_resume_failure(parent: RunModel, exc: Exception, trace_
         )
         parent.error_message = MODEL_PROVIDER_FAILURE_STORAGE_MESSAGE
         parent.final_response = MODEL_PROVIDER_FAILURE_MESSAGE
+        failure_text = MODEL_PROVIDER_FAILURE_MESSAGE
         await trace_service.record_event(
             run_id=parent.id,
             session_id=parent.session_id,
@@ -74,7 +81,16 @@ async def _record_parent_resume_failure(parent: RunModel, exc: Exception, trace_
             "Parent graph failed while resuming after specialist completion.",
             extra={"run_id": parent.id, "details": {"exception_type": type(exc).__name__}},
         )
+        failure_text = exc.message if isinstance(exc, AuraError) else INTERNAL_EXECUTION_FAILURE_MESSAGE
     parent.status = RunStatus.FAILED.value
+    if db is not None and parent.parent_run_id is None:
+        parent.final_response = parent.final_response or failure_text
+        await persist_run_messages(
+            db,
+            parent,
+            failure_text,
+            assistant_status=RunStatus.FAILED.value,
+        )
 
 
 @router.get("/pending", response_model=List[ApprovalResponse])
@@ -347,6 +363,13 @@ async def submit_approval_decision(
                 delegation.status = RunStatus.FAILED.value
                 delegation.result_summary = failure_response
                 delegation.pending_approval_id = None
+            elif getattr(run_record, "parent_run_id", None) is None:
+                await persist_run_messages(
+                    db,
+                    run_record,
+                    failure_response,
+                    assistant_status=RunStatus.FAILED.value,
+                )
             await db.commit()
             if trace_service:
                 await trace_service.record_event(
@@ -397,7 +420,7 @@ async def submit_approval_decision(
                                 parent.final_response = parent_final.get("final_response")
                                 parent.error_message = parent_final.get("error_message")
                         except Exception as parent_exc:
-                            await _record_parent_resume_failure(parent, parent_exc, trace_service)
+                            await _record_parent_resume_failure(parent, parent_exc, trace_service, db=db)
                     await db.commit()
 
             return ApprovalDecisionResponse(
@@ -467,7 +490,7 @@ async def submit_approval_decision(
                         parent.status = parent_final.get("execution_status", exec_status)
                         parent.final_response = parent_final.get("final_response") or f"Personal Orchestrator: Specialist completed task. {final_response}"
                     except Exception as parent_exc:
-                        await _record_parent_resume_failure(parent, parent_exc, trace_service)
+                        await _record_parent_resume_failure(parent, parent_exc, trace_service, db=db)
                 else:
                     parent.status = exec_status
                     parent.final_response = f"Personal Orchestrator: Specialist completed task. {final_response}"

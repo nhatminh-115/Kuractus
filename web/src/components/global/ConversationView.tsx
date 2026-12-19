@@ -4,11 +4,11 @@ import {
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
-  PanelRightClose,
   PanelRightOpen,
   Pencil,
   Plus,
   Save,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -39,6 +39,7 @@ interface ConversationViewProps {
   showInspectorToggle: boolean;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  hideConversationList?: boolean;
   children?: ReactNode;
 }
 
@@ -70,6 +71,7 @@ export function ConversationView({
   showInspectorToggle,
   inspectorOpen,
   onToggleInspector,
+  hideConversationList = false,
   children,
 }: ConversationViewProps) {
   const [controlsExpanded, setControlsExpanded] = useState(false);
@@ -127,10 +129,10 @@ export function ConversationView({
           {showInspectorToggle ? <button className={`conversation-v16__context ${inspectorOpen ? 'is-active' : ''}`} type="button" title="Toggle inspector" aria-pressed={inspectorOpen} onClick={onToggleInspector}><PanelRightOpen size={14} /> Context</button> : null}
         </div>
         <button className={`conversation-v16__controls-toggle ${controlsExpanded ? 'is-open' : ''}`} type="button" aria-label={controlsExpanded ? 'Collapse conversation options' : 'Expand conversation options'} title="Conversation options" aria-expanded={controlsExpanded} aria-controls="conversation-inline-controls" onClick={() => setControlsExpanded((value) => !value)}>
-          {controlsExpanded ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+          {controlsExpanded ? <><X size={14} /><span>Close</span></> : <><SlidersHorizontal size={14} /><span>Options</span></>}
         </button>
       </header>
-      {project ? children : (
+      {project ? children : hideConversationList ? null : (
           <div className={`conversation-v16__all-projects ${listCollapsed ? 'is-collapsed' : ''}`}>
             <div className="conversation-v16__all-heading">
               <h2 className="conversation-v16__all-heading-copy">Conversations</h2>

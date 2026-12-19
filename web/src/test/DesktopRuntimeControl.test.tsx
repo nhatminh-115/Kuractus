@@ -324,4 +324,80 @@ describe('DesktopRuntimeControl settings', () => {
     expect(screen.queryByText('sk-rejected-private')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Provider model' })).not.toBeInTheDocument();
   });
+
+  it.each([
+    {
+      name: 'HTTP 402 billing failure',
+      diagnostic: {
+        failure_kind: 'http_status',
+        category: 'billing',
+        status_code: 402,
+        transport_error_type: null,
+        message: 'The provider reported insufficient balance or quota (HTTP 402).',
+      },
+      expectedAlert: 'The provider reported insufficient balance or quota (HTTP 402). Your workspace data is unchanged.',
+    },
+    {
+      name: 'timeout failure with transport error type',
+      diagnostic: {
+        failure_kind: 'timeout',
+        category: 'timeout',
+        status_code: null,
+        transport_error_type: 'ReadTimeout',
+        message: 'The provider request timed out.',
+      },
+      expectedAlert: 'The provider request timed out (ReadTimeout). Your workspace data is unchanged.',
+    },
+    {
+      name: 'connection failure with transport error type',
+      diagnostic: {
+        failure_kind: 'connection',
+        category: 'connection',
+        status_code: null,
+        transport_error_type: 'ConnectError',
+        message: 'The connection to the model provider failed.',
+      },
+      expectedAlert: 'The connection to the model provider failed (ConnectError). Your workspace data is unchanged.',
+    },
+  ])('surfaces allowlisted provider diagnostic for $name and trims pasted key whitespace', async ({ diagnostic, expectedAlert }) => {
+    vi.spyOn(api, 'refreshModels').mockResolvedValue({
+      providers: [{
+        id: 'deepseek',
+        label: 'DeepSeek',
+        kind: 'cloud',
+        available: false,
+        base_url: 'https://api.deepseek.com',
+        privacy_status: 'cloud',
+        models: [],
+        diagnostic,
+      }],
+    });
+    desktop.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'desktop_status') return runtimeSnapshot;
+      if (command === 'desktop_save_provider_connection') {
+        const id = String(args?.connectionId);
+        return {
+          ...runtimeSnapshot,
+          provider: 'deepseek',
+          activeProviderConnectionId: id,
+          providerConnections: [{ id, name: 'DeepSeek', providerType: 'deepseek', baseUrl: 'https://api.deepseek.com', model: String(args?.model), hasApiKey: true }],
+        };
+      }
+      if (command === 'desktop_api_token') return 'test-token';
+      throw new Error(`Unexpected desktop command: ${command}`);
+    });
+
+    render(<DesktopRuntimeControl providerSettingsRequest={1} />);
+    await screen.findByRole('dialog', { name: /AI Provider/ });
+    fireEvent.change(screen.getByLabelText('Provider type'), { target: { value: 'deepseek' } });
+    fireEvent.change(screen.getByPlaceholderText('Paste your DeepSeek API key'), { target: { value: '  sk-deepseek-secret  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and discover models' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(expectedAlert);
+    expect(desktop.invoke).toHaveBeenCalledWith('desktop_save_provider_connection', expect.objectContaining({
+      providerType: 'deepseek',
+      providerApiKey: 'sk-deepseek-secret',
+    }));
+    expect(screen.queryByText(/sk-deepseek-secret/)).not.toBeInTheDocument();
+  });
 });

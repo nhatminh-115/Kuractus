@@ -19,6 +19,7 @@ from app.api.dependencies import (
     get_trace_service,
 )
 from app.api.schemas import ChatRequest, ChatResponse
+from app.api.run_recovery import persist_run_messages
 from app.api.run_resume_lock import lock_run_execution, lock_run_resume, try_lock_run_execution
 from app.approvals.service import ApprovalService
 from app.core.logging import logger
@@ -62,6 +63,50 @@ from app.orchestrator.task_policy import ExecutionConstraints
 from app.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/v1", tags=["Chat"])
+
+
+def _safe_provider_failure(exc: Exception, run_id: str) -> tuple[str, dict[str, str | int]]:
+    safe_provider_details: dict[str, str | int] = {"run_id": run_id}
+    provider_label = "Model provider"
+    if not isinstance(exc, ProviderError):
+        return MODEL_PROVIDER_FAILURE_MESSAGE, safe_provider_details
+
+    raw_details = exc.details if isinstance(exc.details, dict) else {}
+    provider = raw_details.get("provider")
+    if provider in {"deepseek", "openai", "anthropic", "gemini", "ollama", "lmstudio", "local"}:
+        provider_label = str(provider).replace("deepseek", "DeepSeek").replace("openai", "OpenAI").replace("anthropic", "Anthropic").replace("gemini", "Gemini").replace("ollama", "Ollama").replace("lmstudio", "LM Studio").replace("local", "Local")
+        safe_provider_details["provider"] = str(provider)
+    status_code = raw_details.get("status_code")
+    failure_kind = raw_details.get("failure_kind")
+    if type(status_code) is int and 400 <= status_code <= 599:
+        safe_provider_details["status_code"] = status_code
+        if status_code in {400, 422}:
+            provider_message = f"{provider_label} rejected the inference request (HTTP {status_code}). The request format or one of its parameters may be unsupported."
+        elif status_code == 401:
+            provider_message = f"{provider_label} rejected the API credentials (HTTP 401)."
+        elif status_code == 402:
+            provider_message = f"{provider_label} reports insufficient API balance or quota (HTTP 402)."
+        elif status_code == 403:
+            provider_message = f"{provider_label} denied this API request (HTTP 403). Check account access."
+        elif status_code == 429:
+            provider_message = f"{provider_label} rate limit reached (HTTP 429). Retry after the provider's cooldown."
+        elif status_code in {500, 502, 503, 504}:
+            provider_message = f"{provider_label} returned an upstream service error (HTTP {status_code}). Retry later."
+        else:
+            provider_message = f"{provider_label} returned HTTP {status_code} while processing the inference request."
+    elif failure_kind in {"timeout", "connection", "tls_verification", "invalid_response"}:
+        safe_provider_details["failure_kind"] = str(failure_kind)
+        if failure_kind == "timeout":
+            provider_message = f"{provider_label} inference request timed out."
+        elif failure_kind == "connection":
+            provider_message = f"Could not establish a connection to {provider_label}."
+        elif failure_kind == "tls_verification":
+            provider_message = f"TLS certificate verification failed for {provider_label}. Check system certificates, antivirus HTTPS scanning, or proxy settings."
+        else:
+            provider_message = f"{provider_label} returned an invalid inference response."
+    else:
+        provider_message = MODEL_PROVIDER_FAILURE_MESSAGE
+    return provider_message, safe_provider_details
 
 
 def _chat_request_fingerprint(req: ChatRequest) -> str:
@@ -686,12 +731,25 @@ async def chat_endpoint(
                         result_state={},
                     )
         run_record.status = RunStatus.FAILED.value
+        safe_provider_details: dict[str, str | int] = {"run_id": run_id}
         if provider_failure:
+            provider_message, safe_provider_details = _safe_provider_failure(e, run_id)
             run_record.error_message = MODEL_PROVIDER_FAILURE_STORAGE_MESSAGE
+            failure_response = provider_message
         elif isinstance(e, AuraError):
             run_record.error_message = str(e)
+            failure_response = e.message
         else:
             run_record.error_message = INTERNAL_EXECUTION_FAILURE_STORAGE_MESSAGE
+            failure_response = INTERNAL_EXECUTION_FAILURE_MESSAGE
+        run_record.final_response = failure_response
+        await persist_run_messages(
+            db,
+            run_record,
+            failure_response,
+            assistant_status=RunStatus.FAILED.value,
+            context_object_ids=context_object_ids,
+        )
         await db.commit()
         await trace_service.record_event(
             run_id=run_id,
@@ -700,44 +758,6 @@ async def chat_endpoint(
             payload={"error_category": "provider_failure" if provider_failure else "graph_failure"},
         )
         if provider_failure:
-            safe_provider_details: dict[str, str | int] = {"run_id": run_id}
-            provider_label = "Model provider"
-            if isinstance(e, ProviderError):
-                raw_details = e.details if isinstance(e.details, dict) else {}
-                provider = raw_details.get("provider")
-                if provider in {"deepseek", "openai", "anthropic", "gemini", "ollama", "lmstudio", "local"}:
-                    provider_label = str(provider).replace("deepseek", "DeepSeek").replace("openai", "OpenAI").replace("anthropic", "Anthropic").replace("gemini", "Gemini").replace("ollama", "Ollama").replace("lmstudio", "LM Studio").replace("local", "Local")
-                    safe_provider_details["provider"] = str(provider)
-                status_code = raw_details.get("status_code")
-                failure_kind = raw_details.get("failure_kind")
-                if type(status_code) is int and 400 <= status_code <= 599:
-                    safe_provider_details["status_code"] = status_code
-                    if status_code in {400, 422}:
-                        provider_message = f"{provider_label} rejected the inference request (HTTP {status_code}). The request format or one of its parameters may be unsupported."
-                    elif status_code == 401:
-                        provider_message = f"{provider_label} rejected the API credentials (HTTP 401)."
-                    elif status_code == 402:
-                        provider_message = f"{provider_label} reports insufficient API balance or quota (HTTP 402)."
-                    elif status_code == 403:
-                        provider_message = f"{provider_label} denied this API request (HTTP 403). Check account access."
-                    elif status_code == 429:
-                        provider_message = f"{provider_label} rate limit reached (HTTP 429). Retry after the provider's cooldown."
-                    elif status_code in {500, 502, 503, 504}:
-                        provider_message = f"{provider_label} returned an upstream service error (HTTP {status_code}). Retry later."
-                    else:
-                        provider_message = f"{provider_label} returned HTTP {status_code} while processing the inference request."
-                elif failure_kind in {"timeout", "connection", "invalid_response"}:
-                    safe_provider_details["failure_kind"] = str(failure_kind)
-                    if failure_kind == "timeout":
-                        provider_message = f"{provider_label} inference request timed out."
-                    elif failure_kind == "connection":
-                        provider_message = f"Could not establish a connection to {provider_label}."
-                    else:
-                        provider_message = f"{provider_label} returned an invalid inference response."
-                else:
-                    provider_message = MODEL_PROVIDER_FAILURE_MESSAGE
-            else:
-                provider_message = MODEL_PROVIDER_FAILURE_MESSAGE
             return JSONResponse(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 content={

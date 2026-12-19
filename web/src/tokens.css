@@ -1,0 +1,128 @@
+/* ==========================================================================
+   Kuractus Obsidian Dark & Indigo Design Tokens (+ Paper Light override)
+   ========================================================================== */
+:root {
+  color-scheme: dark;
+
+  /* Core Obsidian Dark palette */
+  --obs-canvas: #07080B;
+  --obs-surface: #0D1017;
+  --obs-surface-alt: #10131A;
+  --obs-elevated: #141821;
+  --obs-card: #151922;
+  --obs-card-hover: #1A1F2B;
+
+  /* Subtle hairlines & Indigo focus rings */
+  --obs-border: rgba(255, 255, 255, 0.08);
+  --obs-border-elevated: rgba(255, 255, 255, 0.12);
+  --obs-border-strong: rgba(255, 255, 255, 0.18);
+
+  /* Indigo primary accent + translucent glow */
+  --obs-accent: #818CF8;
+  --obs-accent-strong: #6366F1;
+  --obs-accent-soft: #C7D2FE;
+  --obs-accent-glow: rgba(129, 140, 248, 0.16);
+  --obs-accent-glow-subtle: rgba(129, 140, 248, 0.09);
+  --obs-accent-ring: rgba(129, 140, 248, 0.52);
+
+  /* Text hierarchy */
+  --obs-text-primary: #F4F4F5;
+  --obs-text-body: #E4E4E7;
+  --obs-text-secondary: #A1A1AA;
+  --obs-text-muted: #71717A;
+
+  /* Translucent glass & architectural dot-grid */
+  --obs-glass: rgba(13, 16, 23, 0.85);
+  --obs-glass-heavy: rgba(16, 19, 26, 0.94);
+  --obs-dot-grid: rgba(255, 255, 255, 0.115);
+  --obs-edge: rgba(255, 255, 255, 0.22);
+  --obs-edge-context: #818CF8;
+
+  /* Semantic accents */
+  --obs-green: #34D399;
+  --obs-green-bg: rgba(52, 211, 153, 0.14);
+  --obs-amber: #FBBF24;
+  --obs-amber-bg: rgba(251, 191, 36, 0.13);
+  --obs-red: #F87171;
+  --obs-red-bg: rgba(248, 113, 113, 0.14);
+
+  /* Typography */
+  --font-sans: Inter, "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, "SFMono-Regular", monospace;
+
+  /* Legacy CSS custom property mappings */
+  --bg-primary: var(--obs-canvas);
+  --bg-secondary: var(--obs-surface);
+  --bg-tertiary: var(--obs-card);
+  --bg-hover: var(--obs-card-hover);
+  --border-color: var(--obs-border-elevated);
+  --border-subtle: var(--obs-border);
+  --text-primary: var(--obs-text-primary);
+  --text-secondary: var(--obs-text-secondary);
+  --text-muted: var(--obs-text-muted);
+  --accent-blue: var(--obs-accent);
+  --accent-cyan: var(--obs-accent);
+  --accent-green: var(--obs-green);
+  --accent-amber: var(--obs-amber);
+  --accent-red: var(--obs-red);
+  --accent-purple: var(--obs-accent);
+
+  --bg: var(--obs-canvas);
+  --bg-soft: var(--obs-surface);
+  --panel: var(--obs-surface-alt);
+  --panel-2: var(--obs-elevated);
+  --panel-3: var(--obs-card);
+  --border: var(--obs-border);
+  --border-strong: var(--obs-border-elevated);
+  --muted: var(--obs-text-muted);
+  --muted-2: var(--obs-text-secondary);
+  --text: var(--obs-text-body);
+  --text-strong: var(--obs-text-primary);
+  --cyan: var(--obs-accent);
+  --cyan-dim: var(--obs-accent-glow);
+  --purple: var(--obs-accent);
+  --amber: var(--obs-amber);
+  --green: var(--obs-green);
+}
+
+html[data-theme="light"],
+html.light {
+  color-scheme: light;
+
+  --obs-canvas: #F7F8FA;
+  --obs-surface: #F1F4F9;
+  --obs-surface-alt: #ECEFF4;
+  --obs-elevated: #FFFFFF;
+  --obs-card: #FFFFFF;
+  --obs-card-hover: #F4F6FA;
+
+  --obs-border: rgba(15, 23, 42, 0.11);
+  --obs-border-elevated: rgba(15, 23, 42, 0.16);
+  --obs-border-strong: rgba(15, 23, 42, 0.24);
+
+  --obs-accent: #6366F1;
+  --obs-accent-strong: #4F46E5;
+  --obs-accent-soft: #4338CA;
+  --obs-accent-glow: rgba(99, 102, 241, 0.12);
+  --obs-accent-glow-subtle: rgba(99, 102, 241, 0.07);
+  --obs-accent-ring: rgba(99, 102, 241, 0.5);
+
+  --obs-text-primary: #0F172A;
+  --obs-text-body: #1E293B;
+  --obs-text-secondary: #475569;
+  --obs-text-muted: #64748B;
+
+  --obs-glass: rgba(255, 255, 255, 0.85);
+  --obs-glass-heavy: rgba(255, 255, 255, 0.94);
+  --obs-dot-grid: rgba(15, 23, 42, 0.11);
+  --obs-edge: rgba(15, 23, 42, 0.20);
+  --obs-edge-context: #6366F1;
+
+  --obs-green: #059669;
+  --obs-green-bg: rgba(5, 150, 105, 0.11);
+  --obs-amber: #D97706;
+  --obs-amber-bg: rgba(217, 119, 6, 0.12);
+  --obs-red: #DC2626;
+  --obs-red-bg: rgba(220, 38, 38, 0.11);
+}

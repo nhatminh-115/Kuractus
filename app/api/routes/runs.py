@@ -229,6 +229,13 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
         return pick(payload, ("policy", "error_type", "privacy_boundary", "proposed_provider", "proposed_model"))
     if event_type == "context_window_blocked":
         return pick(payload, ("provider", "model", "estimated_input_tokens", "reserved_output_tokens", "context_window"))
+    if event_type == "context_compacted":
+        safe = pick(payload, ("before_estimated_tokens", "after_estimated_tokens", "compacted_messages"))
+        for key in ("before_estimated_tokens", "after_estimated_tokens", "compacted_messages"):
+            value = safe.get(key)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                safe.pop(key, None)
+        return safe
     if event_type == "model_called":
         safe = pick(payload, ("round", "messages_count", "tools_count", "estimated_input_tokens", "context_window"))
         decision = payload.get("routing_decision")

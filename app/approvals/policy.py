@@ -20,6 +20,8 @@ class PermissionPolicy:
         # Capabilities that are pre-cleared for autonomous execution without human interruption
         self._automatic_capabilities: Set[str] = {
             Capability.FILESYSTEM_READ.value,
+            Capability.NETWORK_ACCESS.value,
+            Capability.WORKSPACE_ARTIFACT_WRITE.value,
             Capability.MCP_READ.value,
             Capability.AGENT_DELEGATE.value,
         }
@@ -27,9 +29,7 @@ class PermissionPolicy:
         # Capabilities that explicitly demand human verification before execution
         self._approval_required_capabilities: Set[str] = {
             Capability.FILESYSTEM_WRITE.value,
-            Capability.WORKSPACE_ARTIFACT_WRITE.value,
             Capability.SHELL_EXECUTE.value,
-            Capability.NETWORK_ACCESS.value,
             Capability.EMAIL_SEND.value,
             Capability.GIT_WRITE.value,
             Capability.MCP_EXECUTE.value,

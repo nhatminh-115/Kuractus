@@ -70,16 +70,17 @@ describe('Navigation and Workspace Shell Invariants', () => {
     await act(async () => { render(<App />); });
 
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Personal workspace navigation' })).getByTitle('Conversation'));
-    expect(await screen.findByRole('heading', { name: 'Conversations' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Expand conversation options' }));
     const scope = screen.getByRole('combobox', { name: 'Conversation project scope' });
     expect(scope).toHaveValue('');
-    const savedThread = await screen.findByRole('button', { name: /Open Saved architecture decision/ });
+    const savedThread = await screen.findByRole('button', { name: 'Open Saved architecture decision in Stateful Architecture' });
     fireEvent.click(savedThread);
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Conversation project scope' })).toHaveValue(''));
     expect(document.querySelector('.project-chat-workspace')).toBeInTheDocument();
     expect(document.querySelector('.project-chat-workspace--rail-hidden')).toBeInTheDocument();
+    expect(document.querySelector('.chat-thread-rail')).not.toBeInTheDocument();
+    expect(document.querySelector('.conversation-v16__all-projects')).not.toBeInTheDocument();
   });
 
   it('runs a real workspace search from the V16 search action and displays backend results', async () => {
@@ -448,6 +449,88 @@ describe('Navigation and Workspace Shell Invariants', () => {
 
     // The unsupported note is rendered
     expect(screen.getByText(/Folder connections need Chrome or Edge/i)).toBeInTheDocument();
+  });
+
+  it('jumps Chat to the clicked node message in Split view across threads and re-focuses on repeat clicks', async () => {
+    const scrollIntoViewMock = vi.spyOn(window.HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {});
+
+    const project = { id: 'split-project', name: 'Split Project', subtitle: 'Split nav test', created_at: '2026-10-02T00:00:00Z', updated_at: '2026-10-02T00:00:00Z' };
+    const sessions = [
+      { id: 'sess-a', title: 'Thread A', project_name: project.name, created_at: '2026-10-02T00:00:00Z', updated_at: '2026-10-02T00:01:00Z' },
+      { id: 'sess-b', title: 'Thread B', project_name: project.name, created_at: '2026-10-02T00:02:00Z', updated_at: '2026-10-02T00:03:00Z' },
+    ];
+    const messagesBySession: Record<string, Array<{ id: string; role: string; content: string; created_at: string }>> = {
+      'sess-a': [
+        { id: 'msg-a-u1', role: 'user', content: 'Question in Thread A', created_at: '2026-10-02T00:00:00Z' },
+        { id: 'msg-a-a1', role: 'assistant', content: 'Answer in Thread A', created_at: '2026-10-02T00:00:10Z' },
+      ],
+      'sess-b': [
+        { id: 'msg-b-u1', role: 'user', content: 'Question in Thread B', created_at: '2026-10-02T00:02:00Z' },
+        { id: 'msg-b-a1', role: 'assistant', content: 'Target answer in Thread B', created_at: '2026-10-02T00:02:10Z' },
+      ],
+    };
+    const graphPayload = {
+      project_name: project.name,
+      objects: [
+        {
+          id: 'obj-b-u1', project_name: project.name, session_id: 'sess-b', source_message_id: 'msg-b-u1',
+          object_type: 'conversation_turn', created_by: 'user', title: 'Question in Thread B', content: 'Question in Thread B',
+          metadata_json: { role: 'user' }, revision: 1, created_at: '2026-10-02T00:02:00Z', updated_at: '2026-10-02T00:02:00Z',
+        },
+        {
+          id: 'obj-b-a1', project_name: project.name, session_id: 'sess-b', source_message_id: 'msg-b-a1',
+          object_type: 'conversation_turn', created_by: 'assistant', title: 'Thread B target node', content: 'Target answer in Thread B',
+          metadata_json: { role: 'assistant' }, revision: 1, created_at: '2026-10-02T00:02:10Z', updated_at: '2026-10-02T00:02:10Z',
+        },
+      ],
+      edges: [
+        { id: 'edge-b-1', project_name: project.name, source_object_id: 'obj-b-u1', target_object_id: 'obj-b-a1', relation_type: 'reply', edge_family: 'context', created_by: 'system', created_at: '2026-10-02T00:02:10Z', updated_at: '2026-10-02T00:02:10Z' },
+      ],
+      execution_traces: [],
+      layout: { project_name: project.name, layout: {}, revision: 0, updated_at: null },
+    };
+
+    global.fetch = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/v1/models')) return Promise.resolve({ ok: true, json: () => Promise.resolve({ providers: [] }) } as Response);
+      if (url.includes('/v1/memory')) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) } as Response);
+      if (url.includes('/v1/workspace/projects/') && url.includes('/graph')) return Promise.resolve({ ok: true, json: () => Promise.resolve(graphPayload) } as Response);
+      if (url.includes('/v1/workspace/projects')) return Promise.resolve({ ok: true, json: () => Promise.resolve([project]) } as Response);
+      if (url.includes('/v1/workspace/notes') || url.includes('/v1/workspace/library')) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) } as Response);
+      if (url.includes('/v1/sessions/') && url.endsWith('/execution-state')) return Promise.resolve({ ok: true, json: () => Promise.resolve({ run_id: null, run_status: null }) } as Response);
+      if (url.includes('/v1/sessions/sess-')) {
+        const id = url.includes('sess-b') ? 'sess-b' : 'sess-a';
+        const session = sessions.find((s) => s.id === id)!;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...session, messages: messagesBySession[id] }) } as Response);
+      }
+      if (url.includes('/v1/sessions')) return Promise.resolve({ ok: true, json: () => Promise.resolve(sessions) } as Response);
+      if (url.includes('/v1/workspace/sessions/') && url.includes('/attach')) return Promise.resolve({ ok: true, json: () => Promise.resolve({ session_id: 'sess-a', project_name: project.name }) } as Response);
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as Response);
+    });
+
+    await act(async () => { render(<App />); });
+    await act(async () => { fireEvent.click(await screen.findByTitle('Split Project')); });
+    const nav = await screen.findByRole('navigation', { name: 'Project navigation' });
+    await act(async () => { fireEvent.click(within(nav).getByRole('button', { name: 'Split' })); });
+
+    const nodeCard = await screen.findByText('Thread B target node');
+    const rfNode = nodeCard.closest('.react-flow__node')!;
+    expect(rfNode).toBeTruthy();
+
+    scrollIntoViewMock.mockClear();
+    await act(async () => { fireEvent.click(rfNode); });
+
+    const splitChat = document.querySelector<HTMLElement>('.split-workspace__chat')!;
+    await waitFor(() => {
+      expect(within(splitChat).getByText('Target answer in Thread B')).toBeInTheDocument();
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+    });
+    const focusedBubble = within(splitChat).getByText('Target answer in Thread B').closest('.chat-message');
+    expect(focusedBubble).toHaveClass('is-focused');
+
+    const prevCalls = scrollIntoViewMock.mock.calls.length;
+    await act(async () => { fireEvent.click(rfNode); });
+    await waitFor(() => expect(scrollIntoViewMock.mock.calls.length).toBeGreaterThan(prevCalls));
   });
 });
 

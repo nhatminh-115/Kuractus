@@ -1,4 +1,4 @@
-import { Check, Layers3, LayoutGrid, Link2, Maximize, MousePointer2, NotebookPen, Redo2, Undo2 } from 'lucide-react';
+import { Check, ChevronsDownUp, ChevronsUpDown, Layers3, LayoutGrid, Link2, Maximize, MousePointer2, NotebookPen, Redo2, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { LayerKey } from '../../types';
 
@@ -7,6 +7,9 @@ interface BoardToolbarProps {
   onToolChange: (tool: 'select' | 'note' | 'link') => void;
   onAutoLayout: () => void;
   onFitView: () => void;
+  hasPromptTrays?: boolean;
+  allPromptsExpanded?: boolean;
+  onToggleAllPrompts?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
@@ -28,6 +31,9 @@ export function BoardToolbar({
   onToolChange,
   onAutoLayout,
   onFitView,
+  hasPromptTrays = false,
+  allPromptsExpanded = false,
+  onToggleAllPrompts,
   onUndo,
   onRedo,
   canUndo,
@@ -53,6 +59,14 @@ export function BoardToolbar({
         <ToolButton label="Undo" shortcut="Ctrl Z" onClick={onUndo} icon={<Undo2 size={14} />} disabled={!canUndo} />
         <ToolButton label="Redo" shortcut="Ctrl ⇧ Z" onClick={onRedo} icon={<Redo2 size={14} />} disabled={!canRedo} />
         <span className="toolbar-divider" />
+        {hasPromptTrays && onToggleAllPrompts ? (
+          <ToolButton
+            active={allPromptsExpanded}
+            label={allPromptsExpanded ? 'Collapse prompts' : 'Expand prompts'}
+            onClick={onToggleAllPrompts}
+            icon={allPromptsExpanded ? <ChevronsDownUp size={14} /> : <ChevronsUpDown size={14} />}
+          />
+        ) : null}
         <ToolButton label="Auto layout" onClick={onAutoLayout} icon={<LayoutGrid size={14} />} />
         <ToolButton label="Fit view" onClick={onFitView} icon={<Maximize size={14} />} />
       </div>

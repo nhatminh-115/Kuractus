@@ -14,11 +14,12 @@ from sqlalchemy import select
 from app.approvals.policy import PermissionDecision, permission_policy
 from app.approvals.service import ApprovalService
 from app.conversation_content import RichContent
-from app.core.errors import ContextSelectionError, ProviderError, ToolError, WorkspaceEscapeError
+from app.core.errors import ContextSelectionError, ModelCapabilityMismatch, ProviderError, ToolError, WorkspaceEscapeError
 from app.core.logging import logger
 from app.core.settings import settings
 from app.db.models import RoutingConfirmationModel, RunModel, RunStatus
 from app.memory.base import MemoryService
+from app.memory.compaction import WorkingCompactionResult, compact_working_messages
 from app.memory.context import ContextAssembler
 from app.memory.context_compiler import MAX_COMPILED_CONTEXT_CHARS, WorkspaceContextCompiler, split_context_capabilities, stricter_privacy_requirement
 from app.memory.context_compiler import PRIVACY_REQUIREMENT_ORDER
@@ -38,10 +39,11 @@ from app.memory.context_engineering import (
     render_context_item,
 )
 from app.memory.pipeline import MemoryCandidatePipeline
-from app.models.base import ChatMessage, ModelRequest, ModelRole, RoutingContext, ToolCallRequest
+from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole, RoutingContext, ToolCallRequest
 from app.models.router import ModelRouter, model_router
+from app.models.wire_capabilities import MIN_CLAMPED_OUTPUT_TOKENS, resolve_output_token_budget
 from app.observability.tracer import TraceService
-from app.orchestrator.state import AgentState
+from app.orchestrator.state import AgentState, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS
 from app.orchestrator.task_policy import ExecutionConstraints
 from app.orchestrator.task_skills import CONTROLS, PREPARE_TASK, VERIFY_STEP, prepare_task, scoped_tool_names, skill_catalog, verify_step
 from app.research.models import ResearchState
@@ -703,6 +705,195 @@ def _permission(state: AgentState, tool: Tool) -> PermissionDecision:
     return permission_policy.evaluate(tool.required_capabilities, tool.risk_level.value)
 
 
+AUTO_COMPACT_THRESHOLD_RATIO = 0.85
+AUTO_COMPACT_TARGET_RATIO = 0.70
+MAX_LENGTH_CONTINUATIONS = 2
+UNKNOWN_WINDOW_ALLOCATION_OUTPUT_RESERVE = 2048
+RESPONSE_TRUNCATED_NOTICE = "\n\n---\n*Response truncated after reaching the model output token limit.*"
+
+
+def _measure_working_state_tokens(
+    state: Dict[str, Any],
+    *,
+    retrieved_context: list[str],
+    task_instruction: str,
+    tool_defs: list[Any],
+    model_name: str | None,
+) -> int:
+    built = _build_model_messages(state, retrieved_context, task_instruction)
+    return _estimate_prompt_tokens(built, tool_defs, model_name)
+
+
+def _try_compact_working_state(
+    working_state: Dict[str, Any],
+    *,
+    user_message: str | None,
+    retrieved_context: list[str],
+    task_instruction: str,
+    tool_defs: list[Any],
+    model_name: str | None,
+    target_tokens: int | None,
+    force: bool = False,
+) -> tuple[Dict[str, Any], WorkingCompactionResult]:
+    def count_tokens(cand_msgs: list[dict[str, Any]], cand_hist: dict[str, str]) -> int:
+        cand_state = {**working_state, "messages": cand_msgs, "deepseek_history": cand_hist}
+        return _measure_working_state_tokens(
+            cand_state,
+            retrieved_context=retrieved_context,
+            task_instruction=task_instruction,
+            tool_defs=tool_defs,
+            model_name=model_name,
+        )
+
+    result = compact_working_messages(
+        list(working_state.get("messages", [])),
+        user_message=user_message,
+        deepseek_history=working_state.get("deepseek_history"),
+        target_tokens=target_tokens,
+        count_tokens=count_tokens,
+        force=force,
+    )
+    if not result.compacted:
+        return working_state, result
+    updated_state = {
+        **working_state,
+        "messages": result.messages,
+        "deepseek_history": result.deepseek_history,
+    }
+    return updated_state, result
+
+
+def _with_compacted_state(
+    payload: Dict[str, Any],
+    *,
+    compaction_applied: bool,
+    working_state: Dict[str, Any],
+) -> Dict[str, Any]:
+    if not compaction_applied:
+        return payload
+    return {
+        **payload,
+        "messages": list(working_state.get("messages", [])),
+        "deepseek_history": dict(working_state.get("deepseek_history") or {}),
+    }
+
+
+async def _continue_truncated_text_response(
+    *,
+    initial_response: ModelResponse,
+    model_req: ModelRequest,
+    router: ModelRouter,
+    provider_name: str,
+    model_name: str | None,
+    context_window: int | None,
+    state: AgentState,
+    trace_service: Optional[TraceService],
+    base_round: int,
+    tools_count: int,
+) -> tuple[str, ModelResponse, bool]:
+    import time
+
+    parts = [initial_response.content or ""]
+    latest_response = initial_response
+    final_finish = initial_response.finish_reason
+
+    for cont_idx in range(1, MAX_LENGTH_CONTINUATIONS + 1):
+        accumulated = "".join(parts)
+        cont_messages = [
+            *model_req.messages,
+            ChatMessage(
+                role=ModelRole.ASSISTANT,
+                content=accumulated,
+                reasoning_content=latest_response.reasoning_content,
+            ),
+            ChatMessage(
+                role=ModelRole.USER,
+                content="Continue your previous response seamlessly from exactly where it stopped. Do not repeat text you have already written.",
+            ),
+        ]
+        if context_window is not None:
+            needed = _estimate_prompt_tokens(cont_messages, model_req.tools, model_name) + model_req.max_tokens
+            if needed > context_window:
+                break
+
+        cont_req = model_req.model_copy(update={"messages": cont_messages})
+        started_at = time.perf_counter()
+        invocation = {
+            "round": base_round + cont_idx,
+            "provider": provider_name,
+            "model": model_name,
+            "messages_count": len(cont_messages),
+            "tools_count": tools_count,
+            "request_tool_calls": sum(len(message.tool_calls or []) for message in cont_messages),
+        }
+        try:
+            cont_response = await router.route(cont_req, provider_name=provider_name)
+        except ProviderError as error:
+            if trace_service:
+                details = error.details if isinstance(error.details, dict) else {}
+                failure_kind = details.get("failure_kind") or ("http_status" if details.get("status_code") else "provider_error")
+                await trace_service.record_event(
+                    run_id=state["run_id"],
+                    session_id=state["session_id"],
+                    event_type="model_invocation",
+                    payload={
+                        "phase": "request",
+                        "retry_count": 0,
+                        "duration_ms": round((time.perf_counter() - started_at) * 1000),
+                        **details,
+                        **invocation,
+                        "failure_kind": failure_kind,
+                    },
+                )
+            logger.warning("Continuation call failed after partial text output; preserving accumulated response.")
+            break
+
+        duration_ms = max(0, round((time.perf_counter() - started_at) * 1000))
+        if trace_service:
+            usage = cont_response.usage
+            await trace_service.record_event(
+                run_id=state["run_id"],
+                session_id=state["session_id"],
+                event_type="model_invocation",
+                payload={
+                    "phase": "complete",
+                    "duration_ms": duration_ms,
+                    "retry_count": 0,
+                    **cont_response.provider_diagnostics,
+                    **invocation,
+                    "response_tool_calls": len(cont_response.tool_calls),
+                },
+            )
+            await trace_service.record_event(
+                run_id=state["run_id"],
+                session_id=state["session_id"],
+                event_type="model_response_received",
+                payload={
+                    "provider": provider_name,
+                    "model": model_name,
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "total_tokens": usage.total_tokens,
+                    "duration_ms": duration_ms,
+                },
+            )
+
+        latest_response = cont_response
+        final_finish = cont_response.finish_reason
+        if cont_response.finish_reason == "tool_calls" and cont_response.tool_calls:
+            return "".join(parts), cont_response, False
+        chunk = cont_response.content if isinstance(cont_response.content, str) else ""
+        if chunk:
+            parts.append(chunk)
+        if cont_response.finish_reason == "stop":
+            return "".join(parts), cont_response, False
+        if cont_response.finish_reason != "length" or not chunk:
+            break
+
+    still_truncated = final_finish == "length"
+    return "".join(parts), latest_response, still_truncated
+
+
 async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Invoke the model layer to plan, answer, or decide on tool execution."""
     services = _get_services(config)
@@ -718,7 +909,11 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     if state.get("approval_state") in {"approved", "edited"} and state.get("tool_requests"):
         return {"current_plan": "Proceeding with approved tool execution."}
 
-    context_candidates = _context_candidates_from_state(state)
+    working_state: Dict[str, Any] = dict(state)
+    compaction_applied = False
+    compacted_messages_total = 0
+
+    context_candidates = _context_candidates_from_state(working_state)
     mandatory_candidates = rank_items([
         item for item in context_candidates if item.explicitly_selected or item.required
     ])
@@ -733,7 +928,19 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         if assessment:
             statuses = ", ".join(f"{index}: {step['status']}" for index, step in enumerate(assessment["steps"], 1))
             task_instruction += "\nRecorded plan status: " + (statuses or "no plan")
-    chat_messages = _build_model_messages(state, mandatory_context, task_instruction)
+    step_num = int(state.get("step_number", 1))
+    max_steps_limit = int(state.get("max_steps", DEFAULT_MAX_STEPS))
+    if max_steps_limit > 1 and step_num == max_steps_limit - 1:
+        task_instruction += (
+            f"\n\nRuntime notice: You are approaching the step limit (step {step_num} of {max_steps_limit}). "
+            "Wrap up exploratory tool calls and finalize your answer or deliverable now."
+        )
+    elif max_steps_limit > 1 and step_num >= max_steps_limit:
+        task_instruction += (
+            f"\n\nRuntime notice: You are on the final step (step {step_num} of {max_steps_limit}). "
+            "Provide your final response now instead of starting additional exploratory tool calls."
+        )
+    chat_messages = _build_model_messages(working_state, mandatory_context, task_instruction)
 
     tool_defs = [
         definition for definition in registry.get_tool_definitions()
@@ -788,21 +995,58 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     # Delegated children resolve their own role policy and confirmation.
     meta["routing_context_dict"] = routing_ctx.model_dump(mode="json")
 
-    reserved_output_tokens = settings.MODEL_MAX_TOKENS
+    base_required_context_window = routing_ctx.required_context_window
+    routing_output_floor = min(settings.MODEL_MAX_TOKENS, MIN_CLAMPED_OUTPUT_TOKENS)
     routing_input_tokens = _estimate_prompt_tokens(chat_messages, tool_defs)
     required_margin = max(
         DEFAULT_SAFETY_MARGIN_MINIMUM,
-        int((routing_input_tokens + reserved_output_tokens) * DEFAULT_SAFETY_MARGIN_RATIO + 0.999),
+        int((routing_input_tokens + routing_output_floor) * DEFAULT_SAFETY_MARGIN_RATIO + 0.999),
     )
-    measured_context_requirement = routing_input_tokens + reserved_output_tokens + required_margin
+    measured_context_requirement = routing_input_tokens + routing_output_floor + required_margin
     routing_ctx.required_context_window = max(
-        routing_ctx.required_context_window or 0,
+        base_required_context_window or 0,
         measured_context_requirement,
     )
 
+    selection_error: Exception | None = None
     try:
         provider, selection = router.select_model_for_task(routing_ctx)
+    except ModelCapabilityMismatch as initial_exc:
+        working_state, compact_res = _try_compact_working_state(
+            working_state,
+            user_message=state.get("user_message"),
+            retrieved_context=mandatory_context,
+            task_instruction=task_instruction,
+            tool_defs=tool_defs,
+            model_name=None,
+            target_tokens=max(MIN_CLAMPED_OUTPUT_TOKENS, routing_input_tokens // 2),
+            force=True,
+        )
+        if compact_res.compacted:
+            chat_messages = _build_model_messages(working_state, mandatory_context, task_instruction)
+            routing_input_tokens = _estimate_prompt_tokens(chat_messages, tool_defs)
+            required_margin = max(
+                DEFAULT_SAFETY_MARGIN_MINIMUM,
+                int((routing_input_tokens + routing_output_floor) * DEFAULT_SAFETY_MARGIN_RATIO + 0.999),
+            )
+            routing_ctx.required_context_window = max(
+                base_required_context_window or 0,
+                routing_input_tokens + routing_output_floor + required_margin,
+            )
+            try:
+                provider, selection = router.select_model_for_task(routing_ctx)
+            except Exception as retry_exc:
+                selection_error = retry_exc
+            else:
+                compaction_applied = True
+                compacted_messages_total += compact_res.compacted_messages
+        else:
+            selection_error = initial_exc
     except Exception as exc:
+        selection_error = exc
+
+    if selection_error is not None:
+        exc = selection_error
         if trace_service:
             fb_val = routing_ctx.fallback_policy.value if hasattr(routing_ctx.fallback_policy, "value") else str(routing_ctx.fallback_policy or "none")
             payload = {
@@ -825,7 +1069,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
 
         from app.core.errors import RoutingConfirmationRequired
         if not isinstance(exc, RoutingConfirmationRequired):
-            raise
+            raise exc
         details = exc.details or {}
         proposed_provider = details.get("proposed_provider")
         proposed_model = details.get("proposed_model")
@@ -928,71 +1172,182 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         if provider_metadata and provider_metadata.tool_support.get(selection.model_name) != "supported":
             tool_defs = []
             task_instruction = "\n\nThis model has no verified tool support. Answer directly when possible and disclose any action or check you cannot perform."
-    base_messages = _build_model_messages(state, [], task_instruction)
+
+    selected_reasoning_effort = deepseek["effort"] if deepseek else selection.reasoning_effort_selected
+    reserved_output_tokens = resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name=selection.provider_name,
+        model_name=selection.model_name,
+        selected_reasoning=selected_reasoning_effort,
+        context_window=selection.context_window,
+    )
+    allocation_reserved_output = (
+        reserved_output_tokens
+        if selection.context_window is not None
+        else min(reserved_output_tokens, UNKNOWN_WINDOW_ALLOCATION_OUTPUT_RESERVE)
+    )
     estimator = create_token_estimator(selection.model_name)
-    fixed_input_tokens = _estimate_prompt_tokens(base_messages, tool_defs, selection.model_name)
-    empty_context_messages = _build_model_messages(state, [""], task_instruction)
-    context_wrapper_tokens = max(
-        0,
-        _estimate_prompt_tokens(empty_context_messages, tool_defs, selection.model_name) - fixed_input_tokens,
-    )
-    fixed_input_tokens += context_wrapper_tokens
-    system_tokens = sum(
-        estimator.count(message.content)
-        for message in base_messages
-        if getattr(message.role, "value", message.role) == ModelRole.SYSTEM.value
-    )
-    user_tokens = sum(
-        estimator.count(message.content)
-        for message in base_messages
-        if getattr(message.role, "value", message.role) == ModelRole.USER.value
-    )
-    conversation_tokens = sum(
-        estimator.count(message.content)
-        for message in base_messages
-        if getattr(message.role, "value", message.role) not in {ModelRole.SYSTEM.value, ModelRole.USER.value}
-    )
-    tool_tokens = sum(estimator.count(tool.model_dump_json()) for tool in tool_defs) + len(tool_defs) * 16
+    effective_context_window = selection.context_window or UNKNOWN_CONTEXT_WINDOW_FALLBACK
     available_capabilities = _available_context_capabilities(routing_ctx, meta, tool_defs)
 
+    base_messages: list[ChatMessage] = []
+    fixed_input_tokens = 0
+    context_wrapper_tokens = 0
     context_package = None
-    chat_messages = base_messages
-    effective_context_window = selection.context_window or UNKNOWN_CONTEXT_WINDOW_FALLBACK
-    final_estimate = fixed_input_tokens
-    try:
-        for _attempt in range(4):
-            context_package = allocate_context(
-                context_candidates,
+    chat_messages: list[ChatMessage] = []
+    final_estimate = 0
+
+    for compaction_pass in range(2):
+        base_messages = _build_model_messages(working_state, [], task_instruction)
+        fixed_input_tokens = _estimate_prompt_tokens(base_messages, tool_defs, selection.model_name)
+        empty_context_messages = _build_model_messages(working_state, [""], task_instruction)
+        context_wrapper_tokens = max(
+            0,
+            _estimate_prompt_tokens(empty_context_messages, tool_defs, selection.model_name) - fixed_input_tokens,
+        )
+        fixed_input_tokens += context_wrapper_tokens
+
+        if compaction_pass == 0 and selection.context_window is not None:
+            trigger_limit = int(selection.context_window * AUTO_COMPACT_THRESHOLD_RATIO)
+            if fixed_input_tokens + reserved_output_tokens >= trigger_limit or (
+                fixed_input_tokens + reserved_output_tokens + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
+            ):
+                target_input = max(
+                    256,
+                    int(selection.context_window * AUTO_COMPACT_TARGET_RATIO) - reserved_output_tokens - context_wrapper_tokens,
+                )
+                working_state, compact_res = _try_compact_working_state(
+                    working_state,
+                    user_message=state.get("user_message"),
+                    retrieved_context=[],
+                    task_instruction=task_instruction,
+                    tool_defs=tool_defs,
+                    model_name=selection.model_name,
+                    target_tokens=target_input,
+                )
+                if compact_res.compacted:
+                    compaction_applied = True
+                    compacted_messages_total += compact_res.compacted_messages
+                    continue
+
+        system_tokens = sum(
+            estimator.count(message.content)
+            for message in base_messages
+            if getattr(message.role, "value", message.role) == ModelRole.SYSTEM.value
+        )
+        user_tokens = sum(
+            estimator.count(message.content)
+            for message in base_messages
+            if getattr(message.role, "value", message.role) == ModelRole.USER.value
+        )
+        conversation_tokens = sum(
+            estimator.count(message.content)
+            for message in base_messages
+            if getattr(message.role, "value", message.role) not in {ModelRole.SYSTEM.value, ModelRole.USER.value}
+        )
+        tool_tokens = sum(estimator.count(tool.model_dump_json()) for tool in tool_defs) + len(tool_defs) * 16
+
+        context_package = None
+        chat_messages = base_messages
+        final_estimate = fixed_input_tokens
+        allocation_error: ContextSelectionError | None = None
+        try:
+            for _attempt in range(4):
+                context_package = allocate_context(
+                    context_candidates,
+                    model_name=selection.model_name,
+                    model_context_window=selection.context_window,
+                    fixed_input_tokens=fixed_input_tokens,
+                    system_tokens=system_tokens,
+                    tool_tokens=tool_tokens,
+                    user_tokens=user_tokens,
+                    conversation_tokens=conversation_tokens,
+                    reserved_output_tokens=allocation_reserved_output,
+                    privacy_requirement=privacy_value if isinstance(privacy_value, str) else None,
+                    project_id=project_name if isinstance(project_name, str) else None,
+                    available_capabilities=available_capabilities,
+                )
+                chat_messages = _build_model_messages(working_state, context_package.rendered_context, task_instruction)
+                final_estimate = _estimate_prompt_tokens(chat_messages, tool_defs, selection.model_name)
+                margin = context_package.manifest.budget.safety_margin_tokens
+                if final_estimate + allocation_reserved_output + margin <= effective_context_window:
+                    break
+                fixed_input_tokens += final_estimate + allocation_reserved_output + margin - effective_context_window
+            else:
+                allocation_error = ContextSelectionError(
+                    "The compiled context could not be verified against the selected model's context window.",
+                    {
+                        "budget_error": "final_validation_failed",
+                        "estimated_input_tokens": final_estimate,
+                        "reserved_output_tokens": allocation_reserved_output,
+                        "model_context_window": selection.context_window,
+                    },
+                )
+        except (ContextBudgetExceededError, ContextHardFilterError) as exc:
+            allocation_error = ContextSelectionError(str(exc), exc.details)
+            if isinstance(exc, ContextHardFilterError):
+                raise allocation_error from exc
+
+        should_compact_after = (
+            compaction_pass == 0
+            and selection.context_window is not None
+            and (
+                allocation_error is not None
+                or final_estimate + reserved_output_tokens >= int(selection.context_window * AUTO_COMPACT_THRESHOLD_RATIO)
+            )
+        )
+        if should_compact_after:
+            extra_context_tokens = max(0, final_estimate - fixed_input_tokens) if allocation_error is None else 0
+            target_base = max(
+                256,
+                int(selection.context_window * AUTO_COMPACT_TARGET_RATIO)
+                - reserved_output_tokens
+                - context_wrapper_tokens
+                - extra_context_tokens,
+            )
+            working_state, compact_res = _try_compact_working_state(
+                working_state,
+                user_message=state.get("user_message"),
+                retrieved_context=[],
+                task_instruction=task_instruction,
+                tool_defs=tool_defs,
                 model_name=selection.model_name,
-                model_context_window=selection.context_window,
-                fixed_input_tokens=fixed_input_tokens,
-                system_tokens=system_tokens,
-                tool_tokens=tool_tokens,
-                user_tokens=user_tokens,
-                conversation_tokens=conversation_tokens,
-                reserved_output_tokens=reserved_output_tokens,
-                privacy_requirement=privacy_value if isinstance(privacy_value, str) else None,
-                project_id=project_name if isinstance(project_name, str) else None,
-                available_capabilities=available_capabilities,
+                target_tokens=target_base,
             )
-            chat_messages = _build_model_messages(state, context_package.rendered_context, task_instruction)
-            final_estimate = _estimate_prompt_tokens(chat_messages, tool_defs, selection.model_name)
-            margin = context_package.manifest.budget.safety_margin_tokens
-            if final_estimate + reserved_output_tokens + margin <= effective_context_window:
-                break
-            fixed_input_tokens += final_estimate + reserved_output_tokens + margin - effective_context_window
-        else:
-            raise ContextSelectionError(
-                "The compiled context could not be verified against the selected model's context window.",
-                {
-                    "budget_error": "final_validation_failed",
-                    "estimated_input_tokens": final_estimate,
-                    "reserved_output_tokens": reserved_output_tokens,
-                    "model_context_window": selection.context_window,
-                },
-            )
-    except (ContextBudgetExceededError, ContextHardFilterError) as exc:
-        raise ContextSelectionError(str(exc), exc.details) from exc
+            if compact_res.compacted:
+                compaction_applied = True
+                compacted_messages_total += compact_res.compacted_messages
+                continue
+
+        if allocation_error is not None:
+            raise allocation_error
+        break
+
+    if compaction_applied and trace_service:
+        before_tokens = _measure_working_state_tokens(
+            state,
+            retrieved_context=[],
+            task_instruction=task_instruction,
+            tool_defs=tool_defs,
+            model_name=selection.model_name,
+        )
+        after_tokens = _measure_working_state_tokens(
+            working_state,
+            retrieved_context=[],
+            task_instruction=task_instruction,
+            tool_defs=tool_defs,
+            model_name=selection.model_name,
+        )
+        await trace_service.record_event(
+            run_id=state["run_id"],
+            session_id=state["session_id"],
+            event_type="context_compacted",
+            payload={
+                "before_estimated_tokens": before_tokens,
+                "after_estimated_tokens": after_tokens,
+                "compacted_messages": compacted_messages_total,
+            },
+        )
 
     if context_package is not None:
         used_context_tokens = max(
@@ -1011,7 +1366,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         context_package.manifest = context_package.manifest.model_copy(update={"budget": updated_budget})
         routing_ctx.required_context_window = max(
             routing_ctx.required_context_window or 0,
-            final_estimate + reserved_output_tokens + updated_budget.safety_margin_tokens,
+            final_estimate + allocation_reserved_output + updated_budget.safety_margin_tokens,
         )
         if trace_service:
             await trace_service.record_event(
@@ -1030,7 +1385,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         max_tokens=reserved_output_tokens,
         routing_context=routing_ctx,
         selected_model=selection.model_name,
-        selected_reasoning=deepseek["effort"] if deepseek else selection.reasoning_effort_selected,
+        selected_reasoning=selected_reasoning_effort,
     )
     if trace_service:
         agent_role = delegation.get("specialist_name") or ("root" if not delegation else "specialist")
@@ -1090,7 +1445,6 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                 event_type="context_window_blocked",
                 payload=details,
             )
-        from app.core.errors import ModelCapabilityMismatch
         raise ModelCapabilityMismatch(
             "The selected model context window cannot fit the estimated prompt and reserved response.",
             details=details,
@@ -1187,16 +1541,71 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     if cancellation:
         return cancellation
 
-    messages = list(state.get("messages", []))
+    messages = list(working_state.get("messages", []))
+    diagnostics = response.provider_diagnostics if isinstance(response.provider_diagnostics, dict) else {}
+    truncated_tool_call = bool(response.tool_calls) or bool(diagnostics.get("truncated_tool_call"))
+    continued_text: str | None = None
+    truncated_after_continuation = False
 
-    if response.finish_reason in {"length", "error"}:
-        return {
-            "final_response": "The model did not finish its response. Any incomplete tool calls were discarded.",
-            "execution_status": RunStatus.FAILED.value,
-            "termination_reason": "incomplete_model_response",
-            "tool_requests": [],
-            "metadata": meta,
-        }
+    if response.finish_reason == "error":
+        return _with_compacted_state(
+            {
+                "final_response": "The model did not finish its response. Any incomplete tool calls were discarded.",
+                "execution_status": RunStatus.FAILED.value,
+                "termination_reason": "incomplete_model_response",
+                "tool_requests": [],
+                "metadata": meta,
+            },
+            compaction_applied=compaction_applied,
+            working_state=working_state,
+        )
+
+    if response.finish_reason == "length":
+        if truncated_tool_call:
+            return _with_compacted_state(
+                {
+                    "final_response": (
+                        f"The model reached the max output token limit ({model_req.max_tokens} tokens) "
+                        "before finishing its tool call. Any incomplete tool calls were discarded."
+                    ),
+                    "execution_status": RunStatus.FAILED.value,
+                    "termination_reason": "incomplete_model_response",
+                    "tool_requests": [],
+                    "metadata": meta,
+                },
+                compaction_applied=compaction_applied,
+                working_state=working_state,
+            )
+
+        initial_text = response.content if isinstance(response.content, str) else ""
+        if not initial_text.strip():
+            return _with_compacted_state(
+                {
+                    "final_response": (
+                        f"The model reached the max output token limit ({model_req.max_tokens} tokens) "
+                        "before generating a response. Try reducing reasoning effort or increasing MODEL_MAX_TOKENS."
+                    ),
+                    "execution_status": RunStatus.FAILED.value,
+                    "termination_reason": "incomplete_model_response",
+                    "tool_requests": [],
+                    "metadata": meta,
+                },
+                compaction_applied=compaction_applied,
+                working_state=working_state,
+            )
+
+        continued_text, response, truncated_after_continuation = await _continue_truncated_text_response(
+            initial_response=response,
+            model_req=model_req,
+            router=router,
+            provider_name=selection.provider_name,
+            model_name=selection.model_name,
+            context_window=selection.context_window,
+            state=state,
+            trace_service=trace_service,
+            base_round=invocation["round"],
+            tools_count=len(tool_defs),
+        )
 
     if response.tool_calls:
         call_ids = [call.id for call in response.tool_calls]
@@ -1206,16 +1615,20 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         if (
             len(call_ids) != len(set(call_ids)) or set(call_ids) & previous_ids
             or any(not call_id for call_id in call_ids)
-            or state.get("total_tool_calls", 0) + len(call_ids) > state.get("max_tool_calls", 25)
+            or state.get("total_tool_calls", 0) + len(call_ids) > state.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
             or (state.get("autonomous_task") and len(call_ids) > 1 and any(call.name == "delegate_task" for call in response.tool_calls))
         ):
-            return {
-                "final_response": "The model returned invalid tool calls or exceeded the tool budget.",
-                "execution_status": RunStatus.FAILED.value,
-                "termination_reason": "invalid_tool_request",
-                "tool_requests": [],
-                "metadata": meta,
-            }
+            return _with_compacted_state(
+                {
+                    "final_response": "The model returned invalid tool calls or exceeded the tool budget.",
+                    "execution_status": RunStatus.FAILED.value,
+                    "termination_reason": "invalid_tool_request",
+                    "tool_requests": [],
+                    "metadata": meta,
+                },
+                compaction_applied=compaction_applied,
+                working_state=working_state,
+            )
         formatted_calls = [
             {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
             for tc in response.tool_calls
@@ -1235,40 +1648,57 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                 "effort": model_req.selected_reasoning,
                 "reasoning_by_call_id": reasoning_by_call_id,
             }
-        return {
+        out = {
             "messages": messages,
             "deepseek_tool_state": continuation,
             "tool_requests": formatted_calls,
             "current_plan": f"Plan to invoke tools: {[tc['name'] for tc in formatted_calls]}",
             "metadata": meta,
         }
+        if compaction_applied:
+            out["deepseek_history"] = dict(working_state.get("deepseek_history") or {})
+        return out
 
     # A direct response is only a successful turn when it contains user-visible
     # content. Providers can return an empty completion after a tool failure or
     # when their output budget is exhausted; treating that as completed creates
     # a successful run with no answer.
-    response_text = response.content if isinstance(response.content, str) else ""
+    response_text = (
+        continued_text
+        if continued_text is not None
+        else (response.content if isinstance(response.content, str) else "")
+    )
+    if truncated_after_continuation and response_text.strip():
+        response_text = response_text.rstrip() + RESPONSE_TRUNCATED_NOTICE
     if not response_text.strip():
         failure_response = (
             "The selected model returned an empty response. "
             "Check the provider and model configuration, then retry."
         )
-        return {
-            "final_response": failure_response,
-            "execution_status": RunStatus.FAILED.value,
-            "termination_reason": "empty_model_response",
-            "errors": [*state.get("errors", []), "empty_model_response"],
-            "metadata": meta,
-        }
+        return _with_compacted_state(
+            {
+                "final_response": failure_response,
+                "execution_status": RunStatus.FAILED.value,
+                "termination_reason": "empty_model_response",
+                "errors": [*state.get("errors", []), "empty_model_response"],
+                "metadata": meta,
+            },
+            compaction_applied=compaction_applied,
+            working_state=working_state,
+        )
 
     planned_steps = assessment.get("steps", [])
     if any(step["status"] != "verified" for step in planned_steps):
-        return {
-            "final_response": "Some plan steps could not be verified.\n\n" + response_text,
-            "execution_status": RunStatus.FAILED.value,
-            "termination_reason": "incomplete_verification",
-            "metadata": meta,
-        }
+        return _with_compacted_state(
+            {
+                "final_response": "Some plan steps could not be verified.\n\n" + response_text,
+                "execution_status": RunStatus.FAILED.value,
+                "termination_reason": "incomplete_verification",
+                "metadata": meta,
+            },
+            compaction_applied=compaction_applied,
+            working_state=working_state,
+        )
 
     # Direct / Final response
     messages.append({
@@ -1284,7 +1714,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             payload={"response_length": len(response_text), "step": state.get("step_number", 1)},
         )
 
-    return {
+    out: Dict[str, Any] = {
         "messages": messages,
         "final_response": response_text,
         "deepseek_tool_state": None,
@@ -1293,6 +1723,11 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         "execution_status": RunStatus.COMPLETED.value,
         "metadata": meta,
     }
+    if truncated_after_continuation:
+        out["termination_reason"] = "response_truncated"
+    if compaction_applied:
+        out["deepseek_history"] = dict(working_state.get("deepseek_history") or {})
+    return out
 
 
 async def route_decision_node(state: AgentState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
@@ -1801,9 +2236,10 @@ async def observe_node(state: AgentState, config: Optional[RunnableConfig] = Non
         }
 
     # 3. Total tool calls budget enforcement
-    if state.get("total_tool_calls", 0) >= state.get("max_tool_calls", 25):
+    max_tool_calls = state.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
+    if state.get("total_tool_calls", 0) >= max_tool_calls:
         term_reason = "max_tool_calls_exceeded"
-        resp = f"Agent execution terminated: Maximum tool calls budget reached ({state.get('max_tool_calls', 25)} calls)."
+        resp = f"Agent execution terminated: Maximum tool calls budget reached ({max_tool_calls} calls)."
         return {
             "execution_status": RunStatus.COMPLETED.value,
             "termination_reason": term_reason,
@@ -1811,9 +2247,10 @@ async def observe_node(state: AgentState, config: Optional[RunnableConfig] = Non
         }
 
     # 4. Maximum agent reasoning steps enforcement
-    if step_num >= state.get("max_steps", 10):
+    max_steps = state.get("max_steps", DEFAULT_MAX_STEPS)
+    if step_num >= max_steps:
         term_reason = "max_steps_exceeded"
-        resp = f"Agent execution terminated: Maximum agent steps limit reached ({state.get('max_steps', 10)} steps)."
+        resp = f"Agent execution terminated: Maximum agent steps limit reached ({max_steps} steps)."
         return {
             "execution_status": RunStatus.COMPLETED.value,
             "termination_reason": term_reason,
@@ -1906,17 +2343,27 @@ async def update_memory_node(state: AgentState, config: Optional[RunnableConfig]
         )
         persisted_user_message_id = user_message.id
 
-        # Save assistant final response if run completed or cancelled
-        if state.get("execution_status") in {RunStatus.COMPLETED.value, RunStatus.CANCELLED.value}:
-            reasoning = state.get("deepseek_final_reasoning") if state["execution_status"] == RunStatus.COMPLETED.value else None
+        # Save assistant final response for completed, cancelled, or failed terminal outcomes
+        exec_status = state.get("execution_status")
+        if exec_status in {RunStatus.COMPLETED.value, RunStatus.CANCELLED.value, RunStatus.FAILED.value}:
+            reasoning = state.get("deepseek_final_reasoning") if exec_status == RunStatus.COMPLETED.value else None
+            assistant_content = state.get("final_response") or (
+                (state.get("error_message") or "Execution failed before producing a response.")
+                if exec_status == RunStatus.FAILED.value
+                else final_resp
+            )
+            assistant_metadata: Dict[str, Any] = {
+                "run_id": state["run_id"],
+                "privacy_policy": privacy_policy,
+                "status": exec_status,
+            }
+            if exec_status == RunStatus.COMPLETED.value and state.get("rich_content"):
+                assistant_metadata["rich_content"] = state["rich_content"]
             assistant_message = await mem_service.save_message(
                 state["session_id"],
                 role="assistant",
-                content=final_resp,
-                metadata={
-                    "run_id": state["run_id"], "privacy_policy": privacy_policy,
-                    **({"rich_content": state["rich_content"]} if state.get("rich_content") else {}),
-                },
+                content=assistant_content,
+                metadata=assistant_metadata,
                 **({"deepseek_reasoning": reasoning} if reasoning else {}),
             )
             persisted_assistant_message_id = assistant_message.id

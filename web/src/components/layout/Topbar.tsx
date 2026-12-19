@@ -1,4 +1,5 @@
 import { Command, LockKeyhole, PanelRightOpen, Plus, Search } from 'lucide-react';
+import { KuractusMark } from './KuractusMark';
 
 interface TopbarProps {
   projectName: string | null;
@@ -28,7 +29,7 @@ export function Topbar({
   return (
     <header className="topbar">
       <div className="topbar__breadcrumb" aria-label="Current location">
-        <span>Kuractus</span><span className="topbar__separator">/</span>
+        <span className="topbar__brand"><KuractusMark size={16} className="topbar__mark" /><span>Kuractus</span></span><span className="topbar__separator">/</span>
         {projectName ? <><span>{projectName}</span><span className="topbar__separator">/</span></> : null}
         <strong>{globalTitle}</strong>
       </div>

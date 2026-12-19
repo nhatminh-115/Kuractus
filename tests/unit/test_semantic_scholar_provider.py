@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+import ssl
 from unittest.mock import AsyncMock, patch, MagicMock
 import httpx
 import pytest
@@ -189,7 +190,12 @@ async def test_semantic_scholar_requests_verify_tls_for_search_and_fetch(mock_ca
         assert await provider.fetch_source("paper-123") is None
 
     assert len(clients) == 2
-    assert all(kwargs.get("verify") is True for kwargs, _ in clients)
+    assert all(
+        isinstance(kwargs.get("verify"), ssl.SSLContext)
+        and kwargs["verify"].check_hostname is True
+        and kwargs["verify"].verify_mode == ssl.CERT_REQUIRED
+        for kwargs, _ in clients
+    )
     assert all(kwargs.get("follow_redirects") is False for kwargs, _ in clients)
 
 

@@ -1088,7 +1088,11 @@ async def create_personal_workspace_note(
     db: AsyncSession = Depends(get_db),
 ) -> WorkspaceNoteResponse:
     metadata = _note_metadata(body)
+    item_id = str(body.id) if body.id else None
+    if item_id and await db.get(WorkspaceObjectModel, item_id):
+        raise HTTPException(status_code=409, detail="Workspace object ID already exists.")
     item = WorkspaceObjectModel(
+        **({"id": item_id} if item_id else {}),
         project_name=None,
         object_type="manual_note",
         created_by="user",

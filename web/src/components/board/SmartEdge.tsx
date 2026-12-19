@@ -43,19 +43,11 @@ export function SmartEdge({
   const isSemantic = kind === 'semantic';
   const isContext = kind === 'context';
   const isExecution = kind === 'execution';
+  const isActivePath = Boolean(selected || data?.activePath);
   const isSelectedContextProvenance = isExecution && data?.contextOrigin === 'selected';
 
-  const pathResult = isSemantic
-    ? getBezierPath({
-        sourceX,
-        sourceY,
-        sourcePosition,
-        targetX,
-        targetY,
-        targetPosition,
-        curvature: 0.2,
-      })
-    : getSmoothStepPath({
+  const pathResult = isExecution
+    ? getSmoothStepPath({
         sourceX,
         sourceY,
         sourcePosition,
@@ -63,20 +55,29 @@ export function SmartEdge({
         targetY,
         targetPosition,
         borderRadius: 18,
-        offset: isContext ? 24 : 18,
+        offset: 18,
+      })
+    : getBezierPath({
+        sourceX,
+        sourceY,
+        sourcePosition,
+        targetX,
+        targetY,
+        targetPosition,
+        curvature: isSemantic ? 0.24 : 0.42,
       });
 
   const [edgePath, labelX, labelY] = pathResult;
   const label = getEdgeLabel(kind, data?.relationType);
-  const stroke = selected
-    ? '#d0ccc3'
+  const stroke = isActivePath
+    ? 'var(--obs-accent, #818CF8)'
     : isSelectedContextProvenance || isContext
-      ? '#aaa49a'
+      ? 'var(--obs-edge-context, #818CF8)'
       : isExecution
-        ? '#829d8f'
+        ? 'var(--obs-green, #34D399)'
         : isSemantic
-          ? '#625f59'
-          : '#494741';
+          ? 'rgba(161, 161, 170, 0.55)'
+          : 'var(--obs-edge, rgba(255, 255, 255, 0.22))';
 
   return (
     <>
@@ -87,9 +88,10 @@ export function SmartEdge({
         interactionWidth={22}
         style={{
           stroke,
-          strokeWidth: selected ? 2.3 : isContext ? 2.05 : isSelectedContextProvenance ? 1.8 : isExecution ? 1.35 : isSemantic ? 1.1 : 1.35,
+          strokeWidth: isActivePath ? 2.2 : isContext ? 2.0 : isSelectedContextProvenance ? 1.8 : isExecution ? 1.35 : isSemantic ? 1.15 : 1.5,
           strokeDasharray: isSemantic ? '5 7' : isExecution && !isSelectedContextProvenance ? '4 5' : undefined,
-          opacity: selected ? 1 : isSelectedContextProvenance ? 0.95 : isSemantic ? 0.64 : 0.9,
+          strokeLinecap: 'round',
+          opacity: selected ? 1 : isActivePath ? 0.92 : isSelectedContextProvenance ? 0.95 : isSemantic ? 0.68 : 0.9,
         }}
       />
 

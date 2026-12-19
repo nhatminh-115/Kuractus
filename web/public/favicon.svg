@@ -1,0 +1,43 @@
+<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="32%" r="76%">
+      <stop offset="0%" stop-color="#171C2E" />
+      <stop offset="100%" stop-color="#090B12" />
+    </radialGradient>
+    <linearGradient id="cT" x1="25" y1="24" x2="39" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+    <linearGradient id="cL" x1="25" y1="29" x2="32" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B4BCD0" />
+      <stop offset="100%" stop-color="#646C84" />
+    </linearGradient>
+    <linearGradient id="cR" x1="39" y1="29" x2="32" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#565E76" />
+      <stop offset="100%" stop-color="#272C3C" />
+    </linearGradient>
+    <radialGradient id="orb" cx="35%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="35%" stop-color="#C7D2FE" />
+      <stop offset="75%" stop-color="#818CF8" />
+      <stop offset="100%" stop-color="#4F46E5" />
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" stroke="#C7D2FE" stroke-opacity="0.2" stroke-width="1.5" />
+  <g transform="translate(32, 34)">
+    <circle r="13.5" stroke="#C7D2FE" stroke-opacity="0.22" stroke-width="0.8" />
+    <g transform="rotate(30)">
+      <ellipse cx="0" cy="0" rx="22" ry="7.2" stroke="#C7D2FE" stroke-opacity="0.45" stroke-width="1.35" />
+    </g>
+    <g transform="rotate(-30)">
+      <ellipse cx="0" cy="0" rx="22" ry="7.2" stroke="#F8FAFC" stroke-opacity="0.85" stroke-width="1.5" />
+    </g>
+    <path d="M -6.8 -3.9 L 0 0 V 7.8 L -6.8 3.9 Z" fill="url(#cL)" />
+    <path d="M 6.8 -3.9 L 0 0 V 7.8 L 6.8 3.9 Z" fill="url(#cR)" />
+    <path d="M 0 -7.8 L 6.8 -3.9 L 0 0 L -6.8 -3.9 Z" fill="url(#cT)" />
+    <circle cx="-19" cy="11" r="2.1" fill="#E2E8F0" />
+    <circle cx="19" cy="11" r="2.1" fill="#E2E8F0" />
+    <circle cx="0" cy="-19" r="3.6" fill="#818CF8" fill-opacity="0.34" />
+    <circle cx="0" cy="-19" r="2.4" fill="url(#orb)" />
+  </g>
+</svg>

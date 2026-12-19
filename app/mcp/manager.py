@@ -14,6 +14,7 @@ import httpx2
 from app.capabilities.registry import CapabilityProviderHealth, CapabilityProviderMetadata
 from app.core.errors import AURAError
 from app.core.logging import logger
+from app.core.tls import default_ssl_context
 from app.mcp.adapter import MCPToolAdapter
 from app.mcp.config import MCPServerConfig, MCPTransportType
 from app.mcp.policy import MCPSecurityPolicy, mcp_security_policy
@@ -24,6 +25,22 @@ from app.tools.registry import ToolRegistry, tool_registry
 class MCPServerError(AURAError):
     """Raised when an MCP server encounters an operational failure."""
     pass
+
+
+def _mcp_httpx_client_factory(
+    headers: dict[str, str] | None = None,
+    timeout: httpx2.Timeout | None = None,
+    auth: httpx2.Auth | None = None,
+) -> httpx2.AsyncClient:
+    """Construct an httpx2 AsyncClient honoring OS and certifi trust roots."""
+    kwargs: dict[str, Any] = {"verify": default_ssl_context()}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    if headers is not None:
+        kwargs["headers"] = headers
+    if auth is not None:
+        kwargs["auth"] = auth
+    return httpx2.AsyncClient(**kwargs)
 
 
 class MCPClientManager:
@@ -188,7 +205,11 @@ class MCPClientManager:
             elif config.transport in {MCPTransportType.STREAMABLE_HTTP, MCPTransportType.HTTP}:
                 if not config.url:
                     raise MCPServerError(f"MCP server '{server_id}' requires a valid URL for Streamable HTTP transport.")
-                async with httpx2.AsyncClient(headers=config.headers or {}, timeout=config.timeout_seconds) as http_client:
+                async with httpx2.AsyncClient(
+                    headers=config.headers or {},
+                    timeout=config.timeout_seconds,
+                    verify=default_ssl_context(),
+                ) as http_client:
                     async with streamable_http_client(config.url, http_client=http_client) as (read, write):
                         async with ClientSession(read, write) as session:
                             await asyncio.wait_for(session.initialize(), timeout=config.timeout_seconds)
@@ -197,7 +218,11 @@ class MCPClientManager:
             elif config.transport == MCPTransportType.SSE:
                 if not config.url:
                     raise MCPServerError(f"MCP server '{server_id}' requires a valid URL for legacy SSE transport.")
-                async with sse_client(config.url, headers=config.headers) as (read, write):
+                async with sse_client(
+                    config.url,
+                    headers=config.headers,
+                    httpx_client_factory=_mcp_httpx_client_factory,
+                ) as (read, write):
                     async with ClientSession(read, write) as session:
                         await asyncio.wait_for(session.initialize(), timeout=config.timeout_seconds)
                         tools_result = await asyncio.wait_for(session.list_tools(), timeout=config.timeout_seconds)
@@ -356,7 +381,11 @@ class MCPClientManager:
                         error=f"Missing URL for MCP server '{server_id}'.",
                         metadata={"error_category": "invalid_configuration", "server_id": server_id},
                     )
-                async with httpx2.AsyncClient(headers=config.headers or {}, timeout=config.timeout_seconds) as http_client:
+                async with httpx2.AsyncClient(
+                    headers=config.headers or {},
+                    timeout=config.timeout_seconds,
+                    verify=default_ssl_context(),
+                ) as http_client:
                     async with streamable_http_client(config.url, http_client=http_client) as (read, write):
                         async with ClientSession(read, write) as session:
                             await asyncio.wait_for(session.initialize(), timeout=config.timeout_seconds)
@@ -372,7 +401,11 @@ class MCPClientManager:
                         error=f"Missing URL for MCP server '{server_id}'.",
                         metadata={"error_category": "invalid_configuration", "server_id": server_id},
                     )
-                async with sse_client(config.url, headers=config.headers) as (read, write):
+                async with sse_client(
+                    config.url,
+                    headers=config.headers,
+                    httpx_client_factory=_mcp_httpx_client_factory,
+                ) as (read, write):
                     async with ClientSession(read, write) as session:
                         await asyncio.wait_for(session.initialize(), timeout=config.timeout_seconds)
                         res = await asyncio.wait_for(

@@ -81,11 +81,9 @@ async def test_public_research_to_chart_and_artifact_persists_provenance(async_c
         "session_id": "rich-report", "project_name": "Language Runtime", "message": "Check the current documentation and create a reusable comparison.",
         "client_turn_id": "rich-report-turn", "execution_constraints": {},
     }
-    started = (await async_client.post("/v1/chat", json=request)).json()
-    assert started["status"] == "waiting_for_approval" and not public_search
-    decisions, result = await approve_until_complete(async_client, started)
-    assert decisions == ["web_search", "web_fetch", "create_artifact"]
-    assert result["execution_status"] == "completed" and result["final_response"] == final
+    result = (await async_client.post("/v1/chat", json=request)).json()
+    assert result["status"] == "completed" and result["approval_id"] is None
+    assert result["response"] == final
     assert public_search == [("search", "Python asyncio official reference"), ("fetch", TARGET)]
     tools = {tool.name for tool in provider.call_history[1].tools}
     assert {"web_search", "web_fetch", "create_artifact"} <= tools and "research_search" not in tools
@@ -236,7 +234,8 @@ async def test_deepseek_thinking_resumes_from_sqlite_between_approved_tool_round
         await init_checkpointer(path)
         response = await async_client.post("/v1/chat", json={
             "session_id": "deepseek-durable", "message": "Check current Python docs and create a report.",
-            "model_override": "deepseek:deepseek-v4-pro", "reasoning_override": "max", "execution_constraints": {},
+            "model_override": "deepseek:deepseek-v4-pro", "reasoning_override": "max",
+            "execution_constraints": {"approval_required": True},
         })
         assert response.status_code == 200, response.text
         turn = response.json()
@@ -356,13 +355,18 @@ async def test_deepseek_flash_continues_after_three_tavily_results(
         "model_override": "deepseek:deepseek-flash", "reasoning_override": "high", "execution_constraints": {},
     }
     started = await async_client.post("/v1/chat", json=turn)
-    assert started.status_code == 200, started.text
-    run_id = started.json()["run_id"]
-    approvals, result = await approve_until_complete(async_client, started.json())
-    assert approvals == ["web_search"] * 3
-    assert result["execution_status"] == ("failed" if failure == "timeout" else "completed")
-    if failure != "timeout":
-        assert result["final_response"] == "Public search continuation completed."
+    result = started.json()
+    if failure == "timeout":
+        assert started.status_code == 502, started.text
+        assert result["code"] == "ModelProviderError"
+        assert result["details"]["failure_kind"] == "timeout"
+        run_id = result["details"]["run_id"]
+    else:
+        assert started.status_code == 200, started.text
+        run_id = result["run_id"]
+        assert result["approval_id"] is None
+        assert result["status"] == "completed"
+        assert result["response"] == "Public search continuation completed."
     assert len(model_calls) == {"connection": 5, "timeout": 3, None: 4}[failure]
     if failure == "connection":
         assert model_calls[2] == model_calls[3]

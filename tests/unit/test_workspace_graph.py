@@ -1003,7 +1003,7 @@ async def test_chat_compiles_only_selected_bridge_sections_and_records_section_p
     assert selected_model["payload"]["requires_vision"] is False
     assert selected_model["payload"]["required_capabilities"] == []
     assert selected_model["payload"]["estimated_input_tokens"] > 0
-    assert selected_model["payload"]["reserved_output_tokens"] == 2048
+    assert selected_model["payload"]["reserved_output_tokens"] == 16384
 
     calls_before_cloud_lock = len(model_router.get_provider("mock").call_history)
     cloud_locked = await async_client.post("/v1/chat", json={
@@ -2329,3 +2329,158 @@ async def test_workspace_execution_history_rejects_invalid_cursor(async_client):
         params={"execution_cursor": "not-a-valid-cursor"},
     )
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_followup_after_unreplied_or_failed_turn_chains_sequentially_preserving_branches(
+    async_client,
+    test_db_session,
+):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+
+    service = SQLMemoryService(test_db_session)
+    session = SessionModel(
+        id="sess-unreplied-followup",
+        title="Sequential Followup",
+        project_name="aura",
+        metadata_json={},
+    )
+    test_db_session.add(session)
+    await test_db_session.commit()
+
+    u0 = await service.save_message(session.id, "user", "Turn 0 question", metadata={"run_id": "r0"})
+    a0 = await service.save_message(session.id, "assistant", "Turn 0 answer", metadata={"run_id": "r0"})
+    # Simulate an older failed turn where only the user message existed without an assistant reply
+    u1 = await service.save_message(session.id, "user", "Turn 1 crashed question", metadata={"run_id": "r1"})
+    u2 = await service.save_message(session.id, "user", "Turn 2 follow-up", metadata={"run_id": "r2"})
+    a2 = await service.save_message(session.id, "assistant", "Turn 2 recovered", metadata={"run_id": "r2"})
+
+    objs = {
+        obj.source_message_id: obj
+        for obj in (
+            await test_db_session.scalars(
+                select(WorkspaceObjectModel).where(WorkspaceObjectModel.session_id == session.id)
+            )
+        ).all()
+    }
+    edges = (
+        await test_db_session.scalars(
+            select(WorkspaceEdgeModel).where(WorkspaceEdgeModel.project_name == "aura")
+        )
+    ).all()
+    edge_set = {(e.source_object_id, e.relation_type, e.target_object_id) for e in edges}
+
+    assert (objs[u0.id].id, "reply", objs[a0.id].id) in edge_set
+    assert (objs[a0.id].id, "continues", objs[u1.id].id) in edge_set
+    # Must chain off unreplied u1, NOT back to a0 as a parallel sibling branch
+    assert (objs[u1.id].id, "continues", objs[u2.id].id) in edge_set
+    assert (objs[a0.id].id, "continues", objs[u2.id].id) not in edge_set
+    assert (objs[u2.id].id, "reply", objs[a2.id].id) in edge_set
+
+    # Verify attach_session_to_project also chains legacy [user, user, assistant] sequentially
+    legacy_session = SessionModel(id="sess-legacy-gap", title="Legacy Gap", metadata_json={})
+    test_db_session.add(legacy_session)
+    await test_db_session.flush()
+    lu1 = await service.save_message(legacy_session.id, "user", "First legacy prompt")
+    lu2 = await service.save_message(legacy_session.id, "user", "Second legacy prompt")
+    la2 = await service.save_message(legacy_session.id, "assistant", "Second legacy answer")
+    base_time = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    for idx, msg in enumerate([lu1, lu2, la2]):
+        msg.created_at = base_time + timedelta(seconds=idx)
+    await test_db_session.commit()
+
+    await service.attach_session_to_project(legacy_session.id, "aura")
+    legacy_objs = {
+        obj.source_message_id: obj
+        for obj in (
+            await test_db_session.scalars(
+                select(WorkspaceObjectModel).where(WorkspaceObjectModel.session_id == legacy_session.id)
+            )
+        ).all()
+    }
+    legacy_edges = (
+        await test_db_session.scalars(
+            select(WorkspaceEdgeModel).where(
+                WorkspaceEdgeModel.source_object_id == legacy_objs[lu1.id].id,
+                WorkspaceEdgeModel.relation_type == "continues",
+            )
+        )
+    ).all()
+    assert len(legacy_edges) == 1
+    assert legacy_edges[0].target_object_id == legacy_objs[lu2.id].id
+
+    # Explicit Branch from here still creates a separate branch via branches_to
+    branch_resp = await async_client.post(f"/v1/sessions/{session.id}/branches", json={"message_id": a0.id})
+    assert branch_resp.status_code == 200
+    branch_id = branch_resp.json()["id"]
+    branch_marker = await test_db_session.scalar(
+        select(WorkspaceObjectModel).where(
+            WorkspaceObjectModel.session_id == branch_id,
+            WorkspaceObjectModel.object_type == "conversation_branch",
+        )
+    )
+    assert branch_marker is not None
+    branch_edge = await test_db_session.scalar(
+        select(WorkspaceEdgeModel).where(
+            WorkspaceEdgeModel.source_object_id == objs[a0.id].id,
+            WorkspaceEdgeModel.target_object_id == branch_marker.id,
+            WorkspaceEdgeModel.relation_type == "branches_to",
+        )
+    )
+    assert branch_edge is not None
+
+
+@pytest.mark.asyncio
+async def test_board_created_manual_notes_sync_with_notes_collection(async_client):
+    created = await async_client.post(
+        "/v1/workspace/notes",
+        json={"title": "Board idea", "body": "Initial draft", "project_names": ["aura"]},
+    )
+    assert created.status_code == 201
+    note = created.json()
+
+    listed = (await async_client.get("/v1/workspace/notes")).json()
+    matched = next((item for item in listed if item["id"] == note["id"]), None)
+    assert matched is not None
+    assert matched["title"] == "Board idea"
+    assert matched["body"] == "Initial draft"
+    assert matched["project_names"] == ["aura"]
+
+    board_updated = await async_client.put(
+        f"/v1/workspace/projects/aura/objects/{note['id']}",
+        json={
+            "title": "Refined from Board",
+            "content": "Edited on Board",
+            "metadata_json": {},
+            "expected_revision": note["revision"],
+        },
+    )
+    assert board_updated.status_code == 200
+    notes_view = (await async_client.get(f"/v1/workspace/notes/{note['id']}")).json()
+    assert notes_view["title"] == "Refined from Board"
+    assert notes_view["body"] == "Edited on Board"
+
+    updated = await async_client.put(
+        f"/v1/workspace/notes/{note['id']}",
+        json={
+            "title": "Refined board idea",
+            "body": "Updated from Notes",
+            "project_names": ["aura", "transportability"],
+            "expected_revision": board_updated.json()["revision"],
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["project_names"] == ["aura", "transportability"]
+
+    aura_graph = (await async_client.get("/v1/workspace/projects/aura/graph")).json()
+    board_obj = next((item for item in aura_graph["objects"] if item["id"] == note["id"]), None)
+    assert board_obj is not None
+    assert board_obj["title"] == "Refined board idea"
+    assert board_obj["content"] == "Updated from Notes"
+
+    deleted = await async_client.delete(
+        f"/v1/workspace/notes/{note['id']}?expected_revision={updated.json()['revision']}"
+    )
+    assert deleted.status_code == 204
+    assert (await async_client.get(f"/v1/workspace/notes/{note['id']}")).status_code == 404

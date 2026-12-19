@@ -78,6 +78,7 @@ fn main() {
             files::desktop_open_folder_file,
             files::desktop_open_library_file,
             files::desktop_consume_dropped_files,
+            files::desktop_export_artifact,
         ])
         .setup(|app| {
             let runtime = app.state::<DesktopRuntime>().inner().clone();

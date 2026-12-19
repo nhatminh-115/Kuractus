@@ -59,6 +59,10 @@ class AgentState(TypedDict, total=False):
     deepseek_final_reasoning: str | None
 
 
+DEFAULT_MAX_STEPS = 25
+DEFAULT_MAX_TOOL_CALLS = 40
+
+
 def create_initial_agent_state(
     run_id: str,
     session_id: str,
@@ -72,8 +76,8 @@ def create_initial_agent_state(
     if project_name and "project_name" not in meta:
         meta["project_name"] = project_name
 
-    max_steps = int(meta.get("max_steps", 10))
-    max_tool_calls = int(meta.get("max_tool_calls", 25))
+    max_steps = int(meta.get("max_steps", DEFAULT_MAX_STEPS))
+    max_tool_calls = int(meta.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS))
     max_consecutive_failures = int(meta.get("max_consecutive_failures", 3))
     timeout_budget = meta.get("timeout_seconds")
     start_ts = time.time()

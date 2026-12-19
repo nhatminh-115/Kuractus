@@ -11,6 +11,7 @@ import httpx
 from app.core.errors import ProviderError
 from app.core.logging import logger
 from app.core.settings import settings
+from app.core.tls import default_ssl_context
 from app.models.base import (
     ChatMessage,
     ModelRequest,
@@ -20,7 +21,12 @@ from app.models.base import (
     ToolCallRequest,
 )
 from app.models.provider import ModelProvider
-from app.models.provider_diagnostics import failure_description, safe_provider_request_id, safe_transport_error_type
+from app.models.provider_diagnostics import (
+    failure_description,
+    is_tls_verification_error,
+    safe_provider_request_id,
+    safe_transport_error_type,
+)
 from app.models.wire_capabilities import OPENAI_HIGH_REASONING, OPENAI_MAX_REASONING, local_endpoint, openai_compatible_settings, wire_effort
 
 
@@ -40,7 +46,8 @@ class OpenAICompatibleProvider(ModelProvider):
         self._name = provider_name
         self._transport = transport
         default_base_url, default_model, default_key = openai_compatible_settings(provider_name)
-        self._api_key = api_key or default_key or "dummy-key"
+        resolved_key = (api_key or default_key or "").strip()
+        self._api_key = resolved_key or "dummy-key"
         self._base_url = (base_url or default_base_url).rstrip("/")
         self._model_name = model_name or default_model
         self._request_timeout_seconds = (
@@ -164,7 +171,11 @@ class OpenAICompatibleProvider(ModelProvider):
             options = {"trust_env": False} if local_endpoint(self._base_url) else {}
             if self._transport is not None:
                 options["transport"] = self._transport
-            async with httpx.AsyncClient(timeout=self._request_timeout_seconds, **options) as client:
+            async with httpx.AsyncClient(
+                timeout=self._request_timeout_seconds,
+                verify=default_ssl_context(),
+                **options,
+            ) as client:
                 if deepseek:
                     # Only retry failures before the request can reach DeepSeek.
                     # The graph and completed tool calls stay outside this loop.
@@ -178,6 +189,8 @@ class OpenAICompatibleProvider(ModelProvider):
                             break
                         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
                             info["transport_error_type"] = safe_transport_error_type(error)
+                            if is_tls_verification_error(error):
+                                raise
                             if attempt or info["phase"] != "request":
                                 raise
                             info["retry_count"] += 1
@@ -191,6 +204,9 @@ class OpenAICompatibleProvider(ModelProvider):
             raise failure("timeout", f"Request to provider {self._name} timed out.") from None
         except (httpx.RequestError, httpx.StreamError) as error:
             info["transport_error_type"] = safe_transport_error_type(error)
+            if is_tls_verification_error(error):
+                logger.error("TLS certificate verification failed for provider '%s'.", self._name)
+                raise failure("tls_verification", failure_description("tls_verification")[1]) from None
             kind = "response_stream" if info["phase"] == "response_body" else "connection"
             logger.error("Model HTTP transport failed for provider '%s'.", self._name)
             message = f"Connection to provider {self._name} failed." if kind == "connection" else failure_description(kind)[1]
@@ -208,6 +224,8 @@ class OpenAICompatibleProvider(ModelProvider):
             reasoning = message.get("reasoning_content") if thinking_enabled else None
             info["response_has_reasoning"] = isinstance(reasoning, str) and bool(reasoning)
             tool_calls: list[ToolCallRequest] = []
+            if finish_reason == "length" and bool(message.get("tool_calls")):
+                info["truncated_tool_call"] = True
             if finish_reason in {"stop", "tool_calls"} and message.get("tool_calls"):
                 info["phase"] = "tool_call_decoding"
                 calls = message["tool_calls"]

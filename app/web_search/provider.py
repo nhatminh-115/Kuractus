@@ -10,6 +10,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.settings import Settings
+from app.core.tls import default_ssl_context
 from app.web_search.sources import (
     WebError, WebSource, canonical_url, clean_snippet, domain_name, published_date, source_id,
 )
@@ -69,7 +70,11 @@ class TavilySearch:
             body["time_range"] = request.recency
         try:
             async with asyncio.timeout(12), httpx.AsyncClient(
-                trust_env=False, follow_redirects=False, timeout=8, transport=self._transport,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=8,
+                verify=default_ssl_context(),
+                transport=self._transport,
             ) as client:
                 async with client.stream(
                     "POST", TAVILY_URL, json=body, headers={

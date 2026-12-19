@@ -143,3 +143,123 @@ async def test_offline_research_discloses_unavailable_search_instead_of_returnin
     assert result.success is False
     assert result.metadata == {"research_mode": "offline"}
     assert "Offline research" in result.error
+
+
+def test_resolve_output_token_budget_scaling_ceilings_and_clamping():
+    from app.core.settings import settings
+    from app.models.wire_capabilities import resolve_output_token_budget
+
+    assert settings.MODEL_MAX_TOKENS == 16384
+    # Large context + thinking/reasoning boosts to 32768
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="deepseek",
+        model_name="deepseek-flash",
+        selected_reasoning="high",
+        context_window=1_048_576,
+    ) == 32768
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="deepseek",
+        model_name="deepseek-flash",
+        selected_reasoning="instant",
+        context_window=1_048_576,
+    ) == 16384
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="anthropic",
+        model_name="claude-sonnet-4-6",
+        selected_reasoning="max",
+        context_window=200_000,
+    ) == 32768
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="openai",
+        model_name="o3",
+        selected_reasoning="high",
+        context_window=200_000,
+    ) == 32768
+    # Known model output ceiling caps desired output
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="openai",
+        model_name="gpt-4o",
+        selected_reasoning="high",
+        context_window=128_000,
+    ) == 16384
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="anthropic",
+        model_name="claude-3-5-sonnet-20241022",
+        selected_reasoning="high",
+        context_window=200_000,
+    ) == 8192
+    # Small context window clamps safely to context_window // 2 (min 512)
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="local",
+        model_name="qwen2.5:7b",
+        context_window=4096,
+    ) == 2048
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="local",
+        model_name="qwen2.5:7b",
+        context_window=8192,
+    ) == 4096
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="mock",
+        model_name="mock-default",
+        context_window=1,
+    ) == 512
+
+
+async def test_truncated_tool_call_sets_diagnostic_flag_and_discards_partial_calls(monkeypatch):
+    intercept(monkeypatch, "app.models.openai_provider", {
+        "choices": [{
+            "finish_reason": "length",
+            "message": {
+                "content": "",
+                "tool_calls": [{"id": "c1", "function": {"name": "create_artifact", "arguments": '{"partial":'}}],
+            },
+        }],
+    })
+    openai_resp = await OpenAICompatibleProvider(provider_name="openai", api_key="key").generate(
+        request("gpt-4o-mini", "high")
+    )
+    assert openai_resp.finish_reason == "length"
+    assert openai_resp.tool_calls == []
+    assert openai_resp.provider_diagnostics.get("truncated_tool_call") is True
+
+    intercept(monkeypatch, "app.models.anthropic_provider", {
+        "stop_reason": "max_tokens",
+        "content": [{"type": "tool_use", "id": "t1", "name": "web_search", "input": {"query": "cut"}}],
+    })
+    anthropic_resp = await AnthropicModelProvider(api_key="test-key").generate(request("claude-sonnet-4-6", "max"))
+    assert anthropic_resp.finish_reason == "length"
+    assert anthropic_resp.tool_calls == []
+    assert anthropic_resp.provider_diagnostics.get("truncated_tool_call") is True
+
+
+async def test_deepseek_truncated_tool_call_sets_diagnostic_flag():
+    async def deepseek_truncated(_req: httpx.Request):
+        return httpx.Response(200, json={
+            "choices": [{
+                "finish_reason": "length",
+                "message": {
+                    "content": None,
+                    "reasoning_content": "thinking",
+                    "tool_calls": [{"id": "ds1", "function": {"name": "create_artifact", "arguments": '{"half":'}}],
+                },
+            }],
+        })
+
+    deepseek_resp = await OpenAICompatibleProvider(
+        provider_name="deepseek",
+        api_key="key",
+        transport=httpx.MockTransport(deepseek_truncated),
+    ).generate(request("deepseek-flash", "high"))
+    assert deepseek_resp.finish_reason == "length"
+    assert deepseek_resp.tool_calls == []
+    assert deepseek_resp.provider_diagnostics.get("truncated_tool_call") is True

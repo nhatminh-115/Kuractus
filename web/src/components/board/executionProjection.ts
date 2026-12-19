@@ -112,7 +112,22 @@ export function projectExecutionGraph(
   traces: WorkspaceExecutionTrace[],
   workspaceNodes: AuraFlowNode[],
 ): { nodes: AuraFlowNode[]; edges: AuraFlowEdge[] } {
-  const workspaceNodeById = new Map(workspaceNodes.map((node) => [node.id, node]));
+  const workspaceNodeById = new Map<string, AuraFlowNode>();
+  for (const node of workspaceNodes) {
+    workspaceNodeById.set(node.id, node);
+  }
+  for (const node of workspaceNodes) {
+    const mergedIds = [
+      node.data.userObjectId,
+      node.data.assistantObjectId,
+      ...(node.data.mergedSourceIds ?? []),
+    ];
+    for (const sourceId of mergedIds) {
+      if (sourceId && !workspaceNodeById.has(sourceId)) {
+        workspaceNodeById.set(sourceId, node);
+      }
+    }
+  }
   const traceByRun = new Map(traces.map((trace) => [trace.run_id, trace]));
   const eventNodeById = new Map<string, string>();
   const eventByRunAndType = new Map<string, WorkspaceExecutionEvent[]>();
@@ -169,10 +184,11 @@ export function projectExecutionGraph(
       if (index > 0) edges.push(executionEdge(`execution-link-${orderedEvents[index - 1].id}-${event.id}`, runEventNodes[index - 1], id));
       if (event.event_type === 'context_compiled') {
         for (const item of event.context_objects ?? []) {
-          if (workspaceNodeById.has(item.object_id)) {
+          const targetNode = workspaceNodeById.get(item.object_id);
+          if (targetNode) {
             edges.push(executionEdge(
               `execution-context-${item.object_id}-${event.id}`,
-              item.object_id,
+              targetNode.id,
               id,
               item.selected_by_user ? 'selected' : 'linked',
             ));
@@ -181,11 +197,13 @@ export function projectExecutionGraph(
       }
     });
 
-    if (runEventNodes.length > 0 && trace.user_object_id && workspaceNodeById.has(trace.user_object_id)) {
-      edges.push(executionEdge(`execution-start-${trace.run_id}`, trace.user_object_id, runEventNodes[0]));
+    const userAnchorNode = trace.user_object_id ? workspaceNodeById.get(trace.user_object_id) : undefined;
+    const responseAnchorNode = trace.response_object_id ? workspaceNodeById.get(trace.response_object_id) : undefined;
+    if (runEventNodes.length > 0 && userAnchorNode) {
+      edges.push(executionEdge(`execution-start-${trace.run_id}`, userAnchorNode.id, runEventNodes[0]));
     }
-    if (runEventNodes.length > 0 && trace.response_object_id && workspaceNodeById.has(trace.response_object_id)) {
-      edges.push(executionEdge(`execution-response-${trace.run_id}`, runEventNodes[runEventNodes.length - 1], trace.response_object_id));
+    if (runEventNodes.length > 0 && responseAnchorNode) {
+      edges.push(executionEdge(`execution-response-${trace.run_id}`, runEventNodes[runEventNodes.length - 1], responseAnchorNode.id));
     }
   });
 

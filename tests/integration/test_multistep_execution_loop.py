@@ -237,7 +237,18 @@ async def test_empty_model_response_fails_instead_of_completing(
     data = response.json()
     assert data["status"] == "failed"
     assert "empty response" in data["response"].lower()
-    assert data.get("assistant_message_id") is None
+    assert data.get("user_message_id")
+    assert data.get("assistant_message_id")
+
+    session_detail = await async_client.get("/v1/sessions/sess-empty-model-response")
+    assert session_detail.status_code == 200
+    session_messages = session_detail.json()["messages"]
+    assert [m["role"] for m in session_messages] == ["user", "assistant"]
+    assert session_messages[1]["id"] == data["assistant_message_id"]
+    assert session_messages[1]["run_id"] == data["run_id"]
+    assert session_messages[1]["run_status"] == "failed"
+    assert session_messages[1]["execution_step_count"] > 0
+    assert session_messages[1]["content"] == data["response"]
 
     run = await test_db_session.get(RunModel, data["run_id"])
     assert run is not None
@@ -262,3 +273,51 @@ async def test_empty_model_response_fails_instead_of_completing(
         if event["event_type"] == "run_failed"
     )
     assert api_failed_event["payload"] == {"error_category": "empty_model_response"}
+
+
+@pytest.mark.asyncio
+async def test_default_max_steps_25_override_and_penultimate_wrap_up_nudge(
+    async_client: AsyncClient,
+    setup_test_workspace: Path,
+):
+    from app.orchestrator.state import create_initial_agent_state
+
+    default_state = create_initial_agent_state("run-def", "sess-def", "Hello")
+    assert default_state["max_steps"] == 25
+    assert default_state["max_tool_calls"] == 40
+    override_state = create_initial_agent_state("run-ov", "sess-ov", "Hello", metadata={"max_steps": 4})
+    assert override_state["max_steps"] == 4
+
+    (setup_test_workspace / "step_file.txt").write_text("evidence", encoding="utf-8")
+    mock = model_router.get_provider("mock")
+    assert isinstance(mock, MockModelProvider)
+    mock.clear_queue()
+    for idx in range(1, 3):
+        mock.queue_response(ModelResponse(
+            tool_calls=[ToolCallRequest(
+                id=f"nudge-read-{idx}",
+                name="read_workspace_file",
+                arguments={"path": "step_file.txt"},
+            )],
+            finish_reason="tool_calls",
+        ))
+    mock.queue_response(ModelResponse(content="Wrapped up cleanly.", finish_reason="stop"))
+
+    resp = await async_client.post(
+        "/v1/chat",
+        json={
+            "session_id": "sess-wrapup-nudge",
+            "message": "Read step_file and wrap up.",
+            "metadata": {"max_steps": 3},
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "completed"
+    assert data["response"] == "Wrapped up cleanly."
+
+    # Call 1 is step 1 (< max_steps - 1), Call 2 is step 2 (== max_steps - 1) and Call 3 is step 3 (final step)
+    calls = mock.call_history[-3:]
+    assert "approaching the step limit" not in calls[0].messages[0].content
+    assert "approaching the step limit (step 2 of 3)" in calls[1].messages[0].content
+    assert "final step (step 3 of 3)" in calls[2].messages[0].content

@@ -268,7 +268,9 @@ impl DesktopRuntime {
     fn active_provider_key(preferences: &DesktopPreferences) -> Result<String, String> {
         let secret_key =
             Self::provider_secret_key(preferences.active_provider_connection_id.as_deref());
-        Ok(Self::read_secret(&secret_key)?.unwrap_or_default())
+        Ok(Self::read_secret(&secret_key)?
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default())
     }
 
     fn windows_data_dir(app: &AppHandle, variable: &str, legacy: bool) -> Result<PathBuf, String> {
@@ -1978,6 +1980,16 @@ pub async fn desktop_set_provider_mode(
     }
 }
 
+fn normalize_provider_api_key(provider_api_key: Option<&str>) -> Result<Option<&str>, String> {
+    let trimmed = provider_api_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty());
+    if trimmed.is_some_and(|key| key.len() > 4096) {
+        return Err("Provider API key is too long.".into());
+    }
+    Ok(trimmed)
+}
+
 #[tauri::command]
 pub async fn desktop_save_provider_connection(
     connection_id: String,
@@ -2028,12 +2040,7 @@ pub async fn desktop_save_provider_connection(
     {
         return Err("Enter a valid HTTP or HTTPS API endpoint URL.".into());
     }
-    if provider_api_key
-        .as_ref()
-        .is_some_and(|key| key.len() > 4096)
-    {
-        return Err("Provider API key is too long.".into());
-    }
+    let trimmed_api_key = normalize_provider_api_key(provider_api_key.as_deref())?;
 
     let runtime = runtime.inner().clone();
     let mut preferences = runtime.settings();
@@ -2053,18 +2060,18 @@ pub async fn desktop_save_provider_connection(
     } else {
         preferences.provider_connections.push(connection);
     }
-    if let Some(key) = provider_api_key.filter(|key| !key.is_empty()) {
+    if let Some(key) = trimmed_api_key {
         let secret_key = DesktopRuntime::provider_secret_key(Some(id));
         DesktopRuntime::entry(&secret_key)?
-            .set_password(&key)
+            .set_password(key)
             .map_err(|error| {
                 format!("Could not store this API key in Windows Credential Manager: {error}")
             })?;
     }
     if activate {
         if provider_type != "local"
-            && DesktopRuntime::read_secret(&DesktopRuntime::provider_secret_key(Some(id)))?
-                .is_none()
+            && !DesktopRuntime::read_secret(&DesktopRuntime::provider_secret_key(Some(id)))?
+                .is_some_and(|value| !value.trim().is_empty())
         {
             return Err("Add an API key for this provider before activating it.".into());
         }
@@ -2665,5 +2672,27 @@ mod tests {
         assert!(!parse_legacy_postgres_status("exited aura_desktop_postgres_data").unwrap());
         assert!(parse_legacy_postgres_status("running dogfood_data").is_err());
         assert!(parse_legacy_postgres_status("paused aura_desktop_postgres_data").is_err());
+    }
+
+    #[test]
+    fn provider_api_key_is_trimmed_and_blank_keys_are_ignored() {
+        use super::normalize_provider_api_key;
+
+        assert_eq!(
+            normalize_provider_api_key(Some("  sk-deepseek-trimmed \r\n")).unwrap(),
+            Some("sk-deepseek-trimmed")
+        );
+        assert_eq!(normalize_provider_api_key(Some("   \t\n  ")).unwrap(), None);
+        assert_eq!(normalize_provider_api_key(None).unwrap(), None);
+
+        let padded_max = format!("  {}  ", "k".repeat(4096));
+        assert_eq!(
+            normalize_provider_api_key(Some(&padded_max))
+                .unwrap()
+                .map(str::len),
+            Some(4096)
+        );
+        let too_long = "k".repeat(4097);
+        assert!(normalize_provider_api_key(Some(&too_long)).is_err());
     }
 }

@@ -552,4 +552,226 @@ describe('Session Hydration', () => {
     const allMatches = screen.getAllByText('Hello from user');
     expect(allMatches).toHaveLength(1);
   });
+
+  it('hydrates execution chips for completed and failed persisted responses and loads steps lazily on click', async () => {
+    const runDetailCalls: string[] = [];
+    const hydratedMessages = [
+      {
+        id: '11111111-1111-1111-1111-111111111111',
+        role: 'user',
+        content: 'First question',
+        branch: 'Root',
+        created_at: '2026-01-01T00:00:00Z',
+        run_id: 'run-comp-1',
+        run_status: 'completed',
+      },
+      {
+        id: '22222222-2222-2222-2222-222222222222',
+        role: 'assistant',
+        content: 'Completed response',
+        branch: 'Root',
+        created_at: '2026-01-01T00:00:01Z',
+        run_id: 'run-comp-1',
+        run_status: 'completed',
+        execution_step_count: 3,
+      },
+      {
+        id: '33333333-3333-3333-3333-333333333333',
+        role: 'user',
+        content: 'Second question',
+        branch: 'Root',
+        created_at: '2026-01-01T00:00:02Z',
+        run_id: 'run-fail-2',
+        run_status: 'failed',
+      },
+      {
+        id: '44444444-4444-4444-4444-444444444444',
+        role: 'assistant',
+        content: 'DeepSeek reports insufficient API balance or quota (HTTP 402).',
+        branch: 'Root',
+        created_at: '2026-01-01T00:00:03Z',
+        run_id: 'run-fail-2',
+        run_status: 'failed',
+        execution_step_count: 2,
+      },
+    ];
+
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/v1/models')) return Promise.resolve({ ok: true, json: () => Promise.resolve({ providers: [] }) });
+      if (url.includes('/v1/memory')) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      if (/\/v1\/sessions(?:\?|$)/.test(url)) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      if (url.includes('/v1/sessions/live-sess-chips/state')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ session_id: 'live-sess-chips', run_id: null, run_status: null }) });
+      }
+      if (url.includes('/v1/sessions/live-sess-chips')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            id: 'live-sess-chips',
+            title: 'Hydrated chips',
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:03Z',
+            messages: hydratedMessages,
+          }),
+        });
+      }
+      if (url.includes('/v1/runs/run-comp-1')) {
+        runDetailCalls.push('run-comp-1');
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 'run-comp-1', status: 'completed', events: [] }) });
+      }
+      if (url.includes('/v1/runs/run-fail-2')) {
+        runDetailCalls.push('run-fail-2');
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            id: 'run-fail-2',
+            session_id: 'live-sess-chips',
+            status: 'failed',
+            user_message: 'Second question',
+            final_response: 'DeepSeek reports insufficient API balance or quota (HTTP 402).',
+            error_message: 'Model provider request failed.',
+            created_at: '2026-01-01T00:00:02Z',
+            updated_at: '2026-01-01T00:00:03Z',
+            events: [
+              { id: 'ev-1', event_type: 'request_received', payload: { message: 'Second question' }, created_at: '2026-01-01T00:00:02Z' },
+              { id: 'ev-2', event_type: 'run_failed', payload: { error_category: 'provider_failure' }, created_at: '2026-01-01T00:00:03Z' },
+            ],
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+
+    const liveThread = {
+      id: 'stateful-live-chips',
+      projectId: 'stateful',
+      title: 'Hydrated chips',
+      summary: 'Hydrated chips test',
+      updated: 'now',
+      messages: [],
+      sessionId: 'live-sess-chips',
+      source: 'live',
+      pinned: false,
+    };
+    const { initialChatThreads } = await import('../data/workspaceData');
+    window.localStorage.setItem('aura-v7-chats', JSON.stringify([liveThread, ...initialChatThreads]));
+
+    await act(async () => { render(<App />); });
+    const projectButton = screen.getAllByText(/Stateful Architecture/i)[0].closest('button')!;
+    await act(async () => { fireEvent.click(projectButton); });
+    const chatsBtn = (await screen.findByText(/Open project chats/i)).closest('button')!;
+    await act(async () => { fireEvent.click(chatsBtn); });
+    await act(async () => { fireEvent.click(screen.getByText('Hydrated chips')); });
+
+    expect(await screen.findByText('Completed response')).toBeInTheDocument();
+    expect(screen.getByText(/DeepSeek reports insufficient API balance or quota/i)).toBeInTheDocument();
+    expect(screen.getByText('Kuractus · 3 steps')).toBeInTheDocument();
+    const failedChip = screen.getByRole('button', { name: /Kuractus · 2 steps/i });
+    expect(failedChip).toBeInTheDocument();
+    expect(runDetailCalls).toEqual([]);
+
+    await act(async () => { fireEvent.click(failedChip); });
+    expect(await screen.findByText('Request received')).toBeInTheDocument();
+    expect(screen.getByText(/Stopped · Provider failure/i)).toBeInTheDocument();
+    expect(runDetailCalls).toEqual(['run-fail-2']);
+  });
+
+  it('reconciles a live failed 502 turn with backend session history without duplication', async () => {
+    const failedRunId = 'run-live-502';
+    let sessionMessages: Record<string, unknown>[] = [];
+    global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/v1/models')) return Promise.resolve({ ok: true, json: () => Promise.resolve({ providers: [] }) });
+      if (url.includes('/v1/memory')) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      if (/\/v1\/sessions$/.test(url) && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ id: 'sess-live-502', title: 'Live failure test', project_name: 'Stateful Architecture', created_at: '2026-01-01', updated_at: '2026-01-01' }),
+        });
+      }
+      if (/\/v1\/sessions(?:\?|$)/.test(url)) return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      if (url.includes('/v1/chat')) {
+        sessionMessages = [
+          { id: 'uuid-u1', role: 'user', content: 'Run check', branch: 'Root', run_id: failedRunId, run_status: 'failed', created_at: '2026-01-01T00:00:00Z' },
+          { id: 'uuid-a1', role: 'assistant', content: 'DeepSeek reports insufficient API balance or quota (HTTP 402).', branch: 'Root', run_id: failedRunId, run_status: 'failed', execution_step_count: 2, created_at: '2026-01-01T00:00:01Z' },
+        ];
+        return Promise.resolve({
+          ok: false,
+          status: 502,
+          text: () => Promise.resolve(JSON.stringify({
+            error: 'ModelProviderError',
+            code: 'ModelProviderError',
+            message: 'DeepSeek reports insufficient API balance or quota (HTTP 402).',
+            details: { run_id: failedRunId, provider: 'deepseek', status_code: 402 },
+          })),
+        });
+      }
+      if (url.includes(`/v1/runs/${failedRunId}`)) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            id: failedRunId,
+            session_id: 'sess-live-502',
+            status: 'failed',
+            events: [
+              { id: 'ev-1', event_type: 'request_received', payload: { message: 'Run check' }, created_at: '2026-01-01T00:00:00Z' },
+              { id: 'ev-2', event_type: 'run_failed', payload: { error_category: 'provider_failure' }, created_at: '2026-01-01T00:00:01Z' },
+            ],
+          }),
+        });
+      }
+      if (url.includes('/v1/sessions/sess-live-502')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ id: 'sess-live-502', title: 'Live failure thread', created_at: '2026-01-01', updated_at: '2026-01-01', messages: sessionMessages }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+
+    const liveThread = {
+      id: 'stateful-live-502',
+      projectId: 'stateful',
+      title: 'Live failure thread',
+      summary: '502 test',
+      updated: 'now',
+      messages: [],
+      sessionId: 'sess-live-502',
+      source: 'live',
+      pinned: false,
+    };
+    const otherThread = {
+      id: 'stateful-other-thread',
+      projectId: 'stateful',
+      title: 'Other thread',
+      summary: 'Switch target',
+      updated: 'now',
+      messages: [],
+      sessionId: 'sess-other-thread',
+      source: 'live',
+      pinned: false,
+    };
+    const { initialChatThreads } = await import('../data/workspaceData');
+    window.localStorage.setItem('aura-v7-chats', JSON.stringify([liveThread, otherThread, ...initialChatThreads]));
+
+    await act(async () => { render(<App />); });
+    const projectButton = screen.getAllByText(/Stateful Architecture/i)[0].closest('button')!;
+    await act(async () => { fireEvent.click(projectButton); });
+    const chatsBtn = (await screen.findByText(/Open project chats/i)).closest('button')!;
+    await act(async () => { fireEvent.click(chatsBtn); });
+    await act(async () => { fireEvent.click(screen.getByText('Live failure thread')); });
+
+    fireEvent.change(screen.getByPlaceholderText(/Ask Kuractus in this chat…/i), { target: { value: 'Run check' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send/i })); });
+
+    expect(await screen.findByText(/DeepSeek reports insufficient API balance or quota \(HTTP 402\)/i)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Kuractus · 2 steps/i })).toBeInTheDocument();
+
+    // Switch away and back to trigger session hydration reconciliation
+    await act(async () => { fireEvent.click(screen.getByText('Other thread')); });
+    await act(async () => { fireEvent.click(screen.getByText('Live failure thread')); });
+    await act(async () => { await new Promise((r) => window.setTimeout(r, 50)); });
+
+    expect(screen.getAllByText('Run check')).toHaveLength(1);
+    expect(screen.getAllByText(/DeepSeek reports insufficient API balance or quota \(HTTP 402\)/i)).toHaveLength(1);
+  });
 });

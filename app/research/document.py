@@ -14,6 +14,7 @@ import pypdf
 
 from app.core.logging import logger
 from app.core.settings import settings
+from app.core.tls import default_ssl_context
 from app.research.cache import research_cache
 
 
@@ -212,7 +213,9 @@ class ResearchDocumentFetcher:
                     )
                     try:
                         async with httpx.AsyncClient(
-                            timeout=self.timeout_seconds, follow_redirects=False
+                            timeout=self.timeout_seconds,
+                            follow_redirects=False,
+                            verify=default_ssl_context(),
                         ) as client:
                             async with client.stream(
                                 "GET",

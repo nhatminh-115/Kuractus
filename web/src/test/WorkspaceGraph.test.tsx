@@ -524,14 +524,20 @@ describe('Persistent workspace graph Board projection', () => {
       graph = { ...graph, layout: { ...graph.layout, layout, revision } };
       return graph.layout;
     });
-    const createObject = vi.spyOn(api, 'createWorkspaceObject').mockImplementation(async (_project, input) => {
+    const createNote = vi.spyOn(api, 'createWorkspaceNote').mockImplementation(async (input) => {
+      const id = input.id ?? 'restored-note-id';
       const object = {
-        id: input.id ?? 'restored-note-id', project_name: 'Kuractus Project', session_id: null, source_message_id: null,
-        object_type: input.object_type, created_by: 'user', title: input.title, content: input.content,
-        metadata_json: input.metadata_json ?? {}, revision: 1, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
+        id, project_name: null, session_id: null, source_message_id: null,
+        object_type: 'manual_note', created_by: 'user', title: input.title, content: input.body,
+        metadata_json: { tags: input.tags, pinned: input.pinned, project_names: input.project_names }, revision: 1,
+        created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
       } as WorkspaceObject;
       graph = { ...graph, objects: [...graph.objects.filter((item) => item.id !== object.id), object] };
-      return object;
+      return {
+        id, title: input.title, body: input.body, tags: input.tags, project_names: input.project_names,
+        pinned: input.pinned, privacy_policy: input.privacy_policy ?? null, revision: 1,
+        created_at: object.created_at, updated_at: object.updated_at,
+      };
     });
     const deleteObject = vi.spyOn(api, 'deleteWorkspaceObject').mockImplementation(async (_project, id) => {
       graph = { ...graph, objects: graph.objects.filter((item) => item.id !== id) };
@@ -545,7 +551,7 @@ describe('Persistent workspace graph Board projection', () => {
     await screen.findByText('Persistent answer');
     fireEvent.click(screen.getByRole('button', { name: 'Note' }));
     fireEvent.click(container.querySelector('.react-flow__pane')!, { clientX: 500, clientY: 300 });
-    await waitFor(() => expect(createObject).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createNote).toHaveBeenCalledTimes(1));
     const createdId = 'restored-note-id';
 
     const undoButton = screen.getByTitle('Undo · Ctrl Z');
@@ -555,8 +561,8 @@ describe('Persistent workspace graph Board projection', () => {
     await waitFor(() => expect(screen.queryByText('Untitled note')).not.toBeInTheDocument());
 
     fireEvent.click(screen.getByTitle('Redo · Ctrl ⇧ Z'));
-    await waitFor(() => expect(createObject).toHaveBeenCalledTimes(2));
-    expect(createObject.mock.calls[1][1].id).toBe(createdId);
+    await waitFor(() => expect(createNote).toHaveBeenCalledTimes(2));
+    expect(createNote.mock.calls[1][0].id).toBe(createdId);
     expect(graph.objects.some((object) => object.id === createdId)).toBe(true);
     expect(fetchGraph).toHaveBeenCalledTimes(1);
   });
@@ -572,15 +578,20 @@ describe('Persistent workspace graph Board projection', () => {
     vi.spyOn(api, 'fetchWorkspaceGraph').mockImplementation(async () => graph);
     vi.spyOn(api, 'attachWorkspaceSession').mockResolvedValue({ session_id: 'session-1', project_name: 'Kuractus Project' });
     vi.spyOn(api, 'putWorkspaceLayout').mockResolvedValue(graph.layout);
-    const createObject = vi.spyOn(api, 'createWorkspaceObject').mockImplementation(async (_project, input) => {
+    const createNote = vi.spyOn(api, 'createWorkspaceNote').mockImplementation(async (input) => {
+      const id = input.id ?? 'failed-undo-note';
       const object = {
-        id: input.id ?? 'failed-undo-note', project_name: 'Kuractus Project', session_id: null, source_message_id: null,
-        object_type: input.object_type, created_by: 'user', title: input.title, content: input.content,
-        metadata_json: input.metadata_json ?? {}, revision: 1,
+        id, project_name: null, session_id: null, source_message_id: null,
+        object_type: 'manual_note', created_by: 'user', title: input.title, content: input.body,
+        metadata_json: {}, revision: 1,
         created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
       } as WorkspaceObject;
       graph = { ...graph, objects: [...graph.objects, object] };
-      return object;
+      return {
+        id, title: input.title, body: input.body, tags: input.tags, project_names: input.project_names,
+        pinned: input.pinned, privacy_policy: null, revision: 1,
+        created_at: object.created_at, updated_at: object.updated_at,
+      };
     });
     const deleteObject = vi.spyOn(api, 'deleteWorkspaceObject').mockRejectedValue(new Error('offline'));
     const onToast = vi.fn();
@@ -593,12 +604,12 @@ describe('Persistent workspace graph Board projection', () => {
     await screen.findByText('Persistent answer');
     fireEvent.click(screen.getByRole('button', { name: 'Note' }));
     fireEvent.click(container.querySelector('.react-flow__pane')!, { clientX: 500, clientY: 300 });
-    await waitFor(() => expect(createObject).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createNote).toHaveBeenCalledTimes(1));
     const undoButton = screen.getByTitle('Undo · Ctrl Z');
     await waitFor(() => expect(undoButton).toBeEnabled());
     fireEvent.click(undoButton);
 
-    const createdId = createObject.mock.calls[0][1].id ?? 'failed-undo-note';
+    const createdId = createNote.mock.calls[0][0].id ?? 'failed-undo-note';
     await waitFor(() => expect(deleteObject).toHaveBeenCalledWith('Kuractus Project', createdId, 1));
     await waitFor(() => expect(onToast).toHaveBeenCalledWith('Undo/redo could not be saved', expect.anything()));
     expect(await screen.findByText('Untitled note')).toBeInTheDocument();
@@ -736,14 +747,19 @@ describe('Persistent workspace graph Board projection', () => {
       graph = { ...graph, layout: { ...graph.layout, layout, revision: expectedRevision + 1 } };
       return graph.layout;
     });
-    const createObject = vi.spyOn(api, 'createWorkspaceObject').mockImplementation(async (_project, input) => {
+    const createNote = vi.spyOn(api, 'createWorkspaceNote').mockImplementation(async (input) => {
+      const id = input.id ?? 'restored-note-id';
       const object = {
-        id: input.id ?? 'restored-note-id', project_name: 'Kuractus Project', session_id: null, source_message_id: null,
-        object_type: input.object_type, created_by: 'user', title: input.title, content: input.content,
-        metadata_json: input.metadata_json ?? {}, revision: 1, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
+        id, project_name: null, session_id: null, source_message_id: null,
+        object_type: 'manual_note', created_by: 'user', title: input.title, content: input.body,
+        metadata_json: {}, revision: 1, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
       } as WorkspaceObject;
       graph = { ...graph, objects: [...graph.objects.filter((item) => item.id !== object.id), object] };
-      return object;
+      return {
+        id, title: input.title, body: input.body, tags: input.tags, project_names: input.project_names,
+        pinned: input.pinned, privacy_policy: null, revision: 1,
+        created_at: object.created_at, updated_at: object.updated_at,
+      };
     });
     const deleteObject = vi.spyOn(api, 'deleteWorkspaceObject').mockImplementation(async (_project, id) => {
       graph = { ...graph, objects: graph.objects.filter((item) => item.id !== id) };
@@ -760,7 +776,7 @@ describe('Persistent workspace graph Board projection', () => {
     await screen.findByText('Persistent answer');
     fireEvent.click(screen.getByRole('button', { name: 'Note' }));
     fireEvent.click(container.querySelector('.react-flow__pane')!, { clientX: 500, clientY: 300 });
-    await waitFor(() => expect(createObject).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createNote).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(saveCalls).toHaveLength(1), { timeout: 2500 });
 
     view.rerender(renderBoard(1));
@@ -768,7 +784,7 @@ describe('Persistent workspace graph Board projection', () => {
     expect(onToast).not.toHaveBeenCalledWith('Board layout changed elsewhere', expect.anything());
 
     fireEvent.click(screen.getByTitle('Undo · Ctrl Z'));
-    const noteId = createObject.mock.calls[0][1].id ?? 'restored-note-id';
+    const noteId = createNote.mock.calls[0][0].id ?? 'restored-note-id';
     await waitFor(() => expect(deleteObject).toHaveBeenCalledWith('Kuractus Project', noteId, 1));
     expect(saveCalls).toEqual([3]);
 
@@ -1008,7 +1024,63 @@ describe('Persistent workspace graph Board projection', () => {
     expect(container.querySelectorAll('[data-id^="research-"]')).toHaveLength(4);
   });
 
+  it('edits manual note title and body, opens in Notes, and deletes manual notes directly from the Board', async () => {
+    const graph: WorkspaceGraph = {
+      ...savedGraph,
+      objects: [{
+        ...savedGraph.objects[0],
+        id: 'editable-board-note',
+        object_type: 'manual_note',
+        created_by: 'user',
+        title: 'Board draft',
+        content: 'Initial note body',
+        revision: 3,
+      }],
+    };
+    vi.spyOn(api, 'fetchWorkspaceGraphPage').mockResolvedValue(graph);
+    vi.spyOn(api, 'attachWorkspaceSession').mockResolvedValue({ session_id: 'session-1', project_name: 'Kuractus Project' });
+    const updateObject = vi.spyOn(api, 'updateWorkspaceObject').mockResolvedValue({ ...graph.objects[0], revision: 4 } as WorkspaceObject);
+    const deleteObject = vi.spyOn(api, 'deleteWorkspaceObject').mockResolvedValue(undefined);
+    const onNotesChanged = vi.fn();
+    const onOpenNoteInNotes = vi.fn();
 
+    const { container } = render(
+      <ReactFlowProvider>
+        <BoardCanvas
+          boardKey="note-edit-delete-sync"
+          seedNodes={[]}
+          seedEdges={[]}
+          workspaceProjectName="Kuractus Project"
+          workspaceSessionIds={['session-1']}
+          onNotesChanged={onNotesChanged}
+          onOpenNoteInNotes={onOpenNoteInNotes}
+        />
+      </ReactFlowProvider>,
+    );
 
+    await screen.findByText('Board draft');
+    const editBtn = [...container.querySelectorAll('[data-id="editable-board-note"] button')]
+      .find((btn) => btn.textContent?.includes('Edit'))!;
+    fireEvent.click(editBtn);
 
+    const titleInput = await screen.findByLabelText('Note title');
+    fireEvent.change(titleInput, { target: { value: 'Renamed Board Note' } });
+    await waitFor(() => expect(updateObject).toHaveBeenCalledWith(
+      'Kuractus Project',
+      'editable-board-note',
+      expect.objectContaining({ title: 'Renamed Board Note', expected_revision: 3 }),
+    ), { timeout: 2000 });
+    expect(onNotesChanged).toHaveBeenCalled();
+
+    const notesBtn = [...container.querySelectorAll('[data-id="editable-board-note"] button')]
+      .find((btn) => btn.textContent?.includes('Notes'))!;
+    fireEvent.click(notesBtn);
+    expect(onOpenNoteInNotes).toHaveBeenCalledWith('editable-board-note');
+
+    const deleteBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Delete note: Renamed Board Note"]')!;
+    expect(deleteBtn).toBeInTheDocument();
+    fireEvent.click(deleteBtn);
+    await waitFor(() => expect(deleteObject).toHaveBeenCalledWith('Kuractus Project', 'editable-board-note', 4));
+    await waitFor(() => expect(container.querySelector('[data-id="editable-board-note"]')).not.toBeInTheDocument());
+  });
 });

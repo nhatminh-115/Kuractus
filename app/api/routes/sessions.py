@@ -5,7 +5,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.pagination import decode_timestamp_id_cursor, encode_timestamp_id_cursor
@@ -349,9 +349,23 @@ async def get_session_details(
         and isinstance((run_id := message.metadata_json.get("run_id")), str)
     }
     run_ids = set(run_id_by_message.values())
+    run_status_by_run: dict[str, str] = {}
+    step_count_by_run: dict[str, int] = {}
     manifest_by_run: dict[str, dict] = {}
     routing_by_run: dict[str, dict] = {}
     if run_ids:
+        status_result = await db.execute(
+            select(RunModel.id, RunModel.status).where(RunModel.id.in_(run_ids))
+        )
+        run_status_by_run = {run_id: status_value for run_id, status_value in status_result.all()}
+
+        count_result = await db.execute(
+            select(RunEventModel.run_id, func.count(RunEventModel.id))
+            .where(RunEventModel.run_id.in_(run_ids))
+            .group_by(RunEventModel.run_id)
+        )
+        step_count_by_run = {run_id: int(count) for run_id, count in count_result.all()}
+
         result = await db.execute(
             select(RunEventModel)
             .where(
@@ -427,9 +441,18 @@ async def get_session_details(
                 role=m.role,
                 content=m.content,
                 created_at=m.created_at,
-                run_id=run_id_by_message.get(m.id),
-                context_manifest=manifest_by_run.get(run_id_by_message.get(m.id, "")),
-                routing_provenance=routing_by_run.get(run_id_by_message.get(m.id, "")),
+                run_id=(msg_run_id := run_id_by_message.get(m.id)),
+                run_status=(
+                    run_status_by_run.get(msg_run_id)
+                    or (
+                        m.metadata_json.get("status")
+                        if isinstance(m.metadata_json, dict) and isinstance(m.metadata_json.get("status"), str)
+                        else None
+                    )
+                ) if msg_run_id else None,
+                execution_step_count=step_count_by_run.get(msg_run_id, 0) if m.role == "assistant" and msg_run_id else 0,
+                context_manifest=manifest_by_run.get(msg_run_id or ""),
+                routing_provenance=routing_by_run.get(msg_run_id or ""),
                 rich_content=RichContent.from_metadata(m.metadata_json) if m.role == "assistant" else None,
             )
             for m in messages

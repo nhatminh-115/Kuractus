@@ -143,4 +143,106 @@ describe('Board automatic graph layout', () => {
     expect(first[0].data).toBe(nodes[0].data);
     expectNoOverlaps(first);
   });
+
+  it('lays out sequential follow-up turns after a failed assistant turn along one progression without parallel branches', () => {
+    const nodes = [
+      makeNode('user-1', 0, 0, 120),
+      makeNode('assistant-1-failed', 0, 0, 140),
+      makeNode('user-2', 0, 0, 120),
+      makeNode('assistant-2', 0, 0, 140),
+    ];
+    const edges: AuraFlowEdge[] = [
+      { ...makeEdge('e1', 'user-1', 'assistant-1-failed'), data: { edgeKind: 'reply' } },
+      { ...makeEdge('e2', 'assistant-1-failed', 'user-2'), data: { edgeKind: 'context' } },
+      { ...makeEdge('e3', 'user-2', 'assistant-2'), data: { edgeKind: 'reply' } },
+    ];
+
+    const laidOut = layoutBoardNodes(nodes, edges);
+    const byId = new Map(laidOut.map((node) => [node.id, node]));
+
+    expect(byId.get('user-1')!.position.x).toBeLessThan(byId.get('assistant-1-failed')!.position.x);
+    expect(byId.get('assistant-1-failed')!.position.x).toBeLessThan(byId.get('user-2')!.position.x);
+    expect(byId.get('user-2')!.position.x).toBeLessThan(byId.get('assistant-2')!.position.x);
+    expectNoOverlaps(laidOut);
+  });
+
+  it('reserves 396px width and expanded prompt height for unmeasured Stacked Turn Cards', () => {
+    const turnA: AuraFlowNode = {
+      id: 'turn-a',
+      type: 'aura',
+      position: { x: 0, y: 0 },
+      data: {
+        kind: 'turn',
+        title: 'First turn',
+        body: 'First response body',
+        density: 'compact',
+        layer: 'conversation',
+        userPrompt: 'Long user prompt '.repeat(12),
+        userExpanded: true,
+      },
+    };
+    const turnB: AuraFlowNode = {
+      id: 'turn-b',
+      type: 'aura',
+      position: { x: 0, y: 0 },
+      data: {
+        kind: 'turn',
+        title: 'Second turn',
+        body: 'Second response body',
+        density: 'compact',
+        layer: 'conversation',
+        userPrompt: 'Sibling question',
+        userExpanded: false,
+      },
+    };
+    const turnC: AuraFlowNode = {
+      id: 'turn-c',
+      type: 'aura',
+      position: { x: 0, y: 0 },
+      data: {
+        kind: 'turn',
+        title: 'Child turn',
+        body: 'Follow-up synthesis',
+        density: 'compact',
+        layer: 'conversation',
+      },
+    };
+    const laidOut = layoutBoardNodes([turnA, turnB, turnC], [
+      makeEdge('e-ab', 'turn-a', 'turn-c'),
+      makeEdge('e-ba', 'turn-a', 'turn-b'),
+    ]);
+    const laidOutA = laidOut.find((n) => n.id === 'turn-a')!;
+    const laidOutB = laidOut.find((n) => n.id === 'turn-b')!;
+    expect(laidOutB.position.x - laidOutA.position.x).toBeGreaterThanOrEqual(396 + 176);
+    expect(laidOutB.position.y).not.toBe(laidOut.find((n) => n.id === 'turn-c')!.position.y);
+  });
+
+  it('orders branched layers to eliminate avoidable X edge crossings even with tall cards', () => {
+    // Reproduces branched graph where Turn 0 -> [Branch, Turn 1] and Branch -> Turn 2B, Turn 1 -> Turn 2A -> Turn 3
+    // even when initial coordinates invert Turn 2A above Turn 2B.
+    const nodes: AuraFlowNode[] = [
+      makeNode('turn-0', 0, 200, 200),
+      makeNode('branch-1', 400, 10, 110),
+      makeNode('turn-1', 400, 300, 460),
+      makeNode('turn-2a', 800, 10, 210),
+      makeNode('turn-2b', 800, 420, 180),
+      makeNode('turn-3', 1200, 200, 160),
+    ];
+    const edges: AuraFlowEdge[] = [
+      makeEdge('e-0-b', 'turn-0', 'branch-1'),
+      makeEdge('e-0-1', 'turn-0', 'turn-1'),
+      makeEdge('e-b-2b', 'branch-1', 'turn-2b'),
+      makeEdge('e-1-2a', 'turn-1', 'turn-2a'),
+      makeEdge('e-2a-3', 'turn-2a', 'turn-3'),
+    ];
+
+    const laidOut = layoutBoardNodes(nodes, edges);
+    const byId = new Map(laidOut.map((node) => [node.id, node]));
+
+    // Branch->Turn 2B and Turn 1->Turn 2A must not invert vertically
+    const branchAboveTurn1 = byId.get('branch-1')!.position.y < byId.get('turn-1')!.position.y;
+    const turn2bAboveTurn2a = byId.get('turn-2b')!.position.y < byId.get('turn-2a')!.position.y;
+    expect(branchAboveTurn1).toBe(turn2bAboveTurn2a);
+    expectNoOverlaps(laidOut);
+  });
 });

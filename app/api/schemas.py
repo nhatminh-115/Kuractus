@@ -188,6 +188,8 @@ class MessageResponse(BaseModel):
     content: str
     created_at: datetime
     run_id: Optional[str] = None
+    run_status: Optional[str] = None
+    execution_step_count: int = 0
     context_manifest: Optional[Dict[str, Any]] = None
     routing_provenance: Optional[Dict[str, Any]] = None
     rich_content: RichContent | None = None
@@ -296,6 +298,7 @@ class WorkspaceObjectUpdate(BaseModel):
 
 
 class WorkspaceNoteWrite(BaseModel):
+    id: Optional[UUID] = None
     title: str = Field(default="", max_length=255)
     body: str = Field(default="", max_length=100_000)
     tags: List[str] = Field(default_factory=list, max_length=32)
@@ -703,6 +706,14 @@ class ModelInfoResponse(BaseModel):
     structured_output_support: Optional[bool] = None
 
 
+class ProviderDiagnosticResponse(BaseModel):
+    failure_kind: str
+    category: str
+    status_code: Optional[int] = None
+    transport_error_type: Optional[str] = None
+    message: str
+
+
 class ProviderInfoResponse(BaseModel):
     id: str
     label: str
@@ -711,6 +722,7 @@ class ProviderInfoResponse(BaseModel):
     base_url: str
     models: List[ModelInfoResponse] = Field(default_factory=list)
     privacy_status: Literal["local", "cloud", "airgap"] = "local"
+    diagnostic: Optional[ProviderDiagnosticResponse] = None
 
 
 class ModelCatalogResponse(BaseModel):

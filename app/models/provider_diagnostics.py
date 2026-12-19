@@ -1,6 +1,7 @@
 """Allowlisted inference diagnostics with no provider body or exception text."""
 
 import re
+import ssl
 
 
 PHASES = {
@@ -16,6 +17,7 @@ FAILURES = {
     "invalid_response": "The provider returned an invalid completion.",
     "tool_call_serialization": "The provider returned an invalid tool call.",
     "continuation_state": "The provider returned invalid or missing thinking state for a tool call.",
+    "tls_verification": "TLS certificate verification failed for the provider endpoint. Check system certificates, antivirus HTTPS scanning, or proxy settings.",
     "provider_error": "The selected provider could not complete this request.",
 }
 HTTP_FAILURES = {
@@ -41,6 +43,36 @@ def safe_transport_error_type(error: BaseException) -> str | None:
     """Return only a known HTTPX exception class name, never its message."""
     name = type(error).__name__
     return name if name in TRANSPORT_ERROR_TYPES else None
+
+
+def is_tls_verification_error(error: BaseException) -> bool:
+    """Return True if error or its bounded cause/context chain is a TLS verification failure."""
+    seen: set[int] = set()
+    queue: list[tuple[BaseException, int]] = [(error, 0)]
+    while queue:
+        current, depth = queue.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return True
+        if isinstance(current, ssl.SSLError):
+            verify_code = getattr(current, "verify_code", None)
+            reason = str(getattr(current, "reason", "") or "").upper()
+            text = " ".join(str(part) for part in current.args).upper()
+            if (
+                verify_code is not None
+                or "CERTIFICATE_VERIFY_FAILED" in reason
+                or "CERTIFICATE_VERIFY_FAILED" in text
+                or "CERTIFICATE VERIFY FAILED" in text
+            ):
+                return True
+        if depth < 8:
+            if current.__cause__ is not None:
+                queue.append((current.__cause__, depth + 1))
+            if current.__context__ is not None and current.__context__ is not current.__cause__:
+                queue.append((current.__context__, depth + 1))
+    return False
 
 
 

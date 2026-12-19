@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from app.core.tls import default_ssl_context
 from app.web_search.sources import WebError, WebSource, canonical_url, clean_text, public_ip, published_date, source_id
 
 MAX_PAGE_BYTES = 1024 * 1024
@@ -147,7 +148,10 @@ class PublicPageFetcher:
         # Each hop has a new connection and cookie jar. No proxy, credentials,
         # Referer, or conditional headers are carried to the destination.
         async with httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=min(self._timeout, 7),
+            trust_env=False,
+            follow_redirects=False,
+            timeout=min(self._timeout, 7),
+            verify=default_ssl_context(),
             transport=self._transport,
         ) as client:
             async with client.stream(

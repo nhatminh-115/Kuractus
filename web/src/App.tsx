@@ -213,12 +213,26 @@ function workspaceNoteFromRecord(record: WorkspaceNoteRecord, projectCatalog: Pr
   };
 }
 
+function statusLabelFromRunStatus(runStatus?: string | null): string | undefined {
+  if (runStatus === 'failed') return 'Failed';
+  if (runStatus === 'cancelled') return 'Cancelled';
+  if (runStatus === 'completed') return 'Completed';
+  return undefined;
+}
+
 function hydrateSessionMessage(message: SessionMessage): ChatMessage {
   const manifest = message.context_manifest;
+  const stepCount = typeof message.execution_step_count === 'number' ? message.execution_step_count : 0;
+  const isAssistant = message.role === 'assistant';
+  const runId = message.run_id ?? message.runId;
+  const executionLabel = message.executionLabel
+    ?? (isAssistant && runId && stepCount > 0 ? `Kuractus · ${stepCount} steps` : undefined);
   return {
     ...message,
-    runId: message.run_id,
+    runId,
     branch: message.branch ?? 'Root',
+    status: message.status ?? (isAssistant ? statusLabelFromRunStatus(message.run_status) : undefined),
+    executionLabel,
     provenance: contextProvenanceFromManifest(manifest),
     contextTokens: compiledContextTokenCountFromManifest(manifest),
     contextObjectIds: manifest?.objects?.filter((item) => item.selected_by_user).map((item) => item.object_id),
@@ -360,8 +374,12 @@ interface AppTab extends AuraTab {
 const AURA_TAB: AppTab = { id: 'aura', title: 'Kuractus', subtitle: 'Personal workspace', kind: 'home', surface: 'global-home', closable: false, projectId: null, connectionId: null, previewId: null };
 const isDesktopApp = isTauri();
 const runtimeProjects = isDesktopApp ? [] : projects;
-const DESKTOP_API_READY_KEY = 'aura:desktop-awaiting-api-ready';
 const STANDALONE_CONVERSATIONS = '__standalone_conversations__';
+
+interface AppProps {
+  initialRuntimePhase?: RuntimePhase | null;
+  initialDesktopSettingsRequest?: number;
+}
 
 function threadFromSession(session: SessionSummary, projectId: string | null, existing?: ChatThreadRecord): ChatThreadRecord {
   return {
@@ -379,23 +397,22 @@ function threadFromSession(session: SessionSummary, projectId: string | null, ex
   };
 }
 
-export default function App() {
+export default function App({ initialRuntimePhase = null, initialDesktopSettingsRequest = 0 }: AppProps = {}) {
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const [mode, setMode] = useState<WorkspaceMode>(initialModeFromUrl);
   const [surface, setSurface] = useState<WorkspaceSurface>('global-home');
   const [activeNav, setActiveNav] = useState<SidebarDestination | null>('home');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [projectCreateRequest, setProjectCreateRequest] = useState(0);
-  const [desktopSettingsRequest, setDesktopSettingsRequest] = useState(0);
+  const [desktopSettingsRequest, setDesktopSettingsRequest] = useState(initialDesktopSettingsRequest);
   const [providerSettingsRequest, setProviderSettingsRequest] = useState(0);
   const [pendingConversationAction, setPendingConversationAction] = useState<
     | { kind: 'start'; projectId: string; prompt: string; constraints?: ExecutionConstraints; contextFileContentIds?: string[]; modelOverride?: string | null; reasoningOverride?: ReasoningSelection | null }
     | { kind: 'open'; projectId: string; threadId: string }
     | null
   >(null);
-  const [showConversationList, setShowConversationList] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [runtimePhase, setRuntimePhase] = useState<RuntimePhase | null>(null);
+  const [runtimePhase, setRuntimePhase] = useState<RuntimePhase | null>(initialRuntimePhase);
   const [apiAccessOpen, setApiAccessOpen] = useState(false);
   const [appLockOpen, setAppLockOpen] = useState(() => hasAppPin());
   const [auraOpen, setAuraOpen] = useState(false);
@@ -403,6 +420,7 @@ export default function App() {
   const [inspectorFocusRunId, setInspectorFocusRunId] = useState<string | null>(null);
   const [inspectorFocusContextRunId, setInspectorFocusContextRunId] = useState<string | null>(null);
   const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
+  const [focusMessageRequestId, setFocusMessageRequestId] = useState(0);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(params.get('focus'));
   const [focusRequestId, setFocusRequestId] = useState(0);
   const requestBoardNodeFocus = useCallback((nodeId: string) => {
@@ -566,7 +584,7 @@ export default function App() {
   const allConversations = surface === 'conversation' && activeTabId === 'conversations';
   const shouldSyncSessions = isDesktopApp
     ? runtimePhase === 'ready'
-    : allConversations || (surface === 'global-home' && userProjects.length > 0);
+    : surface === 'conversation' || (surface === 'global-home' && userProjects.length > 0);
   useEffect(() => {
     if (!shouldSyncSessions) return;
     let active = true;
@@ -1165,12 +1183,6 @@ export default function App() {
 
   const lockApp = useCallback(() => setAppLockOpen(true), []);
 
-  const handleBoardNodeFocus = useCallback((messageId: string | null, node: AuraFlowNode) => {
-    setSelectedNode(node);
-    requestBoardNodeFocus(node.id);
-    if (messageId) setFocusedMessageId(messageId);
-  }, [requestBoardNodeFocus]);
-
   const handleChatContextObjectFocus = useCallback((nodeId: string) => {
     if (!activeProjectId || !activeProject) return;
     openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: activeProjectId, mode: 'board' });
@@ -1181,7 +1193,6 @@ export default function App() {
   }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, requestBoardNodeFocus, workspaceGraphProjectName]);
 
   const openAllConversations = useCallback(() => {
-    setShowConversationList(true);
     const visible = chatThreads.filter((thread) => thread.source !== 'demo' &&
       (!thread.projectId || activeProjectCatalog.some((project) => project.id === thread.projectId)));
     const scope = activeProjectId ?? STANDALONE_CONVERSATIONS;
@@ -1244,7 +1255,6 @@ export default function App() {
     if (!activeProjectId || !activeProject) return;
     const globalConversation = surface === 'conversation';
     const allProjectsHub = globalConversation && activeTabId === 'conversations';
-    if (allProjectsHub) setShowConversationList(false);
     openOrActivateTab({
       id: allProjectsHub ? 'conversations' : globalConversation ? `conversation-${activeProjectId}` : `project-${activeProjectId}`,
       title: globalConversation ? 'Conversation' : activeProject.name,
@@ -1492,15 +1502,21 @@ export default function App() {
   }, [activeProject?.id, libraryItems, projectCatalog, pushToast]);
 
   const sessionHydrations = useRef(new Set<string>());
-  const selectThread = useCallback((threadId: string) => {
+  const selectThread = useCallback((threadId: string, options?: { focusMessageId?: string | null; preserveFocus?: boolean }) => {
     const thread = liveRunTracking.current.chatThreads.find((item) => item.id === threadId);
     if (!thread) {
       pushToast('Could not open conversation', 'This conversation is no longer available.');
       return;
     }
     const scope = thread.projectId ?? STANDALONE_CONVERSATIONS;
+    const switchingThread = liveRunTracking.current.activeThreadId !== threadId;
     setActiveThreadByProject((current) => current[scope] === threadId ? current : { ...current, [scope]: threadId });
-    setFocusedMessageId(null);
+    if (options?.focusMessageId !== undefined) {
+      setFocusedMessageId(options.focusMessageId);
+      if (options.focusMessageId) setFocusMessageRequestId((current) => current + 1);
+    } else if (switchingThread && !options?.preserveFocus) {
+      setFocusedMessageId(null);
+    }
 
     // Session hydration: when switching to a live thread that has a backend
     // sessionId, fetch /v1/sessions/{sessionId} and reconcile messages.
@@ -1515,17 +1531,11 @@ export default function App() {
         setChatThreads((current) => current.map((t) => {
           if (t.id !== threadId) return t;
 
-          // ── Role+content occurrence reconciliation ──────────────────────────
+          // ── Role+runId / Role+content occurrence reconciliation ──────────────
           // Backend canonical IDs are UUIDs; local optimistic IDs are synthetic
-          // ("live-user-…", "live-assistant-…").  We CANNOT dedup by ID alone.
-          //
-          // Algorithm:
-          //   1. Build an occurrence counter over local (role, content) pairs.
-          //   2. For each backend message, check if occurrence N of that pair
-          //      already exists locally.  If yes: adopt the backend canonical ID
-          //      (so the backend wins on identity) and preserve all local UI
-          //      metadata (executionLabel, execution, provenance, etc.).
-          //      If no: it is a genuinely new backend-only message → append.
+          // ("live-user-…", "live-assistant-…", "live-err-…"). We CANNOT dedup by
+          // ID alone, and a failed run's local error message may include client
+          // guidance that differs slightly from the persisted backend response.
 
           type OccKey = `${string}::${string}`;
           const occurrenceCounter = new Map<OccKey, number>();
@@ -1543,28 +1553,78 @@ export default function App() {
           occurrenceCounter.clear();
 
           const merged: ChatMessage[] = [...t.messages];
+          const matchedLocalIndices = new Set<number>();
           let appended = false;
           let richContentHydrated = false;
+          let metadataHydrated = false;
 
           for (const bm of hydratedMessages) {
             const key: OccKey = `${bm.role}::${bm.content}`;
             const n = (occurrenceCounter.get(key) ?? 0) + 1;
             occurrenceCounter.set(key, n);
 
-            const localMatch = localByOccurrence.get(`${key}::${n}`);
-            if (localMatch) {
+            let matchIdx: number | undefined;
+            if (bm.runId) {
+              const runIdx = t.messages.findIndex((m, idx) => (
+                !matchedLocalIndices.has(idx) && m.role === bm.role && m.runId === bm.runId
+              ));
+              if (runIdx !== -1) matchIdx = runIdx;
+            }
+            if (matchIdx === undefined) {
+              const localMatch = localByOccurrence.get(`${key}::${n}`);
+              if (localMatch && !matchedLocalIndices.has(localMatch._localIdx)) {
+                matchIdx = localMatch._localIdx;
+              }
+            }
+            if (matchIdx === undefined && bm.role === 'assistant' && bm.status === 'Failed') {
+              const fallbackErrIdx = t.messages.findIndex((m, idx) => (
+                !matchedLocalIndices.has(idx)
+                && m.role === 'assistant'
+                && m.status === 'Failed'
+                && (m.content === bm.content || m.content.startsWith(`Error: ${bm.content}`))
+              ));
+              if (fallbackErrIdx !== -1) matchIdx = fallbackErrIdx;
+            }
+
+            if (matchIdx !== undefined) {
+              matchedLocalIndices.add(matchIdx);
               // Adopt the backend canonical ID on the existing local message
-              const existing = merged[localMatch._localIdx];
+              const existing = merged[matchIdx];
+              const nextRunId = bm.runId ?? existing.runId;
+              const nextStatus = bm.status ?? existing.status;
+              const nextExecutionLabel = existing.executionLabel ?? bm.executionLabel;
+              const nextExecution = existing.execution?.length ? existing.execution : bm.execution;
+              const nextProvenance = existing.provenance?.length ? existing.provenance : bm.provenance;
+              const nextContextTokens = existing.contextTokens ?? bm.contextTokens;
+              const nextContextObjectIds = existing.contextObjectIds?.length ? existing.contextObjectIds : bm.contextObjectIds;
+              const nextRouteLabel = existing.routeLabel ?? bm.routeLabel;
+              const nextReasoningLabel = existing.reasoningLabel ?? bm.reasoningLabel;
+
               richContentHydrated ||= Boolean(bm.rich_content && !existing.rich_content);
-              merged[localMatch._localIdx] = {
+              metadataHydrated ||= (
+                nextRunId !== existing.runId
+                || nextStatus !== existing.status
+                || nextExecutionLabel !== existing.executionLabel
+                || nextExecution !== existing.execution
+                || nextProvenance !== existing.provenance
+                || nextContextTokens !== existing.contextTokens
+                || nextContextObjectIds !== existing.contextObjectIds
+                || nextRouteLabel !== existing.routeLabel
+                || nextReasoningLabel !== existing.reasoningLabel
+              );
+              merged[matchIdx] = {
                 ...existing,
                 id: bm.id ?? existing.id,
+                runId: nextRunId,
+                status: nextStatus,
+                executionLabel: nextExecutionLabel,
+                execution: nextExecution,
                 rich_content: existing.rich_content ?? bm.rich_content,
-                provenance: existing.provenance?.length ? existing.provenance : bm.provenance,
-                contextTokens: existing.contextTokens ?? bm.contextTokens,
-                contextObjectIds: existing.contextObjectIds?.length ? existing.contextObjectIds : bm.contextObjectIds,
-                routeLabel: existing.routeLabel ?? bm.routeLabel,
-                reasoningLabel: existing.reasoningLabel ?? bm.reasoningLabel,
+                provenance: nextProvenance,
+                contextTokens: nextContextTokens,
+                contextObjectIds: nextContextObjectIds,
+                routeLabel: nextRouteLabel,
+                reasoningLabel: nextReasoningLabel,
               };
             } else {
               // Genuinely new message from backend — append
@@ -1578,7 +1638,7 @@ export default function App() {
           const contextIds = t.initialContextObjectIds ?? restoredContextObjectIds;
           const contextSelectionChanged = contextIds !== t.initialContextObjectIds;
           const title = generation === sessionCatalogChange.current ? detail.title ?? t.title : t.title;
-          if (!appended && !idChanged && !richContentHydrated && !contextSelectionChanged && t.title === title && t.messagesNextCursor === (detail.messages_next_cursor ?? null)) return t;
+          if (!appended && !idChanged && !richContentHydrated && !metadataHydrated && !contextSelectionChanged && t.title === title && t.messagesNextCursor === (detail.messages_next_cursor ?? null)) return t;
           return {
             ...t,
             title,
@@ -1600,7 +1660,7 @@ export default function App() {
   }, [pushToast, refreshSessionCatalog]);
 
   useEffect(() => {
-    if (activeThreadId && (surface === 'conversation' || surface === 'workspace')) selectThread(activeThreadId);
+    if (activeThreadId && (surface === 'conversation' || surface === 'workspace')) selectThread(activeThreadId, { preserveFocus: true });
   }, [activeThreadId, selectThread, surface]);
 
   const openConversationInHub = useCallback((threadId: string) => {
@@ -1610,7 +1670,6 @@ export default function App() {
       return;
     }
     selectThread(threadId);
-    setShowConversationList(false);
     openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: thread.projectId, mode: 'chat' });
   }, [chatThreads, openOrActivateTab, pushToast, selectThread]);
 
@@ -1740,7 +1799,10 @@ export default function App() {
     selectThread,
   ]);
 
-  const openMemorySourceChat = useCallback(async (sessionId: string): Promise<ChatThreadRecord | null> => {
+  const openMemorySourceChat = useCallback(async (
+    sessionId: string,
+    options?: { targetMode?: 'chat' | 'split' | null; focusMessageId?: string | null },
+  ): Promise<ChatThreadRecord | null> => {
     try {
       let sourceThread = chatThreads.find((thread) => thread.sessionId === sessionId && thread.source === 'live');
       let sourceProject = sourceThread
@@ -1815,16 +1877,21 @@ export default function App() {
       if (!resolvedThread || !resolvedProject) throw new Error('The source chat could not be resolved.');
 
       setActiveThreadByProject((current) => ({ ...current, [resolvedProject.id]: resolvedThread.id }));
-      setFocusedMessageId(null);
-      openOrActivateTab({
-        id: `project-${resolvedProject.id}`,
-        title: resolvedProject.name,
-        subtitle: 'Chat',
-        kind: 'project',
-        surface: 'workspace',
-        projectId: resolvedProject.id,
-        mode: 'chat',
-      });
+      setFocusedMessageId(options?.focusMessageId ?? null);
+      if (options?.focusMessageId) setFocusMessageRequestId((current) => current + 1);
+      const nextMode = options?.targetMode;
+      if (nextMode !== null) {
+        const resolvedMode = nextMode ?? 'chat';
+        openOrActivateTab({
+          id: `project-${resolvedProject.id}`,
+          title: resolvedProject.name,
+          subtitle: resolvedMode === 'split' ? 'Split' : 'Chat',
+          kind: 'project',
+          surface: 'workspace',
+          projectId: resolvedProject.id,
+          mode: resolvedMode,
+        });
+      }
       return resolvedThread;
     } catch (error) {
       pushToast('Could not open source chat', executionErrorText(error));
@@ -1848,7 +1915,6 @@ export default function App() {
         ? current
         : { ...current, [thread.id]: current[sourceThreadId] });
     }
-    setShowConversationList(false);
     setFocusedMessageId(null);
     openOrActivateTab({
       id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home',
@@ -1878,6 +1944,87 @@ export default function App() {
     }
     refreshSessionCatalog();
   }, [refreshSessionCatalog]);
+
+  const handleBoardOpenTurnInChat = useCallback((node: AuraFlowNode) => {
+    const sessionId = node.data.workspaceSessionId;
+    if (!sessionId) return;
+    void openMemorySourceChat(sessionId, {
+      targetMode: mode === 'split' ? 'split' : 'chat',
+      focusMessageId: node.data.messageId ?? null,
+    });
+  }, [mode, openMemorySourceChat]);
+
+  const handleBoardNodeFocus = useCallback((messageId: string | null, node: AuraFlowNode) => {
+    setSelectedNode(node);
+    requestBoardNodeFocus(node.id);
+    const primaryMessageId = messageId ?? node.data.messageId ?? null;
+    const fallbackMessageId = node.data.userMessageId ?? null;
+    const sessionId = node.data.workspaceSessionId;
+    const threads = liveRunTracking.current.chatThreads;
+    const matchingThread = sessionId
+      ? (threads.find((item) => item.sessionId === sessionId && item.source === 'live')
+        ?? threads.find((item) => item.sessionId === sessionId))
+      : threads.find((item) => item.id === liveRunTracking.current.activeThreadId);
+
+    const resolvedTargetId = (matchingThread && primaryMessageId && matchingThread.messages.some((m) => m.id === primaryMessageId))
+      ? primaryMessageId
+      : (matchingThread && fallbackMessageId && matchingThread.messages.some((m) => m.id === fallbackMessageId))
+        ? fallbackMessageId
+        : (primaryMessageId ?? fallbackMessageId);
+
+    if (sessionId) {
+      if (matchingThread) {
+        const needsHydration = Boolean(
+          resolvedTargetId
+          && matchingThread.source === 'live'
+          && matchingThread.sessionId
+          && !matchingThread.messages.some((m) => m.id === resolvedTargetId),
+        );
+        if (matchingThread.id !== liveRunTracking.current.activeThreadId || needsHydration) {
+          selectThread(matchingThread.id, { focusMessageId: resolvedTargetId, preserveFocus: true });
+        } else if (resolvedTargetId) {
+          setFocusedMessageId(resolvedTargetId);
+          setFocusMessageRequestId((current) => current + 1);
+        }
+        return;
+      }
+      if (resolvedTargetId) {
+        void openMemorySourceChat(sessionId, { targetMode: null, focusMessageId: resolvedTargetId });
+        return;
+      }
+    }
+    if (resolvedTargetId) {
+      setFocusedMessageId(resolvedTargetId);
+      setFocusMessageRequestId((current) => current + 1);
+    }
+  }, [openMemorySourceChat, requestBoardNodeFocus, selectThread]);
+
+  const handleBoardOpenExecutionSteps = useCallback((node: AuraFlowNode) => {
+    setSelectedNode(node);
+    const runId = node.data.runId;
+    const sessionId = node.data.workspaceSessionId;
+    if (!runId) {
+      pushToast('Execution details unavailable', 'This turn has no saved run record to inspect.');
+      return;
+    }
+    setInspectorFocusRunId(runId);
+    setInspectorFocusContextRunId(null);
+    setInspectorOpen(true);
+    void (async () => {
+      let targetThreadId = chatThreads.find((item) => item.sessionId === sessionId && item.source === 'live')?.id ?? activeThreadId;
+      if (sessionId && !chatThreads.some((item) => item.sessionId === sessionId && item.source === 'live')) {
+        const resolved = await openMemorySourceChat(sessionId, { targetMode: null, focusMessageId: node.data.messageId ?? null });
+        if (resolved) targetThreadId = resolved.id;
+      } else if (sessionId) {
+        const matched = chatThreads.find((item) => item.sessionId === sessionId && item.source === 'live');
+        if (matched) {
+          setActiveThreadByProject((current) => ({ ...current, [matched.projectId ?? STANDALONE_CONVERSATIONS]: matched.id }));
+          targetThreadId = matched.id;
+        }
+      }
+      if (targetThreadId) await refreshInspectorData(targetThreadId, runId);
+    })();
+  }, [activeThreadId, chatThreads, openMemorySourceChat, pushToast, refreshInspectorData]);
 
   const openMemorySourceRun = useCallback(async (runId: string) => {
     try {
@@ -1954,7 +2101,6 @@ export default function App() {
     try {
       await createSavedThread('New conversation', project, activeConversationModelSettings);
       if (inHub || !project) {
-        setShowConversationList(false);
         openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: project?.id ?? null, mode: 'chat' });
       } else if (surface === 'conversation') {
         openConversationForProject(project.id);
@@ -1971,6 +2117,39 @@ export default function App() {
 
   const newThread = useCallback(() => { void createConversation(activeProject, allConversations); }, [activeProject, allConversations, createConversation]);
   const newStandaloneConversation = useCallback(() => { void createConversation(null, true); }, [createConversation]);
+  const newProjectConversation = useCallback((projectId: string) => {
+    const project = activeProjectCatalog.find((item) => item.id === projectId) ?? null;
+    if (!project) return;
+    void createConversation(project, allConversations);
+  }, [activeProjectCatalog, allConversations, createConversation]);
+  const openSidebarConversation = useCallback((threadId: string) => {
+    const thread = chatThreads.find((item) => item.id === threadId);
+    if (!thread) {
+      pushToast('Could not open conversation', 'This conversation is no longer available.');
+      return;
+    }
+    if (!thread.projectId) {
+      openConversationInHub(threadId);
+      return;
+    }
+    const project = activeProjectCatalog.find((item) => item.id === thread.projectId);
+    selectThread(threadId);
+    setInspectorOpen(false);
+    if (!project || allConversations) {
+      openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: thread.projectId, mode: surface === 'conversation' ? mode : 'chat' });
+      return;
+    }
+    const keepProjectMode = surface === 'workspace' && activeProjectId === project.id && (mode === 'board' || mode === 'split');
+    openOrActivateTab({
+      id: `project-${project.id}`,
+      title: project.name,
+      subtitle: keepProjectMode ? (mode === 'board' ? 'Board' : 'Split') : 'Chat',
+      kind: 'project',
+      surface: 'workspace',
+      projectId: project.id,
+      mode: keepProjectMode ? mode : 'chat',
+    });
+  }, [activeProjectCatalog, activeProjectId, allConversations, chatThreads, mode, openConversationInHub, openOrActivateTab, pushToast, selectThread, surface]);
 
   const updateThreadMessages = useCallback((threadId: string, updater: (messages: ChatMessage[]) => ChatMessage[]) => {
     setChatThreads((current) => current.map((thread) => {
@@ -2065,14 +2244,14 @@ export default function App() {
           if (response.response && ['completed', 'failed', 'cancelled'].includes(response.status)) {
             const detail = await api.fetchRunDetails(response.run_id).catch(() => null);
             const events = detail?.events ?? [];
-            const steps = mapRunEventsToExecutionSteps(events);
+            const steps = events.length ? mapRunEventsToExecutionSteps(events) : [];
             if (detail) patchThreadLive(threadId, { runDetail: detail });
             const message: ChatMessage = {
               id: response.assistant_message_id ?? `live-assistant-${turnId}`,
               role: 'assistant', runId: response.run_id, branch: 'Root',
               nodeId: `live-assistant-node-${turnId}`, content: response.response,
               rich_content: response.rich_content, timestamp: 'just now', created_at: new Date().toISOString(),
-              status: response.status === 'failed' ? 'Failed' : 'Completed',
+              status: response.status === 'failed' ? 'Failed' : response.status === 'cancelled' ? 'Cancelled' : 'Completed',
               executionLabel: steps.length ? `Kuractus · ${steps.length} steps` : undefined,
               execution: steps.length ? steps : undefined,
               provenance: contextProvenanceFromRunEvents(events),
@@ -2095,12 +2274,43 @@ export default function App() {
           }
           pendingChatTurns.current.delete(threadId);
           const failedRunId = error instanceof ApiError && typeof error.details?.run_id === 'string' ? error.details.run_id : null;
+          const errMessageId = `live-err-${turnId}`;
           patchThreadLive(threadId, { runId: failedRunId, runStatus: 'failed', clientTurnId: null, connection: null });
-          updateThreadMessages(threadId, (messages) => [...messages, {
-            id: `live-err-${turnId}`, role: 'assistant', branch: 'Root', nodeId: `live-err-node-${turnId}`,
-            content: `Error: ${executionErrorText(error)}`, timestamp: 'just now', status: 'Failed', runId: failedRunId ?? undefined,
-          }]);
-          if (failedRunId) void refreshInspectorData(threadId, failedRunId);
+          updateThreadMessages(threadId, (messages) => {
+            const updatedUsers = failedRunId
+              ? messages.map((item) => item.id === userMessageId ? { ...item, runId: failedRunId } : item)
+              : messages;
+            return [...updatedUsers, {
+              id: errMessageId, role: 'assistant', branch: 'Root', nodeId: `live-err-node-${turnId}`,
+              content: `Error: ${executionErrorText(error)}`, timestamp: 'just now', created_at: new Date().toISOString(),
+              status: 'Failed', runId: failedRunId ?? undefined, contextObjectIds: objectIds.length ? objectIds : undefined,
+            }];
+          });
+          if (failedRunId) {
+            void refreshInspectorData(threadId, failedRunId);
+            void api.fetchRunDetails(failedRunId).then((detail) => {
+              const events = detail?.events ?? [];
+              const steps = events.length ? mapRunEventsToExecutionSteps(events) : [];
+              patchThreadLive(threadId, { runDetail: detail });
+              updateThreadMessages(threadId, (messages) => messages.map((item) => (
+                item.id === errMessageId || (item.role === 'assistant' && item.runId === failedRunId)
+                  ? {
+                      ...item,
+                      executionLabel: item.executionLabel ?? (steps.length ? `Kuractus · ${steps.length} steps` : undefined),
+                      execution: item.execution?.length ? item.execution : (steps.length ? steps : undefined),
+                      provenance: item.provenance?.length ? item.provenance : contextProvenanceFromRunEvents(events),
+                      contextTokens: item.contextTokens ?? compiledContextTokenCount(events),
+                      ...routingSummaryFromRunEvents(events),
+                    }
+                  : item
+              )));
+            }).catch(() => {});
+          }
+          if (project?.name) notifyWorkspaceGraphChanged(project.name);
+          if (project) {
+            void loadProjectSessionPage(project);
+            void loadMemoryPage(project.name);
+          }
         } finally {
           busy = false;
         }
@@ -2555,6 +2765,9 @@ export default function App() {
         if (!current) return;
         const refreshed = { ...current, updated: saved.updated, source: 'live' as const };
         replaceWorkspaceNote(current.id, refreshed);
+        for (const projectName of saved.projectIds.map((pid) => projectCatalog.find((p) => p.id === pid)?.name).filter((n): n is string => Boolean(n))) {
+          notifyWorkspaceGraphChanged(projectName);
+        }
         if (workspaceNoteFingerprint(current) !== sentFingerprint) queueWorkspaceNoteUpdate(refreshed);
       }).catch((error: unknown) => {
         if (deletedWorkspaceNoteIds.current.has(latest.id)) return;
@@ -2598,6 +2811,9 @@ export default function App() {
         source: 'live',
       };
       replaceWorkspaceNote(note.id, liveNote);
+      for (const projectName of saved.projectIds.map((pid) => projectCatalog.find((p) => p.id === pid)?.name).filter((n): n is string => Boolean(n))) {
+        notifyWorkspaceGraphChanged(projectName);
+      }
       if (workspaceNoteFingerprint(latest) !== submittedFingerprint) queueWorkspaceNoteUpdate(liveNote);
     }).catch((error: unknown) => {
       pushToast('Note is still local', `Kuractus could not sync it to the workspace: ${executionErrorText(error)}`);
@@ -2644,6 +2860,9 @@ export default function App() {
       savedNoteRevisions.current.delete(note.id);
       savedNoteFingerprints.current.delete(note.id);
       savedNotePrivacyPolicies.current.delete(note.id);
+      for (const projectName of note.projectIds.map((pid) => projectCatalog.find((p) => p.id === pid)?.name).filter((n): n is string => Boolean(n))) {
+        notifyWorkspaceGraphChanged(projectName);
+      }
       const next = notesRef.current.filter((item) => item.id !== note.id);
       notesRef.current = next;
       setNotes(next);
@@ -2723,6 +2942,21 @@ export default function App() {
   const loadMoreWorkspaceNotes = useCallback(() => {
     void loadWorkspaceNotesPage(notesNextCursor, notesLoaded.current);
   }, [loadWorkspaceNotesPage, notesNextCursor]);
+
+  const syncWorkspaceNotesFromServer = useCallback(() => {
+    notesLoaded.current = false;
+    notesInitialRequested.current = false;
+    void loadWorkspaceNotesPage(null, false);
+  }, [loadWorkspaceNotesPage]);
+
+  const openBoardNoteInNotes = useCallback((noteId: string) => {
+    setFocusedWorkspaceNoteId(noteId);
+    setNotesProjectScopeId(activeProjectId);
+    openOrActivateTab({ ...AURA_TAB, subtitle: 'Notes', surface: 'notes' });
+    notesLoaded.current = false;
+    notesInitialRequested.current = false;
+    void loadWorkspaceNotesPage(null, false);
+  }, [activeProjectId, loadWorkspaceNotesPage, openOrActivateTab]);
 
   useEffect(() => {
     if (
@@ -2978,6 +3212,7 @@ export default function App() {
             const nonce = Date.now();
             const assistantMsg: ChatMessage = {
               id: `live-approval-assistant-${nonce}`,
+              runId: decisionResp.run_id,
               role: 'assistant',
               branch: 'Root',
               nodeId: `live-approval-assistant-node-${nonce}`,
@@ -2985,7 +3220,7 @@ export default function App() {
               rich_content: decisionResp.rich_content,
               timestamp: 'just now',
               created_at: new Date().toISOString(),
-              status: 'Completed',
+              status: decisionResp.execution_status === 'failed' ? 'Failed' : decisionResp.execution_status === 'cancelled' ? 'Cancelled' : 'Completed',
               executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined,
               execution: steps.length > 0 ? steps : undefined,
               provenance,
@@ -2994,6 +3229,7 @@ export default function App() {
             };
             // Append to ORIGINATING thread, not the currently active one
             updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);
+            if (activeProject?.name) notifyWorkspaceGraphChanged(activeProject.name);
           }
         }
 
@@ -3026,12 +3262,14 @@ export default function App() {
   const handleRoutingConfirmationDecision = useCallback(async (decision: 'approved' | 'rejected') => {
     const confirmation = activeThreadLive.routingConfirmation;
     const originatingThreadId = activeThreadId;
+    const originatingRunId = activeThreadLive.runId;
     if (!confirmation || !originatingThreadId) return;
 
     patchThreadLive(originatingThreadId, { runStatus: 'resuming_routing' });
     try {
       const result = await api.decideRoutingConfirmation(confirmation.id, decision);
       patchThreadLive(originatingThreadId, {
+        runId: result.run_id,
         runStatus: result.execution_status,
         routingConfirmation: null,
       });
@@ -3049,21 +3287,25 @@ export default function App() {
         const detail = await api.fetchRunDetails(result.run_id).catch(() => null);
         if (detail) patchThreadLive(originatingThreadId, { runDetail: detail });
         const events = detail?.events ?? [];
+        const steps = events.length ? mapRunEventsToExecutionSteps(events) : [];
         const assistantMsg: ChatMessage = {
           id: `live-routing-confirmation-${Date.now()}`,
+          runId: result.run_id,
           role: 'assistant',
           branch: 'Root',
           content: result.final_response,
           rich_content: result.rich_content,
           timestamp: 'just now',
           created_at: new Date().toISOString(),
-          status: result.execution_status === 'completed' ? 'Completed' : 'Cancelled',
-          execution: events.length ? mapRunEventsToExecutionSteps(events) : undefined,
+          status: result.execution_status === 'failed' ? 'Failed' : result.execution_status === 'cancelled' ? 'Cancelled' : 'Completed',
+          executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined,
+          execution: steps.length > 0 ? steps : undefined,
           provenance: contextProvenanceFromRunEvents(events),
           contextTokens: compiledContextTokenCount(events),
           ...routingSummaryFromRunEvents(events),
         };
         updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);
+        if (activeProject?.name) notifyWorkspaceGraphChanged(activeProject.name);
       }
       if (result.execution_status !== 'waiting_for_approval') {
         const thread = chatThreads.find((item) => item.id === originatingThreadId);
@@ -3079,10 +3321,26 @@ export default function App() {
       }
       void refreshInspectorData(originatingThreadId, result.run_id);
     } catch (error) {
-      patchThreadLive(originatingThreadId, { runStatus: 'waiting_for_routing_confirmation' });
+      if (error instanceof ApiError && error.status >= 500) {
+        patchThreadLive(originatingThreadId, { runStatus: 'failed', routingConfirmation: null });
+        updateThreadMessages(originatingThreadId, (prev) => [...prev, {
+          id: `live-routing-err-${Date.now()}`,
+          runId: originatingRunId ?? undefined,
+          role: 'assistant',
+          branch: 'Root',
+          content: `Error: ${executionErrorText(error)}`,
+          timestamp: 'just now',
+          created_at: new Date().toISOString(),
+          status: 'Failed',
+        }]);
+        if (originatingRunId) void refreshInspectorData(originatingThreadId, originatingRunId);
+        if (activeProject?.name) notifyWorkspaceGraphChanged(activeProject.name);
+      } else {
+        patchThreadLive(originatingThreadId, { runStatus: 'waiting_for_routing_confirmation' });
+      }
       pushToast('Routing decision failed', executionErrorText(error));
     }
-  }, [activeThreadLive.routingConfirmation, activeThreadId, chatThreads, updateThreadMessages, refreshInspectorData, pushToast]);
+  }, [activeProject?.name, activeThreadLive.routingConfirmation, activeThreadLive.runId, activeThreadId, chatThreads, notifyWorkspaceGraphChanged, updateThreadMessages, refreshInspectorData, pushToast]);
 
   const automationFromRecord = useCallback((record: AutomationRecordResponse, catalog: ProjectRecord[]): AutomationRecord => {
     const project = record.project_name
@@ -3317,18 +3575,18 @@ export default function App() {
   }, [includeArchivedAutomations, loadAutomationPage]);
 
   useEffect(() => {
-    const waitingForDesktopApi = isDesktopApp && window.sessionStorage.getItem(DESKTOP_API_READY_KEY) === '1';
+    const waitingForDesktopApi = isDesktopApp && runtimePhase !== 'ready';
     if (waitingForDesktopApi || (!isDesktopApp && surface !== 'automations') || automationsLoaded.current || automationInitialAttempted.current || automationPageLoading) return;
     automationInitialAttempted.current = true;
     void loadAutomationPage();
-  }, [automationPageLoading, loadAutomationPage, surface]);
+  }, [automationPageLoading, loadAutomationPage, runtimePhase, surface]);
 
   const inFlightAutomationIds = automations
     .filter((item) => item.source === 'live' && ['queued', 'running'].includes(item.latestExecution?.status ?? ''))
     .map((item) => item.id);
   const inFlightAutomationKey = inFlightAutomationIds.join('|');
   useEffect(() => {
-    const waitingForDesktopApi = isDesktopApp && window.sessionStorage.getItem(DESKTOP_API_READY_KEY) === '1';
+    const waitingForDesktopApi = isDesktopApp && runtimePhase !== 'ready';
     if (waitingForDesktopApi || (!isDesktopApp && surface !== 'automations') || !automationsLoaded.current || !inFlightAutomationKey) return;
     const timer = window.setInterval(() => {
       void api.fetchAutomationStatuses(inFlightAutomationKey.split('|')).then((records) => {
@@ -3368,6 +3626,7 @@ export default function App() {
     const project = activeProjectCatalog.find((item) => item.id === thread.projectId) ?? null;
     return !thread.projectId || project ? [{ thread, project }] : [];
   }), [activeProjectCatalog, chatThreads]);
+  const sidebarThreads = useMemo(() => conversationList.map(({ thread }) => thread), [conversationList]);
 
   const loadMoreWorkspaceSearch = async () => {
     if (!workspaceSearch.query || !workspaceSearch.nextCursor || workspaceSearch.loading || workspaceSearch.loadingMore) return;
@@ -3525,6 +3784,9 @@ export default function App() {
     <div className={`app-shell ${inspectorOpen && projectWorkspaceActive ? 'with-inspector' : ''} ${sidebarCollapsed ? 'sidebar-is-collapsed' : ''}`}>
       <Sidebar
         projects={activeProjectCatalog}
+        threads={sidebarThreads}
+        activeThreadId={activeThreadId}
+        creatingConversation={creatingConversation}
         collapsed={sidebarCollapsed}
         runtimePhase={runtimePhase}
         active={activeNav}
@@ -3533,6 +3795,11 @@ export default function App() {
         onNavigate={handleSidebarNavigate}
         onProjectOpen={openProject}
         onNewProject={() => { handleSidebarNavigate('projects'); setProjectCreateRequest((current) => current + 1); }}
+        onSelectConversation={openSidebarConversation}
+        onNewStandaloneChat={newStandaloneConversation}
+        onNewProjectChat={newProjectConversation}
+        onRenameConversation={renameConversationThread}
+        onDeleteConversation={deleteConversationThread}
       />
 
       <Topbar
@@ -3579,7 +3846,7 @@ export default function App() {
         onConfirm={() => void handleRoutingConfirmationDecision('approved')}
       /> : null}
 
-      <main className={`workspace workspace--${surface === 'workspace' ? mode : surface}${allConversations ? ` workspace--conversation-all${showConversationList || !activeThreadId ? ' is-showing-conversation-list' : ' is-showing-conversation-detail'}` : ''}`}>
+      <main className={`workspace workspace--${surface === 'workspace' ? mode : surface}${allConversations ? ' workspace--conversation-all workspace--conversation-unified is-showing-conversation-detail' : ''}`}>
         <Suspense fallback={<div className="workspace-loading" role="status">Loading workspace…</div>}>
         {surface === 'global-home' ? (
           <GlobalHome
@@ -3611,7 +3878,7 @@ export default function App() {
             onChangeMode={handleModeChange}
             onOpenConversation={openConversationInHub}
             onNewConversation={newStandaloneConversation}
-            onBackToList={allConversations && activeThreadId ? () => setShowConversationList(true) : undefined}
+            hideConversationList
             creatingConversation={creatingConversation}
             onRenameConversation={renameConversationThread}
             onDeleteConversation={deleteConversationThread}
@@ -3759,13 +4026,14 @@ export default function App() {
 
         {projectWorkspaceActive && mode === 'chat' && (activeProject || allConversations) ? (
           <ProjectChatWorkspace
-            hideThreadRail={surface === 'conversation' && activeTabId === 'conversations'}
+            hideThreadRail
             project={activeProject}
             threads={projectThreads}
             activeThreadId={activeThreadId}
             libraryItems={libraryItems}
             notes={notes}
             focusedMessageId={focusedMessageId}
+            focusMessageRequestId={focusMessageRequestId}
             onSelectThread={selectThread}
             onRenameThread={renameConversationThread}
             onDeleteThread={deleteConversationThread}
@@ -3823,6 +4091,10 @@ export default function App() {
               executionExpanded={params.get('execution') === '1'}
               onAskWithContext={handleBoardAskWithContext}
               onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }}
+              onOpenExecutionSteps={handleBoardOpenExecutionSteps}
+              onOpenTurnInChat={handleBoardOpenTurnInChat}
+              onNotesChanged={syncWorkspaceNotesFromServer}
+              onOpenNoteInNotes={openBoardNoteInNotes}
             />
           </Suspense>
         ) : null}
@@ -3832,12 +4104,14 @@ export default function App() {
             <div className="split-workspace__chat">
               <ProjectChatWorkspace
                 compact
+                hideThreadRail
                 project={activeProject}
                 threads={projectThreads}
                 activeThreadId={activeThreadId}
                 libraryItems={libraryItems}
                 notes={notes}
                 focusedMessageId={focusedMessageId}
+                focusMessageRequestId={focusMessageRequestId}
                 onSelectThread={selectThread}
                 onRenameThread={renameConversationThread}
                 onDeleteThread={deleteConversationThread}
@@ -3877,7 +4151,7 @@ export default function App() {
             </div>
             <div className="split-workspace__board">
               <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
-                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} focusRequestId={focusRequestId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} />
+                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} focusRequestId={focusRequestId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} onOpenExecutionSteps={handleBoardOpenExecutionSteps} onOpenTurnInChat={handleBoardOpenTurnInChat} onNotesChanged={syncWorkspaceNotesFromServer} onOpenNoteInNotes={openBoardNoteInNotes} />
               </Suspense>
             </div>
           </div>
@@ -3946,6 +4220,7 @@ export default function App() {
       <DesktopRuntimeControl
         runEvents={desktopRunEvents}
         automationRuns={desktopAutomationRuns}
+        initialPhase={initialRuntimePhase}
         settingsRequest={desktopSettingsRequest}
         providerSettingsRequest={providerSettingsRequest}
         onModelsChanged={setCatalog}

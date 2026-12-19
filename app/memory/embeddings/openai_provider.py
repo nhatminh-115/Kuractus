@@ -4,6 +4,7 @@ from typing import List, Optional
 import hashlib
 import httpx
 from app.core.errors import AURAError
+from app.core.tls import default_ssl_context
 from app.memory.embeddings.base import (
     EmbeddingProvider,
     EmbeddingRequest,
@@ -73,7 +74,7 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with httpx.AsyncClient(timeout=self._timeout, verify=default_ssl_context()) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 if resp.status_code != 200:
                     raise EmbeddingProviderError(

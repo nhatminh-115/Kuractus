@@ -86,6 +86,7 @@ export interface ProjectChatWorkspaceProps {
   onOpenAttachment?: (item: LibraryItem) => void;
   notes: WorkspaceNote[];
   focusedMessageId?: string | null;
+  focusMessageRequestId?: number;
   onSelectThread: (id: string) => void;
   onRenameThread?: (id: string, title: string) => Promise<void>;
   onDeleteThread?: (id: string) => Promise<void>;
@@ -136,6 +137,7 @@ export function ProjectChatWorkspace({
   onOpenAttachment,
   notes,
   focusedMessageId,
+  focusMessageRequestId = 0,
   onSelectThread,
   onRenameThread,
   onDeleteThread,
@@ -322,48 +324,50 @@ export function ProjectChatWorkspace({
 
   return (
     <div className={`project-chat-workspace ${compact ? 'project-chat-workspace--compact' : ''} ${hideThreadRail ? 'project-chat-workspace--rail-hidden' : ''}`}>
-      <aside className="chat-thread-rail">
-        <div className="chat-thread-rail__head">
-          <div>
-            <span className="eyebrow">PROJECT CHATS</span>
-            <strong>{threads.length} threads</strong>
+      {!hideThreadRail ? (
+        <aside className="chat-thread-rail">
+          <div className="chat-thread-rail__head">
+            <div>
+              <span className="eyebrow">PROJECT CHATS</span>
+              <strong>{threads.length} threads</strong>
+            </div>
+            <button className="icon-button" type="button" title="New chat" onClick={onNewThread}><MessageSquarePlus size={15} /></button>
           </div>
-          <button className="icon-button" type="button" title="New chat" onClick={onNewThread}><MessageSquarePlus size={15} /></button>
-        </div>
-        <label className="chat-thread-search">
-          <Search size={13} />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search chats" />
-        </label>
-        <div className="chat-thread-list">
-          {filtered.map((thread) => {
-            if (actions.editingId === thread.id) return (
-              <div key={thread.id} className="chat-thread-item chat-thread-item--editing is-active" onContextMenu={(event) => actions.openMenu(event, thread.id)}>
-                <input className="chat-thread-rename" aria-label="Chat title" autoFocus maxLength={255} value={actions.title} onChange={(event) => actions.setTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void actions.saveRename(thread.id); } if (event.key === 'Escape') actions.cancelRename(); }} />
-                <div className="chat-thread-rename-actions"><button type="button" aria-label="Save chat title" disabled={actions.busy} onClick={() => void actions.saveRename(thread.id)}><Check size={12} /></button><button type="button" aria-label="Cancel rename" onClick={() => actions.cancelRename()}><X size={12} /></button></div>
+          <label className="chat-thread-search">
+            <Search size={13} />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search chats" />
+          </label>
+          <div className="chat-thread-list">
+            {filtered.map((thread) => {
+              if (actions.editingId === thread.id) return (
+                <div key={thread.id} className="chat-thread-item chat-thread-item--editing is-active" onContextMenu={(event) => actions.openMenu(event, thread.id)}>
+                  <input className="chat-thread-rename" aria-label="Chat title" autoFocus maxLength={255} value={actions.title} onChange={(event) => actions.setTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void actions.saveRename(thread.id); } if (event.key === 'Escape') actions.cancelRename(); }} />
+                  <div className="chat-thread-rename-actions"><button type="button" aria-label="Save chat title" disabled={actions.busy} onClick={() => void actions.saveRename(thread.id)}><Check size={12} /></button><button type="button" aria-label="Cancel rename" onClick={() => actions.cancelRename()}><X size={12} /></button></div>
+                  <small>{thread.summary}</small>
+                </div>
+              );
+              return <button key={thread.id} type="button" className={`chat-thread-item ${activeThread?.id === thread.id ? 'is-active' : ''}`} onClick={() => onSelectThread(thread.id)} onContextMenu={(event) => actions.openMenu(event, thread.id)}>
+                <span className="chat-thread-item__top"><strong>{thread.title}</strong>{thread.pinned ? <Pin size={11} /> : null}</span>
                 <small>{thread.summary}</small>
-              </div>
-            );
-            return <button key={thread.id} type="button" className={`chat-thread-item ${activeThread?.id === thread.id ? 'is-active' : ''}`} onClick={() => onSelectThread(thread.id)} onContextMenu={(event) => actions.openMenu(event, thread.id)}>
-              <span className="chat-thread-item__top"><strong>{thread.title}</strong>{thread.pinned ? <Pin size={11} /> : null}</span>
-              <small>{thread.summary}</small>
-              <span>{thread.updated}</span>
-            </button>;
-          })}
-        </div>
-        {actions.feedback}
-        {loadingOlderSessions && !hasOlderSessions ? <div className="chat-thread-load-status" role="status">Loading saved chats…</div> : null}
-        {sessionLoadError ? (
-          <div className="chat-thread-load-error" role="alert">
-            <span>{sessionLoadError}</span>
-            <button type="button" disabled={loadingOlderSessions} onClick={() => void onRetryLoadSessions?.()}>Retry</button>
+                <span>{thread.updated}</span>
+              </button>;
+            })}
           </div>
-        ) : null}
-        {hasOlderSessions ? (
-          <button className="chat-thread-load-more" type="button" disabled={loadingOlderSessions} onClick={() => void onLoadOlderSessions?.()}>
-            {loadingOlderSessions ? 'Loading saved chats…' : 'Load older chats'}
-          </button>
-        ) : null}
-      </aside>
+          {actions.feedback}
+          {loadingOlderSessions && !hasOlderSessions ? <div className="chat-thread-load-status" role="status">Loading saved chats…</div> : null}
+          {sessionLoadError ? (
+            <div className="chat-thread-load-error" role="alert">
+              <span>{sessionLoadError}</span>
+              <button type="button" disabled={loadingOlderSessions} onClick={() => void onRetryLoadSessions?.()}>Retry</button>
+            </div>
+          ) : null}
+          {hasOlderSessions ? (
+            <button className="chat-thread-load-more" type="button" disabled={loadingOlderSessions} onClick={() => void onLoadOlderSessions?.()}>
+              {loadingOlderSessions ? 'Loading saved chats…' : 'Load older chats'}
+            </button>
+          ) : null}
+        </aside>
+      ) : null}
 
       <div className="project-chat-workspace__main">
         {activeThread ? (
@@ -392,6 +396,7 @@ export function ProjectChatWorkspace({
             onLoadOlderContext={loadOlderContextObjects}
             onRetryContext={() => setContextObjectsReloadKey((key) => key + 1)}
             focusedMessageId={focusedMessageId}
+            focusMessageRequestId={focusMessageRequestId}
             onMessageFocus={onMessageFocus}
             onInspectMessage={onInspectMessage}
             onBranchFromMessage={activeThread.sessionId ? onBranchFromMessage : undefined}

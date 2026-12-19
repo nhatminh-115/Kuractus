@@ -23,114 +23,48 @@ import { SmartEdge } from './SmartEdge';
 import { ApiError, api } from '../../services/api';
 import { projectExecutionGraph } from './executionProjection';
 import { layoutBoardNodes } from './autoLayout';
+import { findBoardNodeByTargetId, mapWorkspaceGraphToBoard, pairSeedBoardGraph } from './turnCards';
 import type { BoardSnapshot } from '../../hooks/useBoardHistory';
 
 const nodeTypes = { aura: AuraNodeCard };
 const edgeTypes = { smart: SmartEdge };
 const EMPTY_SESSION_IDS: string[] = [];
 
+function defaultNodeDimensions(node: AuraFlowNode) {
+  if (node.data.kind === 'turn') {
+    return { width: 396, height: node.data.userExpanded ? 290 : 210 };
+  }
+  return { width: 296, height: 132 };
+}
+
 function nodeCenter(node: AuraFlowNode) {
-  const width = node.measured?.width ?? 296;
-  const height = node.measured?.height ?? 132;
+  const defaults = defaultNodeDimensions(node);
+  const width = node.measured?.width ?? defaults.width;
+  const height = node.measured?.height ?? defaults.height;
   return { x: node.position.x + width / 2, y: node.position.y + height / 2 };
 }
 
 function smartHandles(source: AuraFlowNode | undefined, target: AuraFlowNode | undefined) {
   if (!source || !target) return { sourceHandle: 'source-right', targetHandle: 'target-left' };
+  const srcDefaults = defaultNodeDimensions(source);
+  const tgtDefaults = defaultNodeDimensions(target);
+  const srcWidth = source.measured?.width ?? srcDefaults.width;
+  const tgtWidth = target.measured?.width ?? tgtDefaults.width;
+  const forwardGap = target.position.x - (source.position.x + srcWidth);
+  const reverseGap = source.position.x - (target.position.x + tgtWidth);
+
+  if (forwardGap >= -48) return { sourceHandle: 'source-right', targetHandle: 'target-left' };
+  if (reverseGap >= -48) return { sourceHandle: 'source-left', targetHandle: 'target-right' };
+
   const a = nodeCenter(source);
   const b = nodeCenter(target);
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-
-  if (Math.abs(dx) >= Math.abs(dy) * 0.9) {
-    return dx >= 0
-      ? { sourceHandle: 'source-right', targetHandle: 'target-left' }
-      : { sourceHandle: 'source-left', targetHandle: 'target-right' };
-  }
-
-  return dy >= 0
+  return b.y >= a.y
     ? { sourceHandle: 'source-bottom', targetHandle: 'target-top' }
     : { sourceHandle: 'source-top', targetHandle: 'target-bottom' };
 }
 
 function mapWorkspaceGraph(graph: Awaited<ReturnType<typeof api.fetchWorkspaceGraph>>) {
-  const positions = graph.layout.layout?.positions ?? {};
-  const nodes: AuraFlowNode[] = graph.objects.map((object, index) => {
-    const role = object.metadata_json.role;
-    const researchObject = object.object_type.startsWith('research_');
-    const studyCard = object.object_type === 'study_card';
-    const kind = object.object_type === 'manual_note' ? 'note'
-      : object.object_type === 'study_session' ? 'paper'
-      : studyCard ? 'answer'
-      : object.object_type === 'file_reference' ? 'file'
-      : object.object_type === 'context_bridge' ? 'bridge'
-        : object.object_type === 'context_set' ? 'merge'
-          : object.object_type === 'research_source' || object.object_type === 'research_evidence' ? 'paper'
-            : object.object_type === 'research_claim' ? 'answer'
-          : object.object_type === 'conversation_branch' || role === 'user' ? 'user' : 'answer';
-    const verification = String(object.metadata_json.verification_status ?? '');
-    const mergeItems = Array.isArray(object.metadata_json.source_titles)
-      ? object.metadata_json.source_titles.filter((item): item is string => typeof item === 'string')
-      : [];
-    const rawBridgeOptions = object.metadata_json.bridge_options as Record<string, unknown> | undefined;
-    const rawBridgeSections = object.metadata_json.bridge_sections as Record<string, unknown> | undefined;
-    return {
-      id: object.id,
-      type: 'aura',
-      position: positions[object.id] ?? { x: 120 + (index % 3) * 390, y: 100 + Math.floor(index / 3) * 210 },
-      data: {
-        kind,
-        eyebrow: studyCard ? 'STUDY CARD' : researchObject ? object.object_type.replace(/_/g, ' ').toUpperCase() : object.object_type === 'conversation_branch' ? 'NEW BRANCH' : object.object_type === 'study_session' ? 'STUDY SESSION' : kind === 'user' ? 'USER' : kind === 'answer' ? 'Kuractus' : kind === 'note' ? 'MANUAL NOTE' : kind === 'bridge' ? 'CONTEXT BRIDGE' : 'SAVED CONTEXT SET',
-        title: object.title || (kind === 'user' ? 'User turn' : 'Kuractus response'),
-        body: object.content || (kind === 'merge' ? 'Selected objects remain individually inspectable. No summary was generated.' : object.object_type === 'conversation_branch' ? 'Saved branch point from an earlier version.' : object.object_type === 'study_session' ? 'Learning session linked to verified research.' : ''),
-        summary: object.content ? object.content.slice(0, 160) : object.object_type === 'study_session' ? 'Learning session linked to verified research.' : undefined,
-        density: graph.layout.layout?.densities?.[object.id] ?? 'compact',
-        manual: object.created_by === 'user' && kind === 'note' && !studyCard,
-        accent: studyCard ? 'cyan' : kind === 'note' ? 'amber' : kind === 'bridge' || kind === 'merge' ? 'cyan' : kind === 'user' ? 'slate' : researchObject && verification === 'verified' ? 'green' : researchObject ? 'cyan' : 'purple',
-        layer: studyCard || kind === 'note' || kind === 'file' || kind === 'bridge' || kind === 'merge' || researchObject ? 'knowledge' : 'conversation',
-        messageId: object.source_message_id ?? undefined,
-        workspaceSessionId: object.session_id ?? undefined,
-        workspaceObjectType: object.object_type,
-        workspaceCreatedBy: object.created_by,
-        workspaceMetadata: object.metadata_json,
-        workspaceRevision: object.revision,
-        sourceCount: typeof object.metadata_json.source_count === 'number' ? object.metadata_json.source_count : mergeItems.length,
-        mergeItems,
-        bridgeOptions: kind === 'bridge' ? {
-          conclusions: typeof rawBridgeOptions?.conclusions === 'boolean' ? rawBridgeOptions.conclusions : true,
-          observations: typeof rawBridgeOptions?.observations === 'boolean' ? rawBridgeOptions.observations : true,
-          failed: typeof rawBridgeOptions?.failed === 'boolean' ? rawBridgeOptions.failed : false,
-          artifacts: typeof rawBridgeOptions?.artifacts === 'boolean' ? rawBridgeOptions.artifacts : false,
-          constraints: typeof rawBridgeOptions?.constraints === 'boolean' ? rawBridgeOptions.constraints : false,
-          decisions: typeof rawBridgeOptions?.decisions === 'boolean' ? rawBridgeOptions.decisions : false,
-        } : undefined,
-        bridgeSections: kind === 'bridge' ? {
-          conclusions: typeof rawBridgeSections?.conclusions === 'string' ? rawBridgeSections.conclusions : '',
-          observations: typeof rawBridgeSections?.observations === 'string' ? rawBridgeSections.observations : '',
-          failed: typeof rawBridgeSections?.failed === 'string' ? rawBridgeSections.failed : '',
-          artifacts: typeof rawBridgeSections?.artifacts === 'string' ? rawBridgeSections.artifacts : '',
-          constraints: typeof rawBridgeSections?.constraints === 'string' ? rawBridgeSections.constraints : '',
-          decisions: typeof rawBridgeSections?.decisions === 'string' ? rawBridgeSections.decisions : '',
-        } : undefined,
-        bridgeNote: object.content,
-      },
-    } as AuraFlowNode;
-  });
-  const edges: AuraFlowEdge[] = graph.edges.map((edge) => ({
-    id: edge.id,
-    source: edge.source_object_id,
-    target: edge.target_object_id,
-    type: 'smoothstep',
-    data: {
-      edgeKind: edge.relation_type === 'reply' ? 'reply' : edge.edge_family === 'context' ? 'context' : edge.edge_family === 'execution' ? 'execution' : 'semantic',
-      workspaceCreatedBy: edge.created_by,
-      relationType: edge.relation_type,
-      edgeFamily: edge.edge_family,
-      workspaceMetadata: edge.metadata_json,
-    },
-  }));
-  const execution = projectExecutionGraph(graph.execution_traces ?? [], nodes);
-  return { nodes, edges, executionNodes: execution.nodes, executionEdges: execution.edges, executionHistoryTruncated: graph.execution_history_truncated ?? false, executionTraces: graph.execution_traces ?? [], executionNextCursor: graph.execution_next_cursor ?? null };
+  return mapWorkspaceGraphToBoard(graph);
 }
 
 function layoutSnapshotFor(nodes: AuraFlowNode[], viewport: { x: number; y: number; zoom: number } | null) {
@@ -159,6 +93,10 @@ interface BoardCanvasProps {
   onUseWorkspaceContext?: (objectId: string) => void;
   onOpenBranch?: (sessionId: string) => void;
   onBranchChange?: (deletedSessionId?: string) => void;
+  onOpenExecutionSteps?: (node: AuraFlowNode) => void;
+  onOpenTurnInChat?: (node: AuraFlowNode) => void;
+  onNotesChanged?: () => void;
+  onOpenNoteInNotes?: (noteId: string) => void;
 }
 
 const densityOrder: NodeDensity[] = ['collapsed', 'compact', 'full'];
@@ -184,7 +122,7 @@ function workspaceObjectWrite(node: AuraFlowNode) {
   };
 }
 
-export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes, seedEdges, showBranchLabels = true, focusNodeId, focusRequestId = 0, onNodeFocus, onToast, executionExpanded, workspaceProjectName = null, workspaceSessionIds = EMPTY_SESSION_IDS, workspaceGraphRevision = 0, onAskWithContext, onUseWorkspaceContext, onOpenBranch, onBranchChange }: BoardCanvasProps) {
+export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes, seedEdges, showBranchLabels = true, focusNodeId, focusRequestId = 0, onNodeFocus, onToast, executionExpanded, workspaceProjectName = null, workspaceSessionIds = EMPTY_SESSION_IDS, workspaceGraphRevision = 0, onAskWithContext, onUseWorkspaceContext, onOpenBranch, onBranchChange, onOpenExecutionSteps, onOpenTurnInChat, onNotesChanged, onOpenNoteInNotes }: BoardCanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<AuraFlowNode>(seedNodes ?? initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<AuraFlowEdge>(seedEdges ?? initialEdges);
   const [executionNodes, setExecutionNodes] = useState<AuraFlowNode[]>([]);
@@ -316,6 +254,7 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       setNodes((current) => current.map((item) => item.id === id
         ? { ...item, data: { ...item.data, workspaceRevision: saved.revision, workspaceSaveFailed: false } }
         : item));
+      if (node.data.workspaceObjectType === 'manual_note') onNotesChanged?.();
     });
     workspaceObjectWriteSync.current.set(id, save);
     void save.then(
@@ -323,7 +262,7 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       () => { if (workspaceObjectWriteSync.current.get(id) === save) workspaceObjectWriteSync.current.delete(id); },
     );
     return save;
-  }, [setNodes, workspaceProjectName]);
+  }, [onNotesChanged, setNodes, workspaceProjectName]);
 
   const setWorkspaceObjectSaveFailed = useCallback((id: string, failed: boolean) => {
     nodesRef.current = nodesRef.current.map((item) => item.id === id
@@ -413,20 +352,58 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
     }
     const projected = mapWorkspaceGraph(graph);
     const savedPositions = graph.layout.layout?.positions ?? {};
-    const maxLoadedY = Math.max(0, ...nodesRef.current.map((node) => node.position.y + 190));
+    const maxLoadedY = Math.max(0, ...nodesRef.current.map((node) => node.position.y + 210));
     const nodesById = new Map(nodesRef.current.map((node) => [node.id, node]));
+    const replacedNodeIds = new Set<string>();
     projected.nodes.forEach((node, index) => {
-      if (nodesById.has(node.id)) return;
+      const existing = nodesById.get(node.id);
+      if (existing) {
+        if (existing.data.kind === 'turn' && node.data.kind === 'turn') {
+          nodesById.set(node.id, {
+            ...node,
+            position: existing.position,
+            selected: existing.selected,
+            data: {
+              ...node.data,
+              density: existing.data.density,
+              userExpanded: existing.data.userExpanded,
+            },
+          });
+        }
+        return;
+      }
+      const unpairedUser = node.data.userObjectId && node.data.userObjectId !== node.id
+        ? nodesById.get(node.data.userObjectId)
+        : undefined;
+      if (unpairedUser) {
+        replacedNodeIds.add(unpairedUser.id);
+        nodesById.delete(unpairedUser.id);
+        nodesById.set(node.id, {
+          ...node,
+          position: unpairedUser.position,
+          selected: unpairedUser.selected,
+          data: {
+            ...node.data,
+            density: unpairedUser.data.density,
+            userExpanded: unpairedUser.data.userExpanded,
+          },
+        });
+        return;
+      }
       nodesById.set(node.id, savedPositions[node.id] ? { ...node, selected: false } : {
         ...node,
         selected: false,
-        position: { x: 120 + (index % 3) * 390, y: maxLoadedY + 100 + Math.floor(index / 3) * 210 },
+        position: { x: 120 + (index % 3) * 450, y: maxLoadedY + 100 + Math.floor(index / 3) * 260 },
       });
     });
     const mergedNodes = [...nodesById.values()];
     nodesRef.current = mergedNodes;
     setNodes(mergedNodes);
-    const edgesById = new Map(edgesRef.current.map((edge) => [edge.id, edge]));
+    const edgesById = new Map(
+      edgesRef.current
+        .filter((edge) => !replacedNodeIds.has(edge.source) && !replacedNodeIds.has(edge.target))
+        .map((edge) => [edge.id, edge]),
+    );
     for (const edge of projected.edges) if (!edgesById.has(edge.id)) edgesById.set(edge.id, edge);
     const mergedEdges = [...edgesById.values()];
     edgesRef.current = mergedEdges;
@@ -493,6 +470,44 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       for (const [id, node] of targetObjects) {
         const before = currentObjects.get(id);
         if (!before) {
+          if (node.data.workspaceObjectType === 'manual_note') {
+            try {
+              const saved = await api.createWorkspaceNote({
+                id,
+                title: node.data.title,
+                body: node.data.body,
+                tags: Array.isArray(node.data.workspaceMetadata?.tags)
+                  ? node.data.workspaceMetadata.tags.filter((tag): tag is string => typeof tag === 'string')
+                  : [],
+                pinned: node.data.workspaceMetadata?.pinned === true,
+                privacy_policy: typeof node.data.workspaceMetadata?.privacy_policy === 'string'
+                  ? (node.data.workspaceMetadata.privacy_policy as RoutingPrivacy)
+                  : undefined,
+                project_names: [workspaceProjectName],
+              });
+              workspaceObjectRevisions.current.set(id, saved.revision);
+              onNotesChanged?.();
+            } catch (error) {
+              if (error instanceof ApiError && error.status === 409) {
+                const existing = await api.fetchWorkspaceNote(id);
+                const nextProjects = [...new Set([...existing.project_names, workspaceProjectName])];
+                const relinked = await api.updateWorkspaceNote(id, {
+                  title: node.data.title,
+                  body: node.data.body,
+                  tags: existing.tags,
+                  pinned: existing.pinned,
+                  privacy_policy: existing.privacy_policy ?? undefined,
+                  project_names: nextProjects,
+                  expected_revision: existing.revision,
+                });
+                workspaceObjectRevisions.current.set(id, relinked.revision);
+                onNotesChanged?.();
+              } else {
+                throw error;
+              }
+            }
+            continue;
+          }
           const sourceIds = target.edges.filter((edge) => edge.target === id && edge.data?.edgeFamily === 'context').map((edge) => edge.source);
           const created = await api.createWorkspaceObject(workspaceProjectName, {
             id,
@@ -573,8 +588,9 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
 
   useEffect(() => {
     if (workspaceProjectName) return;
-    const nextNodes = (seedNodes ?? initialNodes).map((node) => ({ ...node, data: { ...node.data }, selected: false }));
-    const nextEdges = (seedEdges ?? initialEdges).map((edge) => ({ ...edge, data: edge.data ? { ...edge.data } : edge.data, selected: false }));
+    const paired = pairSeedBoardGraph(seedNodes ?? initialNodes, seedEdges ?? initialEdges);
+    const nextNodes = paired.nodes.map((node) => ({ ...node, data: { ...node.data }, selected: false }));
+    const nextEdges = paired.edges.map((edge) => ({ ...edge, data: edge.data ? { ...edge.data } : edge.data, selected: false }));
     setNodes(nextNodes);
     setEdges(nextEdges);
     nodesRef.current = nextNodes;
@@ -615,12 +631,47 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         loadedGraph = { ...loadedGraph, layout: page.layout };
       }
       loadedGraph = { ...loadedGraph, objects, edges, objects_next_cursor: objectCursor, edges_next_cursor: edgeCursor };
-      const { nodes: nextNodes, edges: nextEdges, executionNodes: nextExecutionNodes, executionEdges: nextExecutionEdges, executionHistoryTruncated: nextExecutionHistoryTruncated, executionTraces: nextExecutionTraces, executionNextCursor: nextExecutionNextCursor } = mapWorkspaceGraph(loadedGraph);
+      const mappedGraph = mapWorkspaceGraph(loadedGraph);
+      let nextNodes = mappedGraph.nodes;
+      const nextEdges = mappedGraph.edges;
+      const nextExecutionNodes = mappedGraph.executionNodes;
+      const nextExecutionEdges = mappedGraph.executionEdges;
+      const nextExecutionHistoryTruncated = mappedGraph.executionHistoryTruncated;
+      const nextExecutionTraces = mappedGraph.executionTraces;
+      const nextExecutionNextCursor = mappedGraph.executionNextCursor;
       const savedViewport = loadedGraph.layout.layout?.viewport ?? null;
       let revision = loadedGraph.layout.revision;
       const persistedPositions = loadedGraph.layout.layout?.positions ?? {};
       const persistedDensities = loadedGraph.layout.layout?.densities ?? {};
-      const missingLayout = nextNodes.some((node) => !persistedPositions[node.id] || !persistedDensities[node.id]);
+      const hasPersistedPosition = (node: AuraFlowNode) => Boolean(
+        persistedPositions[node.id] || (node.data.userObjectId && persistedPositions[node.data.userObjectId]),
+      );
+      const unpositionedCount = nextNodes.filter((node) => !hasPersistedPosition(node)).length;
+      if (unpositionedCount > 0 && nextNodes.length > 0) {
+        const laidOut = layoutBoardNodes(nextNodes, nextEdges);
+        const laidOutById = new Map(laidOut.map((node) => [node.id, node.position]));
+        if (unpositionedCount === nextNodes.length) {
+          nextNodes = laidOut.map((node) => ({
+            ...node,
+            position: { x: node.position.x + 80, y: node.position.y + 80 },
+          }));
+        } else {
+          const siblingSlots = new Map<string, number>();
+          nextNodes = nextNodes.map((node) => {
+            if (hasPersistedPosition(node)) return node;
+            const incomingEdge = nextEdges.find((edge) => edge.target === node.id);
+            const parent = incomingEdge ? nextNodes.find((candidate) => candidate.id === incomingEdge.source) : undefined;
+            if (parent && hasPersistedPosition(parent)) {
+              const slot = siblingSlots.get(parent.id) ?? 0;
+              siblingSlots.set(parent.id, slot + 1);
+              return { ...node, position: { x: parent.position.x + 560, y: parent.position.y + slot * 260 } };
+            }
+            const autoPos = laidOutById.get(node.id);
+            return autoPos ? { ...node, position: { x: autoPos.x + 80, y: autoPos.y + 80 } } : node;
+          });
+        }
+      }
+      const missingLayout = nextNodes.some((node) => !hasPersistedPosition(node) || !persistedDensities[node.id]);
       if (missingLayout) {
         const initialLayout = {
           positions: Object.fromEntries(nextNodes.map((node) => [node.id, node.position])),
@@ -699,8 +750,8 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       const pageNodes = projected.nodes.map((node, index) => persistedPositions[node.id] ? node : {
         ...node,
         position: {
-          x: 120 + (index % 3) * 390,
-          y: maxLoadedY + 100 + Math.floor(index / 3) * 210,
+          x: 120 + (index % 3) * 450,
+          y: maxLoadedY + 100 + Math.floor(index / 3) * 260,
         },
       });
       setNodes((current) => {
@@ -779,6 +830,62 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
     [recordHistory, setNodes],
   );
 
+  const toggleUserPrompt = useCallback(
+    (id: string) => {
+      setNodes((current) =>
+        current.map((node) => (node.id === id ? {
+          ...node,
+          data: { ...node.data, userExpanded: !node.data.userExpanded },
+        } : node)),
+      );
+    },
+    [setNodes],
+  );
+
+  const hasPromptTrays = useMemo(
+    () => nodes.some((node) => node.data.kind === 'turn' && Boolean(node.data.userPrompt?.trim())),
+    [nodes],
+  );
+
+  const allPromptsExpanded = useMemo(() => {
+    const trays = nodes.filter((node) => node.data.kind === 'turn' && Boolean(node.data.userPrompt?.trim()));
+    return trays.length > 0 && trays.every((node) => Boolean(node.data.userExpanded));
+  }, [nodes]);
+
+  const toggleAllPrompts = useCallback(() => {
+    const nextExpanded = !allPromptsExpanded;
+    setNodes((current) =>
+      current.map((node) => (node.data.kind === 'turn' && node.data.userPrompt?.trim()
+        ? { ...node, data: { ...node.data, userExpanded: nextExpanded } }
+        : node)),
+    );
+  }, [allPromptsExpanded, setNodes]);
+
+  const inspectTurnNode = useCallback((id: string) => {
+    setDismissedInspectorNodeId(null);
+    setNodes((current) => current.map((node) => ({ ...node, selected: node.id === id })));
+    setEdges((current) => current.map((edge) => ({ ...edge, selected: false })));
+    const target = nodesRef.current.find((node) => node.id === id);
+    if (target) onNodeFocus?.(target.data.messageId ?? null, target);
+  }, [onNodeFocus, setEdges, setNodes]);
+
+  const openExecutionStepsForNode = useCallback((id: string) => {
+    const target = nodesRef.current.find((node) => node.id === id);
+    if (!target) return;
+    if (onOpenExecutionSteps && target.data.workspaceSessionId && (target.data.runId || target.data.messageId)) {
+      onOpenExecutionSteps(target);
+      return;
+    }
+    setLayers((current) => ({ ...current, execution: true }));
+    inspectTurnNode(id);
+  }, [inspectTurnNode, onOpenExecutionSteps]);
+
+  const openTurnInChatForNode = useCallback((id: string) => {
+    const target = nodesRef.current.find((node) => node.id === id);
+    if (!target || !onOpenTurnInChat) return;
+    onOpenTurnInChat(target);
+  }, [onOpenTurnInChat]);
+
   const changeBody = useCallback(
     (id: string, body: string) => {
       const existingNode = nodesRef.current.find((item) => item.id === id);
@@ -813,6 +920,98 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       }
     },
     [queueWorkspaceObjectWrite, recordHistory, setNodes, setWorkspaceObjectSaveFailed, toast, workspaceProjectName],
+  );
+
+  const changeTitle = useCallback(
+    (id: string, title: string) => {
+      const existingNode = nodesRef.current.find((item) => item.id === id);
+      if (workspaceProjectName && existingNode?.data.manual && !noteSaveTimers.current.has(id)) recordHistory();
+      setNodes((current) => current.map((node) => (node.id === id ? {
+        ...node,
+        data: { ...node.data, title },
+      } : node)));
+      if (workspaceProjectName && existingNode?.data.manual) {
+        const previous = noteSaveTimers.current.get(id);
+        if (previous !== undefined) window.clearTimeout(previous);
+        const timer = window.setTimeout(() => {
+          const latestNode = nodesRef.current.find((item) => item.id === id);
+          if (!latestNode) return;
+          void queueWorkspaceObjectWrite(id).catch((error) => {
+            if (error instanceof ApiError && error.status === 409) {
+              setWorkspaceObjectSaveFailed(id, false);
+              toast('Workspace object changed elsewhere', 'Copy your visible draft, then reload the Board before editing again.');
+              return;
+            }
+            setWorkspaceObjectSaveFailed(id, true);
+            toast('Manual note was not saved', 'Your text remains in this Board. Click Retry save to try again.');
+          });
+          noteSaveTimers.current.delete(id);
+        }, 500);
+        noteSaveTimers.current.set(id, timer);
+      }
+    },
+    [queueWorkspaceObjectWrite, recordHistory, setNodes, setWorkspaceObjectSaveFailed, toast, workspaceProjectName],
+  );
+
+  const deleteNote = useCallback(
+    async (id: string) => {
+      const node = nodesRef.current.find((item) => item.id === id);
+      if (!node || node.data.kind !== 'note') return;
+      const pendingTimer = noteSaveTimers.current.get(id);
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        noteSaveTimers.current.delete(id);
+      }
+      if (workspaceProjectName && node.data.workspaceObjectType === 'manual_note') {
+        const expectedRevision = workspaceObjectRevisions.current.get(id) ?? node.data.workspaceRevision;
+        if (typeof expectedRevision !== 'number') {
+          toast('Note could not be deleted', 'Reload the Board before deleting this note.');
+          return;
+        }
+        const metaProjects = Array.isArray(node.data.workspaceMetadata?.project_names)
+          ? node.data.workspaceMetadata.project_names.filter((p): p is string => typeof p === 'string')
+          : null;
+        let deletedGlobally = false;
+        let unlinkedOnly = false;
+        try {
+          if (metaProjects && metaProjects.length > 1) {
+            await api.deleteWorkspaceObject(workspaceProjectName, id, expectedRevision);
+            unlinkedOnly = true;
+          } else if (metaProjects) {
+            try {
+              await api.deleteWorkspaceNote(id, expectedRevision);
+              deletedGlobally = true;
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 404) {
+                await api.deleteWorkspaceObject(workspaceProjectName, id, expectedRevision);
+              } else {
+                throw err;
+              }
+            }
+          } else {
+            await api.deleteWorkspaceObject(workspaceProjectName, id, expectedRevision);
+          }
+          workspaceObjectRevisions.current.delete(id);
+        } catch (error) {
+          toast('Note could not be deleted', error instanceof Error ? error.message : 'Please reload and try again.');
+          return;
+        }
+        setNodes((current) => current.filter((item) => item.id !== id));
+        setEdges((current) => current.filter((edge) => edge.source !== id && edge.target !== id));
+        resetHistoryRef.current();
+        onNotesChanged?.();
+        toast(
+          unlinkedOnly ? 'Note unlinked from Board' : deletedGlobally ? 'Note deleted' : 'Note removed from Board',
+          unlinkedOnly ? 'It remains available in Notes and its other linked projects.' : undefined,
+        );
+        return;
+      }
+      recordHistory();
+      setNodes((current) => current.filter((item) => item.id !== id));
+      setEdges((current) => current.filter((edge) => edge.source !== id && edge.target !== id));
+      toast('Note deleted');
+    },
+    [onNotesChanged, recordHistory, setEdges, setNodes, toast, workspaceProjectName],
   );
 
   const setPrivacyPolicy = useCallback(
@@ -922,12 +1121,13 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
 
   const addBranch = useCallback(
     (sourceId: string) => {
-      const source = nodesRef.current.find((node) => node.id === sourceId || node.data.messageId === sourceId);
-      if (!source || branchWrites.current.has(sourceId)) return;
+      const source = findBoardNodeByTargetId(nodesRef.current, sourceId);
+      if (!source || branchWrites.current.has(source.id)) return;
       if (workspaceProjectName) {
         if (!source.data.workspaceSessionId || !source.data.messageId) return;
         const { workspaceSessionId, messageId } = source.data;
-        branchWrites.current.add(sourceId);
+        const branchKey = source.id;
+        branchWrites.current.add(branchKey);
         void (async () => {
           try {
             await api.branchConversation(workspaceSessionId, messageId);
@@ -942,7 +1142,7 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
           } catch (error) {
             toast('Branch was not saved', error instanceof Error ? error.message : undefined);
           } finally {
-            branchWrites.current.delete(sourceId);
+            branchWrites.current.delete(branchKey);
           }
         })();
         return;
@@ -952,7 +1152,7 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       const newNode: AuraFlowNode = {
         id,
         type: 'aura',
-        position: { x: source.position.x + 390, y: source.position.y + 145 },
+        position: { x: source.position.x + 455, y: source.position.y + 145 },
         data: {
           kind: 'user',
           branch: source.data.branch ?? 'Root',
@@ -1024,29 +1224,43 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
     [addBranch, toast],
   );
 
-  const actionNodes = useMemo(
-    () =>
-      [...nodes, ...(layers.execution ? executionNodes : [])].map((node) => ({
-        ...node,
-        hidden: !layers[node.data.layer],
-        data: {
-          ...node.data,
-          onCycleDensity: cycleDensity,
-          onBranch: !workspaceProjectName || node.data.workspaceObjectType === 'conversation_turn' ? addBranch : undefined,
-          onChangeBody: changeBody,
-          onRetryWorkspaceSave: retryWorkspaceObjectSave,
-          onSetPrivacyPolicy: setPrivacyPolicy,
-          onBridgeApply: workspaceProjectName ? undefined : applyBridge,
-          onBridgeOption: updateBridgeOption,
-          onBridgeSection: updateBridgeSection,
-          onContinueMerge: continueMerge,
-          onUseWorkspaceContext: workspaceProjectName ? onUseWorkspaceContext : undefined,
-          onOpenBranch: workspaceProjectName ? onOpenBranch : undefined,
-          onDeleteBranch: workspaceProjectName ? deleteBranch : undefined,
-        },
-      })),
-    [addBranch, applyBridge, changeBody, continueMerge, cycleDensity, deleteBranch, executionNodes, layers, nodes, onOpenBranch, onUseWorkspaceContext, setPrivacyPolicy, updateBridgeOption, updateBridgeSection, workspaceProjectName],
-  );
+  const actionNodes = useMemo(() => {
+    const connectedSources = new Set<string>();
+    const connectedTargets = new Set<string>();
+    for (const edge of edges) {
+      if (edge.data?.edgeKind === 'execution') continue;
+      connectedSources.add(edge.source);
+      connectedTargets.add(edge.target);
+    }
+    return [...nodes, ...(layers.execution ? executionNodes : [])].map((node) => ({
+      ...node,
+      hidden: !layers[node.data.layer],
+      data: {
+        ...node.data,
+        hasParentTurn: connectedTargets.has(node.id),
+        hasChildTurn: connectedSources.has(node.id),
+        onCycleDensity: cycleDensity,
+        onToggleUserPrompt: toggleUserPrompt,
+        onInspectTurn: inspectTurnNode,
+        onOpenExecutionSteps: openExecutionStepsForNode,
+        onOpenTurnInChat: workspaceProjectName && onOpenTurnInChat ? openTurnInChatForNode : undefined,
+        onBranch: !workspaceProjectName || node.data.workspaceObjectType === 'conversation_turn' ? addBranch : undefined,
+        onChangeBody: changeBody,
+        onChangeTitle: changeTitle,
+        onDeleteNote: deleteNote,
+        onOpenNoteInNotes: workspaceProjectName && onOpenNoteInNotes ? onOpenNoteInNotes : undefined,
+        onRetryWorkspaceSave: retryWorkspaceObjectSave,
+        onSetPrivacyPolicy: setPrivacyPolicy,
+        onBridgeApply: workspaceProjectName ? undefined : applyBridge,
+        onBridgeOption: updateBridgeOption,
+        onBridgeSection: updateBridgeSection,
+        onContinueMerge: continueMerge,
+        onUseWorkspaceContext: workspaceProjectName ? onUseWorkspaceContext : undefined,
+        onOpenBranch: workspaceProjectName ? onOpenBranch : undefined,
+        onDeleteBranch: workspaceProjectName ? deleteBranch : undefined,
+      },
+    }));
+  }, [addBranch, applyBridge, changeBody, changeTitle, continueMerge, cycleDensity, deleteBranch, deleteNote, edges, executionNodes, inspectTurnNode, layers, nodes, onOpenBranch, onOpenNoteInNotes, onOpenTurnInChat, onUseWorkspaceContext, openExecutionStepsForNode, openTurnInChatForNode, retryWorkspaceObjectSave, setPrivacyPolicy, toggleUserPrompt, updateBridgeOption, updateBridgeSection, workspaceProjectName]);
 
   const deleteEdges = useCallback(
     async (edgeIds: string[]) => {
@@ -1092,10 +1306,12 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
 
   const styledEdges = useMemo(() => {
     const nodeMap = new Map([...nodes, ...executionNodes].map((node) => [node.id, node]));
+    const selectedNodeIds = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
     return [...edges, ...(layers.execution ? executionEdges : [])].map((edge) => {
       const kind = edge.data?.edgeKind ?? 'reply';
       const isContext = kind === 'context';
       const isExecution = kind === 'execution';
+      const activePath = !isExecution && (Boolean(edge.selected) || selectedNodeIds.has(edge.source) || selectedNodeIds.has(edge.target));
       const handles = smartHandles(nodeMap.get(edge.source), nodeMap.get(edge.target));
       return {
         ...edge,
@@ -1103,15 +1319,16 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         type: 'smart',
         hidden: isExecution && !layers.execution,
         animated: isContext || isExecution,
-        markerEnd: isContext ? { type: MarkerType.ArrowClosed, color: '#aaa49a' } : undefined,
+        markerEnd: isContext ? { type: MarkerType.ArrowClosed, color: '#818CF8' } : undefined,
         data: {
           ...edge.data,
           edgeKind: kind,
+          activePath,
           onDelete: isExecution || (workspaceProjectName && !edge.id.startsWith('edge-') && !edge.id.startsWith('semantic-') && edge.data?.workspaceCreatedBy !== 'user') ? undefined : (id: string) => deleteEdges([id]),
         },
       };
     });
-  }, [deleteEdges, edges, executionEdges, executionNodes, layers.execution, nodes]);
+  }, [deleteEdges, edges, executionEdges, executionNodes, layers.execution, nodes, workspaceProjectName]);
 
   const loadOlderExecution = useCallback(async () => {
     if (!workspaceProjectName || !executionNextCursor || loadingOlderExecution) return;
@@ -1167,8 +1384,9 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
     setNodes((current) => current.map((item) => ({ ...item, selected: item.id === node.id })));
     setEdges((current) => current.map((edge) => ({ ...edge, selected: false })));
     onNodeFocus?.(node.data.messageId ?? null, node);
-    const width = node.measured?.width ?? 296;
-    const height = node.measured?.height ?? 132;
+    const defaults = defaultNodeDimensions(node);
+    const width = node.measured?.width ?? defaults.width;
+    const height = node.measured?.height ?? defaults.height;
     requestAnimationFrame(() => instanceRef.current?.setCenter(
       node.position.x + width / 2,
       node.position.y + height / 2,
@@ -1197,16 +1415,27 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
     .map((node) => ({ id: node.id, title: node.data.title })), [nodes, workspaceProjectName]);
 
   const createNoteAt = useCallback(
-    async (position: { x: number; y: number }, body = 'New manual note. Double-click the density control until Full to edit inline.') => {
+    async (position: { x: number; y: number }, body = '') => {
       let id = `note-${idRef.current++}`;
       let workspaceRevision: number | undefined;
+      let metadata: Record<string, unknown> = {};
       if (workspaceProjectName) {
         try {
-          const created = await api.createWorkspaceObject(workspaceProjectName, {
-            object_type: 'manual_note', title: 'Untitled note', content: body,
+          const created = await api.createWorkspaceNote({
+            title: 'Untitled note',
+            body,
+            tags: [],
+            pinned: false,
+            project_names: [workspaceProjectName],
           });
           id = created.id;
           workspaceRevision = created.revision;
+          metadata = {
+            tags: created.tags,
+            pinned: created.pinned,
+            project_names: created.project_names,
+            ...(created.privacy_policy ? { privacy_policy: created.privacy_policy } : {}),
+          };
           workspaceObjectRevisions.current.set(id, created.revision);
         } catch {
           toast('Manual note was not saved', 'Kuractus could not create this note in the project graph.');
@@ -1218,24 +1447,25 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         id,
         type: 'aura',
         position,
-      data: {
-        kind: 'note',
-        eyebrow: 'MANUAL NOTE',
-        title: 'Untitled note',
+        data: {
+          kind: 'note',
+          eyebrow: 'MANUAL NOTE',
+          title: 'Untitled note',
           body,
           summary: body,
           density: 'compact',
-        manual: true,
-        accent: 'amber',
-        layer: 'knowledge',
-        ...(workspaceProjectName ? { workspaceObjectType: 'manual_note', workspaceCreatedBy: 'user', workspaceMetadata: {}, workspaceRevision } : {}),
-      },
+          manual: true,
+          accent: 'amber',
+          layer: 'knowledge',
+          ...(workspaceProjectName ? { workspaceObjectType: 'manual_note', workspaceCreatedBy: 'user', workspaceMetadata: metadata, workspaceRevision } : {}),
+        },
       };
       setNodes((current) => [...current, note]);
-      toast('Manual note created', 'It lives on the Knowledge layer and is explicitly marked Manual.');
+      if (workspaceProjectName) onNotesChanged?.();
+      toast('Manual note created', 'Saved to this Board and synced with Notes.');
       return id;
     },
-    [recordHistory, toast, workspaceProjectName],
+    [onNotesChanged, recordHistory, setNodes, toast, workspaceProjectName],
   );
 
   const getSelectionAnchor = useCallback(() => {
@@ -1486,6 +1716,11 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         deleteEdges(selectedEdges.map((edge) => edge.id));
         return;
       }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedNodes.length === 1 && selectedNodes[0].data.kind === 'note') {
+        event.preventDefault();
+        void deleteNote(selectedNodes[0].id);
+        return;
+      }
       if (event.key === 'Escape') {
         setActiveTool('select');
         setLinkSource(null);
@@ -1494,7 +1729,7 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [clearSelection, deleteEdges, redo, selectedEdges, toast, undo]);
+  }, [clearSelection, deleteEdges, deleteNote, redo, selectedEdges, selectedNodes, toast, undo]);
 
   useEffect(() => {
     if (!focusNodeId) {
@@ -1502,18 +1737,19 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
       return;
     }
     const requestKey = `${focusRequestId}:${workspaceLoadVersion}:${focusNodeId}`;
-    const node = nodesRef.current.find((item) => item.id === focusNodeId);
+    const node = findBoardNodeByTargetId(nodesRef.current, focusNodeId);
     if (!node) return;
     if (appliedFocusKey.current === requestKey) return;
 
     if (!node.selected) {
-      setNodes((current) => current.map((item) => ({ ...item, selected: item.id === focusNodeId })));
+      setNodes((current) => current.map((item) => ({ ...item, selected: item.id === node.id })));
     }
     if (!flowReady || !canvasSizeReady || !instanceRef.current) return;
 
     appliedFocusKey.current = requestKey;
-    const width = node.measured?.width ?? 300;
-    const height = node.measured?.height ?? 130;
+    const defaults = defaultNodeDimensions(node);
+    const width = node.measured?.width ?? defaults.width;
+    const height = node.measured?.height ?? defaults.height;
     instanceRef.current.setCenter(node.position.x + width / 2, node.position.y + height / 2, {
       zoom: compact ? 0.85 : 1,
       duration: 450,
@@ -1667,20 +1903,20 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         defaultEdgeOptions={{ type: 'smart' }}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={26} size={1} color="#282725" />
+        <Background variant={BackgroundVariant.Dots} gap={24} size={2} color="var(--obs-dot-grid, rgba(255, 255, 255, 0.115))" />
         <MiniMap
           className="aura-minimap"
           pannable
           zoomable
           nodeColor={(node) => {
             const accent = (node.data as AuraFlowNode['data']).accent;
-            if (accent === 'purple') return '#aaa49a';
-            if (accent === 'amber') return '#c1b49f';
-            if (accent === 'green') return '#829d8f';
-            if (accent === 'cyan') return '#aaa49a';
-            return '#85827c';
+            if (accent === 'purple') return '#818CF8';
+            if (accent === 'amber') return '#FBBF24';
+            if (accent === 'green') return '#34D399';
+            if (accent === 'cyan') return '#818CF8';
+            return '#71717A';
           }}
-          maskColor="rgba(16, 17, 19, .72)"
+          maskColor="rgba(7, 8, 11, 0.72)"
         />
       </ReactFlow>
 
@@ -1702,6 +1938,9 @@ export function BoardCanvas({ compact = false, boardKey = 'stateful', seedNodes,
         }}
         onAutoLayout={autoLayout}
         onFitView={() => instanceRef.current?.fitView({ padding: compact ? 0.2 : 0.12, duration: 450 })}
+        hasPromptTrays={hasPromptTrays}
+        allPromptsExpanded={allPromptsExpanded}
+        onToggleAllPrompts={toggleAllPrompts}
         onUndo={() => { if (undo()) toast('Undone'); }}
         onRedo={() => { if (redo()) toast('Redone'); }}
         canUndo={canUndo}

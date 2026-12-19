@@ -8,6 +8,7 @@ from app.api.schemas import (
     ModelInfoResponse,
     ModelProbeRequest,
     ModelProbeResponse,
+    ProviderDiagnosticResponse,
     ProviderInfoResponse,
 )
 from app.models.discovery import model_discovery_service, public_provider_base_url
@@ -54,6 +55,17 @@ def _build_catalog_response(catalog: ModelCatalogResponse, router_instance: Mode
                     for m in p.models
                 ],
                 privacy_status=p.privacy_status,
+                diagnostic=(
+                    ProviderDiagnosticResponse(
+                        failure_kind=p.diagnostic.failure_kind,
+                        category=p.diagnostic.category,
+                        status_code=p.diagnostic.status_code,
+                        transport_error_type=p.diagnostic.transport_error_type,
+                        message=p.diagnostic.message,
+                    )
+                    if p.diagnostic is not None
+                    else None
+                ),
             )
             for p in catalog.providers
         ]
@@ -69,7 +81,7 @@ async def get_models(
     Strictly sanitizes internal credentials: never exposes API keys or headers.
     Uses a single discovery snapshot to populate the response and register providers.
     """
-    catalog = await model_discovery_service.discover_all()
+    catalog = await model_discovery_service.discover_all(force_refresh=False)
     await model_discovery_service.register_discovered_providers(router_instance, catalog=catalog)
     return _build_catalog_response(catalog, router_instance)
 
@@ -97,6 +109,6 @@ async def refresh_models(
     Manually re-trigger provider detection and register newly available providers.
     Executes a single discovery snapshot without redundant probes.
     """
-    catalog = await model_discovery_service.discover_all()
+    catalog = await model_discovery_service.discover_all(force_refresh=True)
     await model_discovery_service.register_discovered_providers(router_instance, catalog=catalog)
     return _build_catalog_response(catalog, router_instance)

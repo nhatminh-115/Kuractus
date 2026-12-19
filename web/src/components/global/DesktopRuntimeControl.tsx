@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { toDesktopDroppedFile, type DesktopDroppedFilePayload } from '../../lib/desktopDrop';
 import { migrateDesktopLibrary } from '../../lib/localFiles';
 import { api, setApiToken } from '../../services/api';
-import type { ModelCatalog } from '../../types';
+import type { ModelCatalog, ProviderDiagnostic } from '../../types';
 import { friendlyModelName } from '../../lib/modelName';
 import { CustomSelect } from '../ui/CustomSelect';
 
@@ -63,6 +63,7 @@ interface DesktopAutomationEventState {
 interface DesktopRuntimeControlProps {
   runEvents?: DesktopRunEventState[];
   automationRuns?: DesktopAutomationEventState[];
+  initialPhase?: RuntimePhase | null;
   settingsRequest?: number;
   providerSettingsRequest?: number;
   onModelsChanged?: (catalog: ModelCatalog) => void;
@@ -82,7 +83,16 @@ const providerPresets: Record<Exclude<ProviderType, 'unconfigured' | 'mock'>, { 
   local: { label: 'Local model', name: 'Local model', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-default' },
 };
 
-export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onBackupRestored, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
+function formatProviderDiscoveryError(diagnostic?: ProviderDiagnostic | null): string {
+  if (!diagnostic?.message) {
+    return 'Could not connect to this provider. Check the API key and endpoint; your workspace data is unchanged.';
+  }
+  const baseMessage = diagnostic.message.replace(/\.$/, '');
+  const transportSuffix = diagnostic.transport_error_type ? ` (${diagnostic.transport_error_type})` : '';
+  return `${baseMessage}${transportSuffix}. Your workspace data is unchanged.`;
+}
+
+export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], initialPhase = null, settingsRequest = 0, providerSettingsRequest = 0, onModelsChanged, onRuntimePhaseChange, onBackupRestored, onDroppedFiles, onDropError }: DesktopRuntimeControlProps) {
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
   const [bridgeUnavailable, setBridgeUnavailable] = useState(false);
   const [open, setOpen] = useState(false);
@@ -494,7 +504,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
         providerType: provider,
         baseUrl: targetBaseUrl,
         model: targetModel,
-        providerApiKey: providerKey || null,
+        providerApiKey: providerKey.trim() || null,
         activate,
       });
       setSnapshot(next);
@@ -566,10 +576,11 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
       const nextCatalog = await api.refreshModels();
       setModelCatalog(nextCatalog);
       onModelsChanged?.(nextCatalog);
-      const connected = nextCatalog.providers.find((item) => item.id === provider && item.available);
+      const providerEntry = nextCatalog.providers.find((item) => item.id === provider);
+      const connected = providerEntry?.available ? providerEntry : undefined;
       if (!connected?.models.length) {
         setProviderConnectionStatus(null);
-        setError('Could not connect to this provider. Check the API key and endpoint; your workspace data is unchanged.');
+        setError(formatProviderDiscoveryError(providerEntry?.diagnostic));
         return;
       }
       const nextChoice = `${provider}:${connected.models[0].id}`;
@@ -599,7 +610,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
     } finally { setBusy(false); }
   };
 
-  const phase = bridgeUnavailable ? 'reconnecting' : snapshot?.phase ?? 'starting';
+  const phase = bridgeUnavailable ? 'reconnecting' : snapshot?.phase ?? initialPhase ?? 'starting';
   const phaseLabel = phase === 'ready' ? 'Connected' : phase === 'starting' ? 'Starting' : phase === 'stopping' ? 'Stopping' : phase === 'reconnecting' ? 'Reconnecting' : phase === 'degraded' ? 'Degraded' : phase === 'error' ? 'Needs attention' : 'Stopped';
   const StatusIcon = ['error', 'degraded', 'reconnecting'].includes(phase) ? CircleAlert : phase === 'ready' ? Activity : Database;
   const restartRuntime = !snapshot?.legacyDataDetected && ['ready', 'reconnecting', 'degraded'].includes(phase);
@@ -690,7 +701,7 @@ export function DesktopRuntimeControl({ runEvents = [], automationRuns = [], set
                   <label className="desktop-field"><span>Name</span><input value={providerName} onChange={(event) => setProviderName(event.target.value)} placeholder={providerPresets[provider].name} autoComplete="off" /></label>
                   <label className="desktop-field"><span>{provider === 'local' ? 'Local API endpoint' : 'API endpoint'}</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={providerPresets[provider].baseUrl} autoComplete="url" /></label>
                   {provider !== 'local' ? <label className="desktop-field"><span>API key {snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? '· saved key available' : ''}</span><input type="password" value={providerKey} onChange={(event) => setProviderKey(event.target.value)} placeholder={snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? 'Leave blank to keep the saved key' : `Paste your ${providerPresets[provider].label} API key`} autoComplete="new-password" /></label> : <p className="desktop-prerequisite">Local providers do not need a cloud API key. Start Ollama or LM Studio first.</p>}
-                  <div className="desktop-api-connections__actions"><button className="secondary-button" type="button" disabled={busy || !providerName.trim()} onClick={() => void saveProviderConnection(false)}>Save provider</button><button className="primary-soft-button" type="button" disabled={busy || (provider !== 'local' && !providerKey && !snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey)} onClick={() => void connectAndDiscover()}>{busy ? 'Connecting…' : 'Connect and discover models'}</button></div>
+                  <div className="desktop-api-connections__actions"><button className="secondary-button" type="button" disabled={busy || !providerName.trim()} onClick={() => void saveProviderConnection(false)}>Save provider</button><button className="primary-soft-button" type="button" disabled={busy || (provider !== 'local' && !providerKey.trim() && !snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey)} onClick={() => void connectAndDiscover()}>{busy ? 'Connecting…' : 'Connect and discover models'}</button></div>
                   {snapshot?.providerConnections?.find((item) => item.id === connectionId)?.hasApiKey ? <button className="desktop-text-button" type="button" disabled={busy} onClick={() => void forgetSelectedApiKey()}>Remove saved API key</button> : null}
                   {modelCatalog.providers.find((item) => item.id === provider && item.available)?.models.length ? <div className="desktop-provider-model-actions">
                     <CustomSelect ariaLabel="Provider model" label="Available models" value={selectedProviderModel || `${provider}:${modelCatalog.providers.find((item) => item.id === provider)?.models[0]?.id ?? ''}`} options={modelCatalog.providers.find((item) => item.id === provider)!.models.map((item) => ({ value: `${provider}:${item.id}`, label: friendlyModelName(item.label || item.id) }))} onChange={(value) => { setSelectedProviderModel(value); setModel(value.slice(`${provider}:`.length)); }} />

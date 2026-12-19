@@ -7,8 +7,8 @@
   display: grid;
   gap: 0;
   padding: 7px;
-  border-color: rgba(228, 226, 223, .13);
-  background: #1d1b19;
+  border-color: var(--obs-border-elevated, rgba(255, 255, 255, 0.12));
+  background: var(--obs-elevated, #141821);
 }
 
 .chat-composer__input-row {
@@ -33,10 +33,10 @@
   line-height: 1.5;
 }
 
-.chat-composer__input-row textarea::placeholder { color: #a49d93; }
+.chat-composer__input-row textarea::placeholder { color: var(--obs-text-muted, #71717A); }
 .chat-composer__input-row .composer-attach,
 .chat-composer__input-row .send-button { width: 36px; height: 36px; flex: 0 0 36px; }
-.chat-composer__input-row .composer-attach { color: #c5bfb6; }
+.chat-composer__input-row .composer-attach { color: var(--obs-text-secondary, #A1A1AA); }
 
 .chat-composer__toolbar {
   min-width: 0;
@@ -45,7 +45,7 @@
   align-items: center;
   gap: 8px;
   padding-top: 7px;
-  border-top: 1px solid rgba(228, 226, 223, .09);
+  border-top: 1px solid var(--obs-border, rgba(255, 255, 255, 0.08));
 }
 
 .chat-composer__tools,
@@ -60,36 +60,36 @@
   align-items: center;
   gap: 6px;
   padding: 0 8px;
-  border: 1px solid rgba(228, 226, 223, .11);
+  border: 1px solid var(--obs-border, rgba(255, 255, 255, 0.08));
   border-radius: 8px;
-  background: rgba(255, 255, 255, .025);
+  background: rgba(255, 255, 255, .03);
   box-shadow: none;
-  color: #e2ddd5;
+  color: var(--obs-text-body, #E4E4E7);
   font: 500 11px/1.2 var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
 }
 
 .chat-composer__toolbar :is(.composer-tool, .aura-menu-select__trigger):hover,
-.chat-composer__toolbar button[aria-expanded='true'] { background: #302c27; border-color: rgba(228, 226, 223, .26); }
-.composer-tool svg, .aura-menu-select__icon { flex: none; color: #bcb4a8; }
-.composer-tool small { color: #cfc6b8; font-size: 10px; }
+.chat-composer__toolbar button[aria-expanded='true'] { background: var(--obs-accent-glow, rgba(129, 140, 248, 0.16)); border-color: var(--obs-accent-ring, rgba(129, 140, 248, 0.52)); }
+.composer-tool svg, .aura-menu-select__icon { flex: none; color: var(--obs-text-secondary, #A1A1AA); }
+.composer-tool small { color: var(--obs-text-secondary, #A1A1AA); font-size: 10px; }
 .composer-tool--provider { flex: none; }
 .chat-composer__toolbar .composer-model-select { width: clamp(104px, 24cqw, 192px); }
 .chat-composer__toolbar .composer-reasoning-select { width: clamp(78px, 20cqw, 138px); }
-.chat-composer__toolbar .aura-menu-select__caption { color: #aaa399; }
+.chat-composer__toolbar .aura-menu-select__caption { color: var(--obs-text-muted, #71717A); }
 .aura-menu-select__icon { display: none; }
-.composer-constraint-warning { margin: 7px 4px 1px; color: #e2bfb1; font-size: 11px; }
+.composer-constraint-warning { margin: 7px 4px 1px; color: var(--obs-amber, #FBBF24); font-size: 11px; }
 
 .anchored-popover {
   position: fixed;
   z-index: 350;
   overflow: auto;
-  border: 1px solid rgba(228, 226, 223, .16);
+  border: 1px solid var(--obs-border-elevated, rgba(255, 255, 255, 0.12));
   border-radius: 12px;
-  background: #24211e;
-  color: #ede9e2;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, .34);
+  background: var(--obs-elevated, #141821);
+  color: var(--obs-text-body, #E4E4E7);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .45);
   overscroll-behavior: contain;
 }
 
@@ -114,12 +114,12 @@
 .composer-context-popover .ai-context-panel__head { align-items: center; padding: 7px 10px 7px 12px; }
 .composer-context-popover .ai-context-panel__head strong { font-size: 13px; }
 .composer-context-popover .ai-context-summary { gap: 8px; padding: 6px 12px; }
-.composer-context-popover .ai-context-summary :is(span, strong) { font-size: 11px; color: #c7bfb3; }
+.composer-context-popover .ai-context-summary :is(span, strong) { font-size: 11px; color: var(--obs-text-secondary, #A1A1AA); }
 .composer-context-popover .ai-context-items { padding: 4px 7px; }
-.composer-context-popover .ai-context-empty { margin: 4px 5px; color: #c7bfb3; font-size: 12px; }
+.composer-context-popover .ai-context-empty { margin: 4px 5px; color: var(--obs-text-secondary, #A1A1AA); font-size: 12px; }
 .composer-context-popover .ai-context-item { min-height: 38px; gap: 5px; padding: 4px; }
 .composer-context-popover .ai-context-panel__foot { padding: 7px 12px 9px; }
-.composer-context-popover .ai-context-panel__foot small { display: block; color: #aaa297; font-size: 10.5px; line-height: 1.45; }
+.composer-context-popover .ai-context-panel__foot small { display: block; color: var(--obs-text-muted, #71717A); font-size: 10.5px; line-height: 1.45; }
 
 @container composer (width <= 604px) {
   .composer-tool--provider .composer-tool__label,

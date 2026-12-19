@@ -33,6 +33,8 @@ import { ResponseProvenance } from './ResponseProvenance';
 import { CustomSelect } from '../ui/CustomSelect';
 import { AnchoredPopover } from '../ui/AnchoredPopover';
 import { friendlyModelName } from '../../lib/modelName';
+import { mapRunEventsToExecutionSteps } from '../../lib/executionEvents';
+import { api } from '../../services/api';
 import type { LibraryItem } from '../../data/workspaceData';
 import { RichMessage } from './rich/RichMessage';
 
@@ -63,6 +65,7 @@ export interface ChatPaneProps {
   onLoadOlderContext?: () => Promise<void>;
   onRetryContext?: () => void;
   focusedMessageId?: string | null;
+  focusMessageRequestId?: number;
   onMessageFocus?: (message: ChatMessage) => void;
   onInspectMessage?: (message: ChatMessage) => void;
   onBranchFromMessage?: (message: ChatMessage) => void;
@@ -139,6 +142,7 @@ export function ChatPane({
   onLoadOlderContext,
   onRetryContext,
   focusedMessageId,
+  focusMessageRequestId = 0,
   onMessageFocus,
   onInspectMessage,
   onBranchFromMessage,
@@ -166,6 +170,62 @@ export function ChatPane({
   onConnectProvider,
 }: ChatPaneProps) {
   const [openExecution, setOpenExecution] = useState<OpenExecution | null>(null);
+  const executionLoadSeq = useRef(0);
+  const closeExecution = useCallback(() => {
+    executionLoadSeq.current += 1;
+    setOpenExecution(null);
+  }, []);
+  const openMessageExecution = useCallback(async (message: ChatMessage) => {
+    const title = message.executionLabel ?? 'Execution';
+    if (message.execution && message.execution.length > 0) {
+      executionLoadSeq.current += 1;
+      setOpenExecution({ title, steps: message.execution });
+      return;
+    }
+    if (!message.runId) return;
+    const loadSeq = executionLoadSeq.current + 1;
+    executionLoadSeq.current = loadSeq;
+    setOpenExecution({
+      title,
+      steps: [{
+        id: 'loading-steps',
+        label: 'Loading execution steps',
+        detail: 'Fetching saved run trace…',
+        status: 'running',
+      }],
+    });
+    try {
+      const detail = await api.fetchRunDetails(message.runId);
+      if (executionLoadSeq.current !== loadSeq) return;
+      const events = detail?.events ?? [];
+      const steps: ExecutionStep[] = events.length > 0
+        ? mapRunEventsToExecutionSteps(events)
+        : [{
+            id: 'step-terminal',
+            label: message.status === 'Failed' ? 'Run failed' : message.status === 'Cancelled' ? 'Run cancelled' : 'Run completed',
+            detail: detail?.error_message ?? 'No execution events recorded',
+            status: message.status === 'Failed' ? 'failed' : 'done',
+          }];
+      onMessagesChange((items) => items.map((item) => (
+        (message.id && item.id === message.id)
+        || (item.runId && item.runId === message.runId && item.role === 'assistant')
+          ? { ...item, execution: steps }
+          : item
+      )));
+      setOpenExecution({ title, steps });
+    } catch (error) {
+      if (executionLoadSeq.current !== loadSeq) return;
+      setOpenExecution({
+        title,
+        steps: [{
+          id: 'execution-load-error',
+          label: 'Could not load execution steps',
+          detail: error instanceof Error ? error.message : 'Saved run trace is unavailable.',
+          status: 'failed',
+        }],
+      });
+    }
+  }, [onMessagesChange]);
   const [openArtifact, setOpenArtifact] = useState<{ sessionId: string; artifact: ArtifactRef } | null>(null);
   const inspectArtifact = useCallback((artifact: ArtifactRef) => {
     if (sessionId) setOpenArtifact({ sessionId, artifact });
@@ -285,8 +345,8 @@ export function ChatPane({
 
   useEffect(() => {
     if (!focusedMessageId) return;
-    messageRefs.current[focusedMessageId]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [focusedMessageId, messages.length]);
+    messageRefs.current[focusedMessageId]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [focusedMessageId, focusMessageRequestId, messages]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -481,13 +541,13 @@ export function ChatPane({
                 {message.contextObjectIds?.length ? <span>{message.contextObjectIds.length} selected context object{message.contextObjectIds.length === 1 ? '' : 's'}</span> : null}
                 {message.role === 'assistant' ? (
                   <div className="chat-message__footer">
-                    {message.executionLabel && message.execution ? (
+                    {message.executionLabel && (message.execution?.length || message.runId) ? (
                       <button
                         className="execution-chip"
                         type="button"
                         onClick={(event) => {
                           event.stopPropagation();
-                          setOpenExecution({ title: message.executionLabel ?? 'Execution', steps: message.execution ?? [] });
+                          void openMessageExecution(message);
                         }}
                       >
                         {message.execution?.some((step) => step.status === 'running') ? <span className="running-dot" /> : <Sparkles size={12} />}
@@ -648,7 +708,7 @@ export function ChatPane({
         </div>
       </div>
 
-      {openExecution ? <ExecutionSidecar title={openExecution.title} steps={openExecution.steps} onClose={() => setOpenExecution(null)} /> : null}
+      {openExecution ? <ExecutionSidecar title={openExecution.title} steps={openExecution.steps} onClose={closeExecution} /> : null}
       {openArtifact && openArtifact.sessionId === sessionId ? (
         <Suspense fallback={<aside className="artifact-preview" role="status"><p>Loading artifact…</p></aside>}>
           <ArtifactPreview key={sessionId + '/' + openArtifact.artifact.id} requested={openArtifact.artifact} sessionId={sessionId} onClose={closeArtifact} />

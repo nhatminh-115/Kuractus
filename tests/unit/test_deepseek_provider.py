@@ -1,4 +1,5 @@
 import json
+import ssl
 
 import httpx
 import pytest
@@ -7,10 +8,11 @@ from pydantic import SecretStr
 from app.core.errors import PrivacyBoundaryViolation, ProviderError
 from app.core.logging import mask_sensitive_data
 from app.core.settings import settings
+from app.models.anthropic_provider import AnthropicModelProvider
 from app.models.base import ChatMessage, ModelRequest, RoutingContext, ToolCallRequest, ToolDefinition
 from app.models.discovery import ModelCatalogResponse, ModelDiscoveryService
 from app.models.openai_provider import OpenAICompatibleProvider
-from app.models.provider_diagnostics import sanitize_model_invocation
+from app.models.provider_diagnostics import is_tls_verification_error, sanitize_model_invocation
 from app.models.router import ModelRouter
 
 
@@ -204,3 +206,127 @@ async def test_deepseek_discovers_reported_models_and_registers_capabilities(mon
         router.select_model_for_task(RoutingContext(
             explicit_model_override="deepseek:deepseek-v4-pro", privacy_requirement="local_only",
         ))
+
+
+async def test_openai_compatible_provider_strips_api_key_and_rejects_blank_deepseek_key(monkeypatch):
+    seen_headers = []
+
+    async def api(request):
+        seen_headers.append(request.headers["authorization"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Trimmed ok"}}]})
+
+    padded = OpenAICompatibleProvider(
+        provider_name="deepseek",
+        api_key=f"  {KEY} \n",
+        transport=httpx.MockTransport(api),
+    )
+    assert padded._api_key == KEY
+    result = await padded.generate(ModelRequest(messages=[]))
+    assert result.content == "Trimmed ok"
+    assert seen_headers == [f"Bearer {KEY}"]
+
+    blank = OpenAICompatibleProvider(
+        provider_name="deepseek",
+        api_key="   \t ",
+        transport=httpx.MockTransport(api),
+    )
+    assert blank._api_key == "dummy-key"
+    with pytest.raises(ProviderError, match="not configured") as exc_info:
+        await blank.generate(ModelRequest(messages=[]))
+    assert exc_info.value.details["failure_kind"] == "configuration"
+
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "  sk-openai-padded  ")
+    from_settings = OpenAICompatibleProvider(provider_name="openai")
+    assert from_settings._api_key == "sk-openai-padded"
+
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "   ")
+    blank_settings = OpenAICompatibleProvider(provider_name="openai")
+    assert blank_settings._api_key == "dummy-key"
+
+
+def test_is_tls_verification_error_detects_ssl_verification_chains_safely():
+    tls_cause = ssl.SSLCertVerificationError(1, "self-signed certificate in certificate chain")
+    connect_err = httpx.ConnectError("ConnectError wrapping TLS")
+    connect_err.__cause__ = tls_cause
+    assert is_tls_verification_error(connect_err) is True
+
+    generic_ssl = ssl.SSLError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    outer = RuntimeError("wrapper")
+    outer.__context__ = generic_ssl
+    assert is_tls_verification_error(outer) is True
+
+    non_tls = httpx.ConnectError("Connection refused")
+    non_tls.__cause__ = OSError("Connection refused")
+    assert is_tls_verification_error(non_tls) is False
+
+    # Cycle-safe and bounded at 8 hops.
+    cyc_a = RuntimeError("a")
+    cyc_b = RuntimeError("b")
+    cyc_a.__cause__ = cyc_b
+    cyc_b.__cause__ = cyc_a
+    assert is_tls_verification_error(cyc_a) is False
+
+    head = RuntimeError("hop-0")
+    curr = head
+    for idx in range(1, 10):
+        nxt = RuntimeError(f"hop-{idx}")
+        curr.__cause__ = nxt
+        curr = nxt
+    curr.__cause__ = tls_cause
+    assert is_tls_verification_error(head) is False
+
+
+async def test_deepseek_tls_verification_error_is_not_retried_and_leaks_nothing():
+    attempts = 0
+    raw_tls_secret = f"{KEY} CN=internal-proxy.corp self-signed certificate"
+
+    async def api(request):
+        nonlocal attempts
+        attempts += 1
+        err = httpx.ConnectError(raw_tls_secret, request=request)
+        err.__cause__ = ssl.SSLCertVerificationError(1, raw_tls_secret)
+        raise err
+
+    with pytest.raises(ProviderError) as failure:
+        await deepseek(api).generate(ModelRequest(messages=[]))
+
+    assert attempts == 1
+    assert KEY not in str(failure.value)
+    assert "internal-proxy.corp" not in str(failure.value)
+    diagnostic = sanitize_model_invocation(failure.value.details)
+    assert diagnostic["failure_kind"] == "tls_verification"
+    assert diagnostic["category"] == "tls_verification"
+    assert diagnostic["retry_count"] == 0
+    assert diagnostic["transport_error_type"] == "ConnectError"
+    assert "TLS certificate verification failed" in diagnostic["message"]
+    assert "internal-proxy.corp" not in json.dumps(diagnostic)
+
+
+async def test_anthropic_tls_verification_error_surfaces_allowlisted_diagnostic(monkeypatch):
+    raw_tls_secret = "sk-ant-secret CN=corp-proxy"
+
+    class FailingClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, *_args, **_kwargs):
+            err = httpx.ConnectError(raw_tls_secret)
+            err.__cause__ = ssl.SSLCertVerificationError(1, raw_tls_secret)
+            raise err
+
+    monkeypatch.setattr("app.models.anthropic_provider.httpx.AsyncClient", FailingClient)
+    provider = AnthropicModelProvider(api_key="test-anthropic-key")
+
+    with pytest.raises(ProviderError) as failure:
+        await provider.generate(ModelRequest(messages=[]))
+
+    assert "TLS certificate verification failed" in str(failure.value)
+    assert raw_tls_secret not in str(failure.value)
+    assert failure.value.details["failure_kind"] == "tls_verification"
+    assert failure.value.details["transport_error_type"] == "ConnectError"

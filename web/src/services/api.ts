@@ -509,7 +509,7 @@ export const api = {
     };
   },
 
-  async createWorkspaceNote(input: Omit<WorkspaceNoteRecord, 'id' | 'created_at' | 'updated_at' | 'revision'>): Promise<WorkspaceNoteRecord> {
+  async createWorkspaceNote(input: Omit<WorkspaceNoteRecord, 'id' | 'created_at' | 'updated_at' | 'revision'> & { id?: string }): Promise<WorkspaceNoteRecord> {
     return handleResponse(await apiFetch(`${BASE_URL}/v1/workspace/notes`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),

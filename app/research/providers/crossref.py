@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from app.core.settings import settings
+from app.core.tls import default_ssl_context
 from app.research.cache import research_cache
 from app.research.dedup import compute_canonical_id, extract_doi
 from app.research.models import ResearchSource, SourceStatus
@@ -35,7 +36,9 @@ class CrossrefResearchProvider(ResearchSourceProvider):
         while retries <= self.max_retries:
             try:
                 async with httpx.AsyncClient(
-                    timeout=self.timeout_seconds, follow_redirects=False, verify=True
+                    timeout=self.timeout_seconds,
+                    follow_redirects=False,
+                    verify=default_ssl_context(),
                 ) as client:
                     response = await client.get(url, params=params, headers={
                         "Accept": "application/json",

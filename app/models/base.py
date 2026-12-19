@@ -119,7 +119,7 @@ class ModelRequest(BaseModel):
     messages: list[ChatMessage]
     tools: list[ToolDefinition] | None = None
     temperature: float = 0.0
-    max_tokens: int = 2048
+    max_tokens: int = 16384
     metadata: dict[str, Any] = Field(default_factory=dict)
     routing_context: RoutingContext | None = None
     selected_model: str | None = None

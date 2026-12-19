@@ -17,6 +17,7 @@ from app.api.dependencies import (
     get_trace_service,
 )
 from app.api.pagination import decode_timestamp_id_cursor, encode_timestamp_id_cursor, set_next_cursor_header
+from app.api.run_recovery import persist_run_messages
 from app.api.run_resume_lock import lock_run_resume
 from app.api.schemas import (
     RoutingConfirmationDecisionRequest,
@@ -254,10 +255,20 @@ async def decide_routing_confirmation(
             root_run.status = RunStatus.FAILED.value
             if provider_failure:
                 root_run.error_message = MODEL_PROVIDER_FAILURE_STORAGE_MESSAGE
+                failure_response = MODEL_PROVIDER_FAILURE_MESSAGE
             elif isinstance(exc, AuraError):
                 root_run.error_message = str(exc)
+                failure_response = exc.message
             else:
                 root_run.error_message = INTERNAL_EXECUTION_FAILURE_STORAGE_MESSAGE
+                failure_response = "The run failed while resuming after routing confirmation."
+            root_run.final_response = failure_response
+            await persist_run_messages(
+                db,
+                root_run,
+                failure_response,
+                assistant_status=RunStatus.FAILED.value,
+            )
             await db.commit()
             await trace_service.record_event(
                 run_id=root_run.id,

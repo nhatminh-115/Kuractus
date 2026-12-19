@@ -15,6 +15,7 @@ export interface ExecutionConstraints {
 export type AuraNodeKind =
   | 'user'
   | 'answer'
+  | 'turn'
   | 'note'
   | 'bridge'
   | 'merge'
@@ -23,6 +24,14 @@ export type AuraNodeKind =
   | 'file'
   | 'code-result'
   | 'execution';
+
+export type StackedTurnRunStatus = 'running' | 'waiting_approval' | 'failed' | 'completed';
+
+export interface StackedTurnSourceItem {
+  label: string;
+  detail?: string;
+  url?: string;
+}
 
 export type LayerKey = 'conversation' | 'knowledge' | 'execution';
 
@@ -34,6 +43,12 @@ export interface ExecutionStep {
   details?: Array<{ label: string; value: string }>;
   children?: ExecutionStep[];
   payload?: Record<string, any>;
+}
+
+export interface StackedTurnTablePlaceholder {
+  title: string;
+  columns: string[];
+  rowCount: number;
 }
 
 export interface AuraNodeData extends Record<string, unknown> {
@@ -51,6 +66,7 @@ export interface AuraNodeData extends Record<string, unknown> {
   chip?: string;
   running?: boolean;
   messageId?: string;
+  userMessageId?: string;
   workspaceObjectType?: string;
   workspaceCreatedBy?: string;
   workspaceMetadata?: Record<string, unknown>;
@@ -59,6 +75,23 @@ export interface AuraNodeData extends Record<string, unknown> {
   layer: LayerKey;
   from?: string;
   to?: string;
+  userPrompt?: string;
+  userTitle?: string;
+  userExpanded?: boolean;
+  userObjectId?: string;
+  assistantObjectId?: string;
+  mergedSourceIds?: string[];
+  modelLabel?: string;
+  checkpointLabel?: string;
+  runId?: string;
+  runStatus?: StackedTurnRunStatus;
+  runStatusDetail?: string;
+  codeSnippet?: string | null;
+  tablePlaceholders?: StackedTurnTablePlaceholder[];
+  turnSources?: StackedTurnSourceItem[];
+  executionStepsCount?: number;
+  hasParentTurn?: boolean;
+  hasChildTurn?: boolean;
   bridgeOptions?: {
     conclusions: boolean;
     observations: boolean;
@@ -80,7 +113,14 @@ export interface AuraNodeData extends Record<string, unknown> {
   execution?: ExecutionStep[];
   onCycleDensity?: (id: string) => void;
   onBranch?: (id: string) => void;
+  onToggleUserPrompt?: (id: string) => void;
+  onInspectTurn?: (id: string) => void;
+  onOpenExecutionSteps?: (id: string) => void;
+  onOpenTurnInChat?: (id: string) => void;
   onChangeBody?: (id: string, body: string) => void;
+  onChangeTitle?: (id: string, title: string) => void;
+  onDeleteNote?: (id: string) => void;
+  onOpenNoteInNotes?: (id: string) => void;
   onRetryWorkspaceSave?: (id: string) => void;
   onSetPrivacyPolicy?: (id: string, policy: RoutingPrivacy | null) => void;
   onBridgeApply?: (id: string) => void;
@@ -96,6 +136,7 @@ export interface AuraNodeData extends Record<string, unknown> {
 export type AuraFlowNode = Node<AuraNodeData>;
 export type AuraFlowEdge = Edge<{
   edgeKind?: 'reply' | 'context' | 'semantic' | 'execution';
+  activePath?: boolean;
   workspaceCreatedBy?: string;
   relationType?: string;
   edgeFamily?: WorkspaceEdge['edge_family'];
@@ -223,6 +264,14 @@ export interface ModelInfo {
   structured_output_support?: boolean | null;
 }
 
+export interface ProviderDiagnostic {
+  failure_kind: string;
+  category: string;
+  status_code?: number | null;
+  transport_error_type?: string | null;
+  message: string;
+}
+
 export interface ProviderInfo {
   id: string;
   label: string;
@@ -231,6 +280,7 @@ export interface ProviderInfo {
   base_url: string;
   models: ModelInfo[];
   privacy_status: PrivacyStatus;
+  diagnostic?: ProviderDiagnostic | null;
 }
 
 export interface ModelCatalog {
@@ -272,6 +322,8 @@ export interface SessionExecutionState {
 
 export interface SessionMessage extends ChatMessage {
   run_id?: string;
+  run_status?: string | null;
+  execution_step_count?: number | null;
   context_manifest?: CompiledContextManifest;
   routing_provenance?: {
     provider?: string;

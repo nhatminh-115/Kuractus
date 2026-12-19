@@ -20,6 +20,7 @@ const MAX_DIRECTORY_ENTRIES: usize = 2_000;
 const MAX_DROPPED_FILES: usize = 5;
 const MAX_DROPPED_TOTAL_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_PENDING_DROP_BATCHES: usize = 8;
+const MAX_EXPORT_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct PendingDesktopDrop(Mutex<VecDeque<Vec<PathBuf>>>);
@@ -908,6 +909,70 @@ pub async fn desktop_read_folder_file(
     })
 }
 
+fn export_artifact_to_path(target: &Path, content: &str) -> Result<(), String> {
+    if content.len() > MAX_EXPORT_BYTES {
+        return Err("Artifact content exceeds the 10 MB desktop export limit.".into());
+    }
+    let raw = target.to_string_lossy();
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return Err("Choose a valid file path to save this artifact.".into());
+    }
+    if !target.is_absolute() {
+        return Err("Artifact export path must be an absolute file path.".into());
+    }
+    if let Ok(meta) = fs::symlink_metadata(target) {
+        if meta.is_dir() {
+            return Err("Choose a file name rather than a folder.".into());
+        }
+        if meta.file_type().is_symlink() {
+            return Err("Kuractus cannot overwrite symbolic links.".into());
+        }
+    }
+    if target.file_name().is_none() {
+        return Err("Choose a valid file name to save this artifact.".into());
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Selected export path has no parent folder.".to_owned())?;
+    if !parent.is_dir() {
+        return Err("The selected destination folder does not exist.".into());
+    }
+
+    let temporary = parent.join(format!(".kuractus-export-{}.tmp", Uuid::new_v4().simple()));
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Could not write artifact file: {error}"));
+    }
+    if let Err(error) = fs::rename(&temporary, target) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Could not save artifact file: {error}"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn desktop_export_artifact(path: String, content: String) -> Result<(), String> {
+    let trimmed = path.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("Choose a valid file path to save this artifact.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        export_artifact_to_path(Path::new(&trimmed), &content)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1038,6 +1103,39 @@ mod tests {
         assert!(super::prepare_library_file(&root, &id, "missing.txt")
             .unwrap_err()
             .contains("missing"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn exports_utf8_artifact_atomically_and_validates_inputs() {
+        use std::path::Path;
+
+        let root = std::env::temp_dir().join(format!("kuractus-export-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("Báo cáo & So sánh.md");
+        super::export_artifact_to_path(&target, "# Kết quả\n\nNội dung tiếng Việt").unwrap();
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "# Kết quả\n\nNội dung tiếng Việt"
+        );
+
+        // Overwriting an existing file leaves no temporary files behind.
+        super::export_artifact_to_path(&target, "Updated content").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "Updated content");
+        let entries: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["Báo cáo & So sánh.md".to_owned()]);
+
+        assert!(super::export_artifact_to_path(Path::new(""), "x").is_err());
+        assert!(super::export_artifact_to_path(Path::new("relative.md"), "x").is_err());
+        assert!(super::export_artifact_to_path(&root, "x").is_err());
+        let oversized = "a".repeat(super::MAX_EXPORT_BYTES + 1);
+        assert!(super::export_artifact_to_path(&target, &oversized)
+            .unwrap_err()
+            .contains("limit"));
         fs::remove_dir_all(&root).unwrap();
     }
 }

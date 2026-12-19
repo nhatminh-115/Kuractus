@@ -9,6 +9,7 @@ import httpx
 
 from app.core.logging import logger
 from app.core.settings import settings
+from app.core.tls import default_ssl_context
 from app.research.cache import research_cache
 from app.research.dedup import extract_arxiv_id
 from app.research.document import FullTextStatus, document_fetcher
@@ -176,7 +177,11 @@ class ArxivResearchProvider(ResearchSourceProvider):
 
         for attempt in range(3):
             try:
-                async with httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=False) as client:
+                async with httpx.AsyncClient(
+                    timeout=self.timeout_seconds,
+                    follow_redirects=False,
+                    verify=default_ssl_context(),
+                ) as client:
                     resp = await client.get(self.API_URL, params=params, headers=headers)
                     if resp.status_code == 200:
                         return resp.text

@@ -194,6 +194,11 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       addDetail(details, 'Reserved output', formatTokens(payload.reserved_output_tokens));
       addDetail(details, 'Model context window', formatTokens(payload.context_window));
       break;
+    case 'context_compacted':
+      addDetail(details, 'Compacted messages', payload.compacted_messages);
+      addDetail(details, 'Before', formatTokens(payload.before_estimated_tokens));
+      addDetail(details, 'After', formatTokens(payload.after_estimated_tokens));
+      break;
     case 'model_called': {
       addDetail(details, 'Model round', payload.round);
       addDetail(details, 'Messages sent', payload.messages_count);
@@ -333,6 +338,14 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
       return humanize(payload.error_type) ?? 'Fallback was blocked by routing policy';
     case 'context_window_blocked':
       return 'Request exceeded the available model context window';
+    case 'context_compacted': {
+      const compacted = count(payload.compacted_messages);
+      const before = formatTokens(payload.before_estimated_tokens);
+      const after = formatTokens(payload.after_estimated_tokens);
+      const delta = [before, after].filter(Boolean).join(' -> ');
+      if (compacted !== undefined && delta) return `Compacted ${compacted} earlier messages · ${delta}`;
+      return delta ? `Compacted working context · ${delta}` : 'Compacted older working messages';
+    }
     case 'model_called': {
       const messages = count(payload.messages_count);
       const tools = count(payload.tools_count);
@@ -417,6 +430,7 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
       fallback_considered: 'Fallback route evaluated',
       fallback_blocked: 'Fallback route blocked',
       context_window_blocked: 'Context window check',
+      context_compacted: 'Working context compacted',
       model_called: 'Model request sent',
       model_response_received: 'Model response received',
       model_invocation: 'Provider diagnostics',
