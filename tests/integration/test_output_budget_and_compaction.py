@@ -106,7 +106,7 @@ async def test_output_token_budget_default_boost_and_small_window_clamp(async_cl
         else:
             meta.model_context_windows["mock-default"] = prev_model_win
 
-    # 3. Large-context DeepSeek (1M) thinking boosts to 32768, instant stays at 16384
+    # 3. Large-context DeepSeek (1M) thinking boosts to 131_072 (128k), instant stays at 65_536 (64k)
     seen_payloads = []
 
     async def fake_deepseek(request: httpx.Request):
@@ -136,7 +136,7 @@ async def test_output_token_budget_default_boost_and_small_window_clamp(async_cl
         "reasoning_override": "high",
     })
     assert resp_think.status_code == 200
-    assert seen_payloads[-1]["max_tokens"] == 32768
+    assert seen_payloads[-1]["max_tokens"] == 131_072
 
     resp_instant = await async_client.post("/v1/chat", json={
         "session_id": "budget-deepseek-instant",
@@ -145,7 +145,7 @@ async def test_output_token_budget_default_boost_and_small_window_clamp(async_cl
         "reasoning_override": "instant",
     })
     assert resp_instant.status_code == 200
-    assert seen_payloads[-1]["max_tokens"] == 16384
+    assert seen_payloads[-1]["max_tokens"] == 65_536
 
 
 @pytest.mark.asyncio
@@ -905,7 +905,7 @@ async def test_micro_compaction_batch_hysteresis_in_deepseek_tool_loop(
     # Threshold exceeded (1,500), yet total stale savings (~2,200) stays below min_savings (6,000) -> no micro-prune!
     monkeypatch.setattr(settings, "COMPACTION_MICRO_TOKEN_THRESHOLD", 1_500)
     monkeypatch.setattr(settings, "COMPACTION_MICRO_MIN_SAVINGS_TOKENS", 6_000)
-    monkeypatch.setattr(settings, "COMPACTION_SOFT_TOKEN_THRESHOLD", 120_000)
+    monkeypatch.setattr(settings, "COMPACTION_SOFT_TOKEN_THRESHOLD", 160_000)
 
     resp = await async_client.post("/v1/chat", json={
         "session_id": "hysteresis-skip-sess",
@@ -916,3 +916,98 @@ async def test_micro_compaction_batch_hysteresis_in_deepseek_tool_loop(
     assert resp.status_code == 200, resp.text
     events = (await async_client.get(f"/v1/runs/{resp.json()['run_id']}")).json()["events"]
     assert not [e for e in events if e["event_type"] == "context_compacted"]
+
+
+@pytest.mark.asyncio
+async def test_decoupled_compaction_reserve_prevents_premature_compaction_and_clamps_output(
+    async_client,
+    test_db_session,
+    monkeypatch,
+):
+    """128k request_max_tokens does NOT trigger Tier-2 compaction at 50k input, and clamps cleanly when window is tight."""
+    import json
+    from datetime import timedelta
+    from app.db.models import utc_now
+
+    seen_payloads: list[dict] = []
+
+    async def fake_deepseek_decoupled(request: httpx.Request):
+        body = json.loads(request.content)
+        seen_payloads.append(body)
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop",
+            "message": {"content": "Decoupled budget verified.", "reasoning_content": "ok"},
+        }]})
+
+    adapter = OpenAICompatibleProvider(
+        provider_name="deepseek", api_key="mock-key", transport=httpx.MockTransport(fake_deepseek_decoupled),
+    )
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek",
+        privacy_status="cloud",
+        default_model="deepseek-flash",
+        reasoning_support={"deepseek-flash": "max"},
+        tool_support={"deepseek-flash": "supported"},
+        model_context_windows={"deepseek-flash": 1_048_576},
+    ))
+
+    # Build a ~50k-token session: 50k + 16,384 reserve = ~66k << 160k trigger,
+    # whereas coupling with 131,072 max_tokens would have hit ~181k >= 160k!
+    start = utc_now() - timedelta(minutes=20)
+    sess_id = "decoupled-1m-50k-sess"
+    test_db_session.add(SessionModel(id=sess_id))
+    for i in range(10):
+        test_db_session.add(MessageModel(
+            id=f"dec-{i:02d}",
+            session_id=sess_id,
+            role="user" if i % 2 == 0 else "assistant",
+            content=f"Turn {i}: " + ("alpha beta gamma delta epsilon " * 600),
+            metadata_json={"privacy_policy": "public"},
+            created_at=start + timedelta(seconds=i),
+        ))
+    await test_db_session.commit()
+
+    monkeypatch.setattr(settings, "COMPACTION_MICRO_TOKEN_THRESHOLD", 60_000)
+    monkeypatch.setattr(settings, "COMPACTION_SOFT_TOKEN_THRESHOLD", 160_000)
+    monkeypatch.setattr(settings, "COMPACTION_TARGET_TOKEN_BUDGET", 50_000)
+
+    resp = await async_client.post("/v1/chat", json={
+        "session_id": sess_id,
+        "message": "Continue without premature compaction.",
+        "model_override": "deepseek:deepseek-flash",
+        "reasoning_override": "high",
+        "execution_constraints": {},
+    })
+    assert resp.status_code == 200, resp.text
+    assert seen_payloads[-1]["max_tokens"] == 131_072
+    events = (await async_client.get(f"/v1/runs/{resp.json()['run_id']}")).json()["events"]
+    assert not [e for e in events if e["event_type"] == "context_compacted"]
+
+    # Tight window clamping: when input leaves less headroom than request_max_tokens, clamp max_tokens cleanly
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek",
+        privacy_status="cloud",
+        default_model="deepseek-flash",
+        reasoning_support={"deepseek-flash": "max"},
+        tool_support={"deepseek-flash": "supported"},
+        model_context_windows={"deepseek-flash": 150_000},
+    ))
+    tight_sess = "decoupled-tight-clamp-sess"
+    test_db_session.add(SessionModel(id=tight_sess))
+    await test_db_session.commit()
+
+    resp_tight = await async_client.post("/v1/chat", json={
+        "session_id": tight_sess,
+        "message": "Prompt: " + ("word " * 15_000),
+        "model_override": "deepseek:deepseek-flash",
+        "reasoning_override": "high",
+        "execution_constraints": {},
+    })
+    assert resp_tight.status_code == 200, resp_tight.text
+    tight_events = (await async_client.get(f"/v1/runs/{resp_tight.json()['run_id']}")).json()["events"]
+    model_sel = next(e for e in tight_events if e["event_type"] == "model_selected")
+    est_in = model_sel["payload"]["estimated_input_tokens"]
+    sent_max = seen_payloads[-1]["max_tokens"]
+    assert sent_max < 131_072
+    assert est_in + sent_max <= 150_000

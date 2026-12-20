@@ -100,7 +100,7 @@ def wire_effort(provider: str, model: str, effort: str | None) -> str | None:
     return None
 
 
-REASONING_OUTPUT_TOKENS = 32_768
+REASONING_OUTPUT_TOKENS = 131_072
 LARGE_CONTEXT_THRESHOLD = 128_000
 MIN_CLAMPED_OUTPUT_TOKENS = 512
 
@@ -149,8 +149,8 @@ MODEL_MAX_OUTPUT_CEILINGS: dict[str, int] = {
     "gemini-2.5-pro": 65_536,
     "gemini-3-pro-preview": 65_536,
     "gemini-3-flash-preview": 65_536,
-    "deepseek-flash": 65_536,
-    "deepseek-v4-pro": 65_536,
+    "deepseek-flash": 384_000,
+    "deepseek-v4-pro": 384_000,
     "deepseek-reasoner": 65_536,
     "deepseek-chat": 8_192,
 }

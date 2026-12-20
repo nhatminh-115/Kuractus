@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434/v1"
     LMSTUDIO_BASE_URL: str = "http://127.0.0.1:1234/v1"
     MODEL_TEMPERATURE: float = 0.0
-    MODEL_MAX_TOKENS: int = 16384
+    MODEL_MAX_TOKENS: int = 65_536
     MODEL_REQUEST_TIMEOUT_SECONDS: float = Field(
         default=60.0,
         gt=0,
@@ -145,15 +145,25 @@ class Settings(BaseSettings):
         ge=0,
         description="Minimum reclaimable tokens required for proactive Tier-1 micro-compaction to preserve KV cache.",
     )
+    COMPACTION_OUTPUT_RESERVE_TOKENS: int = Field(
+        default=16_384,
+        ge=512,
+        description="Dedicated output token reserve used only for context allocation and compaction trigger math.",
+    )
     COMPACTION_SOFT_TOKEN_THRESHOLD: int = Field(
-        default=120_000,
+        default=160_000,
         ge=2000,
         description="Soft token cap triggering Tier-2 compaction on large-context models.",
     )
     COMPACTION_TARGET_TOKEN_BUDGET: int = Field(
-        default=40_000,
+        default=50_000,
         ge=1000,
         description="Target post-compaction working prompt token budget for large-context models.",
+    )
+    TOOL_OUTPUT_OFFLOAD_CHAR_THRESHOLD: int = Field(
+        default=16_000,
+        ge=2_000,
+        description="Character threshold above which oversized raw tool outputs are offloaded to workspace disk.",
     )
 
 

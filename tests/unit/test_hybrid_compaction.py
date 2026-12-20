@@ -287,3 +287,38 @@ def test_micro_compact_batch_hysteresis_skips_below_min_savings_unless_forced():
     batched = micro_compact_tool_outputs(large_messages, min_savings_tokens=6_000, force=False)
     assert batched.compacted is True
     assert batched.before_estimated_tokens - batched.after_estimated_tokens >= 6_000
+
+
+def test_micro_compact_stub_uses_smart_log_folding_and_preserves_offloaded_path():
+    body_lines = [
+        "Full output saved to: .kuractus/tool_outputs/call-log-1.log (120 lines, 12000 chars). Use read_workspace_file with line ranges to inspect specific sections.",
+        "HEAD: pytest runner initialized",
+    ]
+    for i in range(60):
+        body_lines.append(f"[INFO] running test module suite_{i:03d} with standard fixture setup and assertions")
+    body_lines.append("[ERROR] [db_pool]: connection refused while opening sqlite wal lock")
+    for i in range(60, 115):
+        body_lines.append(f"[INFO] continuing teardown phase {i:03d} releasing cached handles")
+    body_lines.append("TAIL: FAILED tests/unit/test_db.py::test_wal exit_code=1")
+    raw_log = "\n".join(body_lines)
+
+    messages = [
+        {"role": "system", "content": "Follow instructions."},
+        {"role": "user", "content": "Investigate test failure."},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call-log-1", "name": "sandbox_shell_execute", "arguments": {}}],
+        },
+        {"role": "tool", "name": "sandbox_shell_execute", "tool_call_id": "call-log-1", "content": raw_log},
+        *_make_tool_round(2, chars=600),
+        *_make_tool_round(3, chars=600),
+    ]
+
+    res = micro_compact_tool_outputs(messages)
+    assert res.compacted is True
+    stub = res.messages[3]["content"]
+    assert stub.startswith(MICRO_COMPACT_STUB_MARKER)
+    assert "offloaded_path: .kuractus/tool_outputs/call-log-1.log" in stub
+    assert "[ERROR] [db_pool]: connection refused while opening sqlite wal lock" in stub
+    assert "TAIL: FAILED tests/unit/test_db.py::test_wal exit_code=1" in stub

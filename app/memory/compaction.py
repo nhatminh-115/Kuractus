@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ContextSelectionError
 from app.db.models import MessageModel, RunModel, RunStatus, SessionModel, utc_now
 from app.memory.context_compiler import PRIVACY_REQUIREMENT_ORDER, stricter_privacy_requirement
+from app.memory.log_folding import fold_large_text
 
 RECENT_TURNS = 6
 WORKING_HISTORY_LIMIT = 20
@@ -57,6 +58,7 @@ Keep the output concise and high-signal under 2048 tokens using this exact 5-sec
 5. **Open Questions & Immediate Next Steps**"""
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]}`]+")
+_OFFLOADED_PATH_RE = re.compile(r"(?:Full output saved to:\s*|\"offloaded_path\"\s*:\s*\")([^\s\"'\)]+\.log)")
 _IDENTIFIER_KEY_LABELS: tuple[tuple[str, str], ...] = (
     ("url", "url"),
     ("source_url", "url"),
@@ -64,6 +66,7 @@ _IDENTIFIER_KEY_LABELS: tuple[tuple[str, str], ...] = (
     ("file_path", "path"),
     ("relative_path", "path"),
     ("target_path", "path"),
+    ("offloaded_path", "offloaded_path"),
     ("artifact_id", "artifact_id"),
     ("object_id", "object_id"),
     ("source_id", "source_id"),
@@ -629,6 +632,11 @@ def _extract_tool_identifiers(
     return [f"{label}={value}" for label, value in found[:6]]
 
 
+def _extract_offloaded_path(content: str) -> str | None:
+    match = _OFFLOADED_PATH_RE.search(content[:4_000]) or _OFFLOADED_PATH_RE.search(content[-2_000:])
+    return match.group(1) if match else None
+
+
 def _build_micro_compacted_stub(
     *,
     tool_name: str,
@@ -639,21 +647,47 @@ def _build_micro_compacted_stub(
     orig_chars = len(content)
     orig_tokens = _estimate(content)
     identifiers = _extract_tool_identifiers(arguments, content)
-    normalized = " ".join(content.split())
-    excerpt = normalized[:MICRO_COMPACT_EXCERPT_CHARS].rstrip()
-    if len(normalized) > MICRO_COMPACT_EXCERPT_CHARS:
-        excerpt += "…"
+    offloaded_path = _extract_offloaded_path(content)
+
+    # Size signal budget defensively so medium (~2k-3k char) outputs still shrink meaningfully.
+    max_fold_budget = max(400, min(1_800, orig_chars // 2))
+    folded = fold_large_text(
+        content,
+        head_chars=220,
+        tail_chars=min(450, max(200, orig_chars // 5)),
+        signal_budget_chars=max_fold_budget,
+    )
 
     lines = [
         MICRO_COMPACT_STUB_MARKER,
         f"tool: {tool_name} | tool_call_id: {tool_call_id}" if tool_call_id else f"tool: {tool_name}",
-        f"original_size: {orig_chars:,} chars (~{orig_tokens:,} tokens)",
+        f"original_size: {orig_chars:,} chars (~{orig_tokens:,} tokens, {folded.total_lines:,} lines)",
     ]
     if identifiers:
         lines.append("identifiers: " + "; ".join(identifiers))
-    lines.append(f"excerpt: {excerpt}" if excerpt else "excerpt: (empty)")
+    if offloaded_path:
+        lines.append(f"offloaded_path: {offloaded_path}")
+    lines.append(folded.text if folded.text else "excerpt: (empty)")
     lines.append("note: Raw tool output was micro-compacted; re-fetch or re-read if full details are needed.")
-    return "\n".join(lines)
+    stub = "\n".join(lines)
+    if len(stub) >= orig_chars:
+        # Tight fallback for borderline ~1.8k-2.2k char outputs so stub strictly reduces size.
+        tight_folded = fold_large_text(
+            content,
+            head_chars=160,
+            tail_chars=220,
+            signal_budget_chars=max(200, min(700, orig_chars // 3)),
+            max_signal_groups=8,
+        )
+        tight_lines = lines[:3]
+        if identifiers:
+            tight_lines.append("identifiers: " + "; ".join(identifiers))
+        if offloaded_path:
+            tight_lines.append(f"offloaded_path: {offloaded_path}")
+        tight_lines.append(tight_folded.text if tight_folded.text else "excerpt: (empty)")
+        tight_lines.append("note: Raw tool output was micro-compacted; re-fetch or re-read if full details are needed.")
+        stub = "\n".join(tight_lines)
+    return stub
 
 
 def micro_compact_tool_outputs(

@@ -10,6 +10,7 @@ from app.sandbox.workspace import resolve_workspace_path
 from app.tools.base import RiskLevel, Tool, ToolResult
 
 MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024
+MAX_WORKSPACE_LINE_RANGE_SCAN_BYTES = 16 * 1024 * 1024
 MAX_WORKSPACE_FILE_WRITE_BYTES = 1024 * 1024
 MAX_WORKSPACE_DIRECTORY_ENTRIES = 500
 
@@ -115,7 +116,8 @@ class ReadWorkspaceFileTool(Tool):
     def description(self) -> str:
         return (
             f"Read a regular UTF-8 file of up to {MAX_WORKSPACE_FILE_READ_BYTES} bytes "
-            "located within the workspace."
+            "located within the workspace. Optionally pass start_line and end_line (1-based inclusive) "
+            "to inspect a slice of a larger file or offloaded tool output log."
         )
 
     @property
@@ -134,7 +136,17 @@ class ReadWorkspaceFileTool(Tool):
                 "path": {
                     "type": "string",
                     "description": "Relative path of the file to read inside the workspace.",
-                }
+                },
+                "start_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional 1-based starting line number (inclusive).",
+                },
+                "end_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional 1-based ending line number (inclusive).",
+                },
             },
             "required": ["path"],
         }
@@ -143,6 +155,23 @@ class ReadWorkspaceFileTool(Tool):
         path = input_data.get("path")
         if not path:
             return ToolResult(success=False, output="", error="Parameter 'path' is required.")
+
+        raw_start = input_data.get("start_line")
+        raw_end = input_data.get("end_line")
+        use_line_range = raw_start is not None or raw_end is not None
+        start_line = 1
+        end_line: Optional[int] = None
+        if use_line_range:
+            if raw_start is not None:
+                if isinstance(raw_start, bool) or not isinstance(raw_start, int) or raw_start < 1:
+                    return ToolResult(success=False, output="", error="Parameter 'start_line' must be an integer >= 1.")
+                start_line = raw_start
+            if raw_end is not None:
+                if isinstance(raw_end, bool) or not isinstance(raw_end, int) or raw_end < 1:
+                    return ToolResult(success=False, output="", error="Parameter 'end_line' must be an integer >= 1.")
+                end_line = raw_end
+            if end_line is not None and end_line < start_line:
+                return ToolResult(success=False, output="", error="Parameter 'end_line' must be >= 'start_line'.")
 
         try:
             target_file = resolve_workspace_path(path)
@@ -159,6 +188,54 @@ class ReadWorkspaceFileTool(Tool):
                     error=f"Target path '{path}' is not a regular file.",
                 )
 
+            if use_line_range:
+                file_size = target_file.stat().st_size
+                if file_size > MAX_WORKSPACE_LINE_RANGE_SCAN_BYTES:
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=(
+                            f"File exceeds the {MAX_WORKSPACE_LINE_RANGE_SCAN_BYTES}-byte scan limit "
+                            "for line-range reading."
+                        ),
+                    )
+                selected_lines: List[str] = []
+                collected_bytes = 0
+                truncated = False
+                total_lines = 0
+                last_included = start_line - 1
+                with target_file.open("r", encoding="utf-8", errors="replace") as file_handle:
+                    for line_no, line in enumerate(file_handle, start=1):
+                        total_lines = line_no
+                        if line_no < start_line:
+                            continue
+                        if end_line is not None and line_no > end_line:
+                            continue
+                        formatted = f"L{line_no}: {line.rstrip(chr(13) + chr(10))}"
+                        line_bytes = len(formatted.encode("utf-8")) + (1 if selected_lines else 0)
+                        if collected_bytes + line_bytes > MAX_WORKSPACE_FILE_READ_BYTES:
+                            truncated = True
+                            continue
+                        selected_lines.append(formatted)
+                        collected_bytes += line_bytes
+                        last_included = line_no
+
+                output = "\n".join(selected_lines)
+                if truncated:
+                    output += f"\n... (truncated at {MAX_WORKSPACE_FILE_READ_BYTES} bytes; request a narrower line range)"
+                return ToolResult(
+                    success=True,
+                    output=output,
+                    metadata={
+                        "path": str(path),
+                        "start_line": start_line,
+                        "end_line": last_included if selected_lines else start_line - 1,
+                        "total_lines": total_lines,
+                        "bytes": collected_bytes,
+                        "truncated": truncated,
+                    },
+                )
+
             with target_file.open("rb") as file_handle:
                 content_bytes = file_handle.read(MAX_WORKSPACE_FILE_READ_BYTES + 1)
             if len(content_bytes) > MAX_WORKSPACE_FILE_READ_BYTES:
@@ -167,7 +244,7 @@ class ReadWorkspaceFileTool(Tool):
                     output="",
                     error=(
                         f"File exceeds the {MAX_WORKSPACE_FILE_READ_BYTES}-byte read limit; "
-                        "use a narrower file or inspect it through the sandbox."
+                        "pass start_line/end_line or inspect it through the sandbox."
                     ),
                 )
 

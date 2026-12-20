@@ -147,38 +147,55 @@ async def test_offline_research_discloses_unavailable_search_instead_of_returnin
 
 def test_resolve_output_token_budget_scaling_ceilings_and_clamping():
     from app.core.settings import settings
-    from app.models.wire_capabilities import resolve_output_token_budget
+    from app.models.wire_capabilities import (
+        MODEL_MAX_OUTPUT_CEILINGS,
+        REASONING_OUTPUT_TOKENS,
+        resolve_output_token_budget,
+    )
 
-    assert settings.MODEL_MAX_TOKENS == 16384
-    # Large context + thinking/reasoning boosts to 32768
+    assert settings.MODEL_MAX_TOKENS == 65_536
+    assert settings.COMPACTION_OUTPUT_RESERVE_TOKENS == 16_384
+    assert settings.COMPACTION_SOFT_TOKEN_THRESHOLD == 160_000
+    assert settings.COMPACTION_TARGET_TOKEN_BUDGET == 50_000
+    assert REASONING_OUTPUT_TOKENS == 131_072
+    assert MODEL_MAX_OUTPUT_CEILINGS["deepseek-flash"] == 384_000
+    assert MODEL_MAX_OUTPUT_CEILINGS["deepseek-v4-pro"] == 384_000
+    # Large context + thinking/reasoning boosts to 131_072 (128k), instant stays at 65_536 (64k)
     assert resolve_output_token_budget(
         settings.MODEL_MAX_TOKENS,
         provider_name="deepseek",
         model_name="deepseek-flash",
         selected_reasoning="high",
         context_window=1_048_576,
-    ) == 32768
+    ) == 131_072
+    assert resolve_output_token_budget(
+        settings.MODEL_MAX_TOKENS,
+        provider_name="deepseek",
+        model_name="deepseek-v4-pro",
+        selected_reasoning="max",
+        context_window=1_048_576,
+    ) == 131_072
     assert resolve_output_token_budget(
         settings.MODEL_MAX_TOKENS,
         provider_name="deepseek",
         model_name="deepseek-flash",
         selected_reasoning="instant",
         context_window=1_048_576,
-    ) == 16384
+    ) == 65_536
     assert resolve_output_token_budget(
         settings.MODEL_MAX_TOKENS,
         provider_name="anthropic",
         model_name="claude-sonnet-4-6",
         selected_reasoning="max",
         context_window=200_000,
-    ) == 32768
+    ) == 64_000
     assert resolve_output_token_budget(
         settings.MODEL_MAX_TOKENS,
         provider_name="openai",
         model_name="o3",
         selected_reasoning="high",
         context_window=200_000,
-    ) == 32768
+    ) == 100_000
     # Known model output ceiling caps desired output
     assert resolve_output_token_budget(
         settings.MODEL_MAX_TOKENS,

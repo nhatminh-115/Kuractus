@@ -52,7 +52,11 @@ from app.memory.context_engineering import (
 from app.memory.pipeline import MemoryCandidatePipeline
 from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole, RoutingContext, ToolCallRequest
 from app.models.router import ModelRouter, model_router
-from app.models.wire_capabilities import MIN_CLAMPED_OUTPUT_TOKENS, resolve_output_token_budget
+from app.models.wire_capabilities import (
+    MIN_CLAMPED_OUTPUT_TOKENS,
+    max_output_tokens_for_model,
+    resolve_output_token_budget,
+)
 from app.observability.tracer import TraceService
 from app.orchestrator.skills_registry import SkillRegistry, skill_registry
 from app.orchestrator.state import AgentState, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS
@@ -61,6 +65,7 @@ from app.orchestrator.task_skills import VERIFY_STEP, build_prepare_task_tool, p
 from app.research.models import ResearchState
 
 from app.tools.base import RiskLevel, Tool, ToolResult
+from app.tools.offload import offload_tool_output
 from app.capabilities.registry import UnresolvedCapabilitiesError
 from app.tools.registry import ToolRegistry, tool_registry
 from app.web_search.sources import WEB_TOOLS, WebSource, merge_sources, run_sources
@@ -1342,18 +1347,27 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             task_instruction = "\n\nThis model has no verified tool support. Answer directly when possible and disclose any action or check you cannot perform."
 
     selected_reasoning_effort = deepseek["effort"] if deepseek else selection.reasoning_effort_selected
-    reserved_output_tokens = resolve_output_token_budget(
+    request_max_tokens = resolve_output_token_budget(
         settings.MODEL_MAX_TOKENS,
         provider_name=selection.provider_name,
         model_name=selection.model_name,
         selected_reasoning=selected_reasoning_effort,
         context_window=selection.context_window,
     )
-    allocation_reserved_output = (
-        reserved_output_tokens
-        if selection.context_window is not None
-        else min(reserved_output_tokens, UNKNOWN_WINDOW_ALLOCATION_OUTPUT_RESERVE)
-    )
+    if selection.context_window is not None:
+        compaction_share = max(MIN_CLAMPED_OUTPUT_TOKENS, selection.context_window // 4)
+        compaction_output_reserve = min(settings.COMPACTION_OUTPUT_RESERVE_TOKENS, compaction_share)
+        model_ceiling = max_output_tokens_for_model(selection.provider_name, selection.model_name)
+        if model_ceiling is not None:
+            compaction_output_reserve = min(compaction_output_reserve, model_ceiling)
+        compaction_output_reserve = min(compaction_output_reserve, request_max_tokens)
+    else:
+        compaction_output_reserve = min(
+            settings.COMPACTION_OUTPUT_RESERVE_TOKENS,
+            UNKNOWN_WINDOW_ALLOCATION_OUTPUT_RESERVE,
+            request_max_tokens,
+        )
+    allocation_reserved_output = compaction_output_reserve
     estimator = create_token_estimator(selection.model_name)
     effective_context_window = selection.context_window or UNKNOWN_CONTEXT_WINDOW_FALLBACK
     available_capabilities = _available_context_capabilities(routing_ctx, meta, tool_defs)
@@ -1412,13 +1426,13 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
 
         exceeds_hard_window = (
             selection.context_window is not None
-            and fixed_input_tokens + reserved_output_tokens + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
+            and fixed_input_tokens + compaction_output_reserve + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
         )
         approaching_full = (
             full_trigger_tokens is not None
             and selection.context_window is not None
             and (
-                fixed_input_tokens + reserved_output_tokens >= full_trigger_tokens
+                fixed_input_tokens + compaction_output_reserve >= full_trigger_tokens
                 or exceeds_hard_window
             )
         )
@@ -1464,12 +1478,12 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                 fixed_input_tokens += context_wrapper_tokens
 
         if compaction_pass == 0 and full_trigger_tokens is not None and full_target_tokens is not None and selection.context_window is not None:
-            if fixed_input_tokens + reserved_output_tokens >= full_trigger_tokens or (
-                fixed_input_tokens + reserved_output_tokens + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
+            if fixed_input_tokens + compaction_output_reserve >= full_trigger_tokens or (
+                fixed_input_tokens + compaction_output_reserve + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
             ):
                 target_input = max(
                     256,
-                    full_target_tokens - reserved_output_tokens - context_wrapper_tokens,
+                    full_target_tokens - compaction_output_reserve - context_wrapper_tokens,
                 )
                 working_state, compact_res = await _try_compact_working_state(
                     working_state,
@@ -1568,14 +1582,14 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             and full_target_tokens is not None
             and (
                 allocation_error is not None
-                or final_estimate + reserved_output_tokens >= full_trigger_tokens
+                or final_estimate + compaction_output_reserve >= full_trigger_tokens
             )
         )
         if should_compact_after:
             step_compacted = False
             force_micro = allocation_error is not None or (
                 selection.context_window is not None
-                and final_estimate + reserved_output_tokens + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
+                and final_estimate + compaction_output_reserve + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
             )
             if not micro_compacted_in_run:
                 working_state, micro_res = _try_micro_compact_working_state(
@@ -1603,7 +1617,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
             target_base = max(
                 256,
                 full_target_tokens
-                - reserved_output_tokens
+                - compaction_output_reserve
                 - context_wrapper_tokens
                 - extra_context_tokens,
             )
@@ -1678,11 +1692,26 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     estimated_input_tokens = final_estimate
     meta["routing_context_dict"] = routing_ctx.model_dump(mode="json")
 
+    effective_max_tokens = request_max_tokens
+    if selection.context_window is not None:
+        if context_package is not None:
+            output_safety_margin = context_package.manifest.budget.safety_margin_tokens
+        else:
+            output_safety_margin = max(
+                DEFAULT_SAFETY_MARGIN_MINIMUM,
+                int((estimated_input_tokens + compaction_output_reserve) * DEFAULT_SAFETY_MARGIN_RATIO + 0.999),
+            )
+        available_for_output = selection.context_window - estimated_input_tokens - output_safety_margin
+        if available_for_output >= 1:
+            effective_max_tokens = min(effective_max_tokens, available_for_output)
+        elif selection.context_window - estimated_input_tokens >= 1:
+            effective_max_tokens = min(effective_max_tokens, selection.context_window - estimated_input_tokens)
+
     model_req = ModelRequest(
         messages=chat_messages,
         tools=tool_defs,
         temperature=settings.MODEL_TEMPERATURE,
-        max_tokens=reserved_output_tokens,
+        max_tokens=effective_max_tokens,
         routing_context=routing_ctx,
         selected_model=selection.model_name,
         selected_reasoning=selected_reasoning_effort,
@@ -2440,8 +2469,16 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
             if artifact:
                 artifacts[artifact["id"]] = artifact
 
-        # Append canonical tool message
+        # Append canonical tool message (offloading oversized raw outputs while keeping metadata intact)
         tool_content = result_payload["output"] if result_payload["success"] else f"Error ({result_payload.get('error_category', 'tool_failure')}): {result_payload['error']}"
+        if result_payload["success"] and tool_content:
+            offload_res = offload_tool_output(
+                tool_content,
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                constraints=_constraints(state),
+            )
+            tool_content = offload_res.content
         if state.get("autonomous_task") and tool and result_payload["success"]:
             tool_content = f"Observation ID: {tool_call_id}\n{tool_content}"
         messages.append({
