@@ -15,9 +15,22 @@ def mask_sensitive_data(data: Any) -> Any:
     if isinstance(data, dict):
         masked = {}
         for k, v in data.items():
-            # This canonical numeric metric is safe to persist; substring matching
-            # on "token" must not erase context-size provenance from run traces.
-            safe_token_metric = k.lower() in {"estimated_tokens", "estimated_input_tokens", "reserved_output_tokens"} and isinstance(v, int) and not isinstance(v, bool)
+            # Canonical numeric token metrics are safe to persist/log; substring matching
+            # on "token" must not erase usage or cache provenance from run traces.
+            safe_token_metric = (
+                k.lower() in {
+                    "estimated_tokens",
+                    "estimated_input_tokens",
+                    "reserved_output_tokens",
+                    "prompt_tokens",
+                    "completion_tokens",
+                    "total_tokens",
+                    "cached_prompt_tokens",
+                    "cache_creation_tokens",
+                }
+                and isinstance(v, int)
+                and not isinstance(v, bool)
+            )
             if any(s in k.lower() for s in SENSITIVE_KEYS) and not safe_token_metric:
                 masked[k] = "******"
             else:

@@ -174,4 +174,78 @@ describe('execution trace event projection', () => {
       { label: 'After', value: `${(2100).toLocaleString()} tokens` },
     ]);
   });
+
+  it('displays strategy labels and token reduction for 2-tier compaction strategies', () => {
+    const [microStep, structuredStep, extractiveStep] = mapRunEventsToExecutionSteps([
+      event('context_compacted', {
+        strategy: 'micro_tool_prune',
+        compacted_messages: 3,
+        before_estimated_tokens: 68000,
+        after_estimated_tokens: 19500,
+      }),
+      event('context_compacted', {
+        strategy: 'llm_structured',
+        compacted_messages: 8,
+        before_estimated_tokens: 124000,
+        after_estimated_tokens: 21000,
+      }),
+      event('context_compacted', {
+        strategy: 'extractive',
+        compacted_messages: 5,
+        before_estimated_tokens: 30000,
+        after_estimated_tokens: 12000,
+      }),
+    ]);
+
+    expect(microStep.detail).toContain('Tool micro-compaction');
+    expect(microStep.detail).toContain('Pruned 3 stale tool outputs');
+    expect(microStep.detail).toContain(`${(68000).toLocaleString()} tokens → ${(19500).toLocaleString()} tokens`);
+    expect(microStep.details).toEqual(expect.arrayContaining([{ label: 'Strategy', value: 'Tool micro-compaction' }]));
+
+    expect(structuredStep.detail).toContain('Structured summary');
+    expect(structuredStep.detail).toContain('Compacted 8 earlier messages');
+    expect(structuredStep.details).toEqual(expect.arrayContaining([{ label: 'Strategy', value: 'Structured summary' }]));
+
+    expect(extractiveStep.detail).toContain('Local extractive');
+    expect(extractiveStep.details).toEqual(expect.arrayContaining([{ label: 'Strategy', value: 'Local extractive' }]));
+  });
+
+  it('displays cached prompt tokens, hit percentage, and cache creation tokens on model_response_received', () => {
+    const [deepseekStep, anthropicStep] = mapRunEventsToExecutionSteps([
+      event('model_response_received', {
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        prompt_tokens: 18400,
+        completion_tokens: 620,
+        total_tokens: 19020,
+        cached_prompt_tokens: 16376,
+        cache_creation_tokens: 0,
+        duration_ms: 950,
+      }),
+      event('model_response_received', {
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        prompt_tokens: 18400,
+        completion_tokens: 620,
+        total_tokens: 19020,
+        cached_prompt_tokens: 16376,
+        cache_creation_tokens: 1200,
+        duration_ms: 1400,
+      }),
+    ]);
+
+    expect(deepseekStep.detail).toContain(`${(18400).toLocaleString()} in (89% cached) · 620 out`);
+    expect(deepseekStep.detail).not.toContain('cache write');
+    expect(deepseekStep.details).toEqual(expect.arrayContaining([
+      { label: 'Cached input tokens', value: `${(16376).toLocaleString()} tokens (89%)` },
+    ]));
+    expect(deepseekStep.details?.some((d) => d.label === 'Cache write tokens')).toBe(false);
+
+    expect(anthropicStep.detail).toContain(`${(18400).toLocaleString()} in (89% cached) · 620 out`);
+    expect(anthropicStep.detail).toContain(`${(1200).toLocaleString()} cache write`);
+    expect(anthropicStep.details).toEqual(expect.arrayContaining([
+      { label: 'Cached input tokens', value: `${(16376).toLocaleString()} tokens (89%)` },
+      { label: 'Cache write tokens', value: `${(1200).toLocaleString()} tokens` },
+    ]));
+  });
 });

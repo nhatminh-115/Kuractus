@@ -1,16 +1,30 @@
-import { Braces, FileText, Network, Route, Sparkles } from 'lucide-react';
+import { Braces, FileText, Layers3, Network, Route, Sparkles } from 'lucide-react';
 import type { AIProvenanceItem } from '../../types';
 
 interface ResponseProvenanceProps {
   route?: string;
   reasoning?: string;
   contextTokens?: number;
+  cachedPromptTokens?: number;
+  cacheHitPct?: number;
   items?: AIProvenanceItem[];
   onFocusObject?: (nodeId: string) => void;
 }
 
-export function ResponseProvenance({ route, reasoning, contextTokens, items = [], onFocusObject }: ResponseProvenanceProps) {
-  if (!route && !contextTokens && items.length === 0) return null;
+export function ResponseProvenance({
+  route,
+  reasoning,
+  contextTokens,
+  cachedPromptTokens,
+  cacheHitPct,
+  items = [],
+  onFocusObject,
+}: ResponseProvenanceProps) {
+  const hasCacheHits = typeof cachedPromptTokens === 'number' && cachedPromptTokens > 0;
+  if (!route && !contextTokens && !hasCacheHits && items.length === 0) return null;
+  const cacheLabel = hasCacheHits
+    ? (cacheHitPct !== undefined ? `Cache ${cacheHitPct}%` : `${cachedPromptTokens.toLocaleString()} cached`)
+    : null;
 
   return (
     <div className="response-provenance">
@@ -18,6 +32,14 @@ export function ResponseProvenance({ route, reasoning, contextTokens, items = []
         {route ? <span><Route size={11} /> {route}</span> : null}
         {reasoning ? <span><Sparkles size={11} /> {reasoning}</span> : null}
         {contextTokens ? <span><Network size={11} /> {(contextTokens / 1000).toFixed(1)}k context</span> : null}
+        {cacheLabel ? (
+          <span
+            className="response-provenance__cache-badge"
+            title={`${cachedPromptTokens?.toLocaleString()} cached prompt tokens${cacheHitPct !== undefined ? ` (${cacheHitPct}% cache hit)` : ''}`}
+          >
+            <Layers3 size={11} /> {cacheLabel}
+          </span>
+        ) : null}
       </div>
 
       {items.length ? (

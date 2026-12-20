@@ -19,7 +19,18 @@ from app.core.logging import logger
 from app.core.settings import settings
 from app.db.models import RoutingConfirmationModel, RunModel, RunStatus
 from app.memory.base import MemoryService
-from app.memory.compaction import WorkingCompactionResult, compact_working_messages
+from app.memory.compaction import (
+    AUTO_COMPACT_TARGET_RATIO,
+    AUTO_COMPACT_THRESHOLD_RATIO,
+    MICRO_COMPACT_THRESHOLD_RATIO,
+    WorkingCompactionResult,
+    _format_messages_for_summary,
+    compact_working_messages,
+    compact_working_messages_hybrid,
+    generate_structured_compaction_summary,
+    is_llm_compaction_allowed,
+    micro_compact_tool_outputs,
+)
 from app.memory.context import ContextAssembler
 from app.memory.context_compiler import MAX_COMPILED_CONTEXT_CHARS, WorkspaceContextCompiler, split_context_capabilities, stricter_privacy_requirement
 from app.memory.context_compiler import PRIVACY_REQUIREMENT_ORDER
@@ -43,9 +54,10 @@ from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole,
 from app.models.router import ModelRouter, model_router
 from app.models.wire_capabilities import MIN_CLAMPED_OUTPUT_TOKENS, resolve_output_token_budget
 from app.observability.tracer import TraceService
+from app.orchestrator.skills_registry import SkillRegistry, skill_registry
 from app.orchestrator.state import AgentState, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS
 from app.orchestrator.task_policy import ExecutionConstraints
-from app.orchestrator.task_skills import CONTROLS, PREPARE_TASK, VERIFY_STEP, prepare_task, scoped_tool_names, skill_catalog, verify_step
+from app.orchestrator.task_skills import VERIFY_STEP, build_prepare_task_tool, prepare_task, scoped_tool_names, skill_catalog, verify_step
 from app.research.models import ResearchState
 
 from app.tools.base import RiskLevel, Tool, ToolResult
@@ -63,6 +75,7 @@ def _get_services(config: Optional[RunnableConfig]) -> Dict[str, Any]:
         "approval_service": configurable.get("approval_service"),
         "trace_service": configurable.get("trace_service"),
         "tool_registry": configurable.get("tool_registry", tool_registry),
+        "skill_registry": configurable.get("skill_registry", skill_registry),
         "model_router": configurable.get("model_router", model_router),
         "research_provider": configurable.get("research_provider"),
     }
@@ -144,8 +157,9 @@ def _build_model_messages(
     state: AgentState,
     retrieved_context: list[str] | None = None,
     task_instruction: str = "",
+    tail_instruction: str = "",
 ) -> List[ChatMessage]:
-    """Build policy and conversation messages, keeping retrieved content out of system role."""
+    """Build policy and conversation messages, keeping retrieved content and tail notices out of system role."""
     chat_messages = [
         ChatMessage(role=ModelRole.SYSTEM, content=_root_system_instruction() + task_instruction)
     ]
@@ -212,6 +226,8 @@ def _build_model_messages(
 
     if context_message is not None and context_index == len(state_messages):
         chat_messages.append(ChatMessage(role=ModelRole.USER, content=context_message))
+    if tail_instruction:
+        chat_messages.append(ChatMessage(role=ModelRole.USER, content=tail_instruction))
     return chat_messages
 
 async def load_context_node(state: AgentState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
@@ -661,14 +677,17 @@ def _authorized_tool(state: AgentState, registry: ToolRegistry, name: str) -> To
     return tool
 
 
-def _public_web_allowed(state: AgentState) -> bool:
+def _static_public_web_blocked(state: AgentState) -> bool:
     return (
-        _state_privacy_policy(state) == "public"
-        and not _constraints(state).local_only
-        and not state.get("public_web_tainted", False)
-        and not state.get("context_attachments")
-        and not state.get("delegation_context")
+        _state_privacy_policy(state) != "public"
+        or _constraints(state).local_only
+        or bool(state.get("context_attachments"))
+        or bool(state.get("delegation_context"))
     )
+
+
+def _public_web_allowed(state: AgentState) -> bool:
+    return not _static_public_web_blocked(state) and not state.get("public_web_tainted", False)
 
 
 def _durable_privacy_policy(state: AgentState) -> Any:
@@ -679,10 +698,14 @@ def _durable_privacy_policy(state: AgentState) -> Any:
     return policy
 
 
-def _active_control(state: AgentState, name: str):
-    if not state.get("autonomous_task") or (name == VERIFY_STEP.name and not (state.get("task_assessment") or {}).get("steps")):
+def _active_control(state: AgentState, name: str, active_skills: SkillRegistry | None = None):
+    if not state.get("autonomous_task"):
         return None
-    return CONTROLS.get(name)
+    if name == "prepare_task":
+        return build_prepare_task_tool(active_skills or skill_registry)
+    if name == VERIFY_STEP.name and (state.get("task_assessment") or {}).get("steps"):
+        return VERIFY_STEP
+    return None
 
 
 def _invalid_arguments(arguments: Any, schema: dict[str, Any]) -> str | None:
@@ -705,8 +728,6 @@ def _permission(state: AgentState, tool: Tool) -> PermissionDecision:
     return permission_policy.evaluate(tool.required_capabilities, tool.risk_level.value)
 
 
-AUTO_COMPACT_THRESHOLD_RATIO = 0.85
-AUTO_COMPACT_TARGET_RATIO = 0.70
 MAX_LENGTH_CONTINUATIONS = 2
 UNKNOWN_WINDOW_ALLOCATION_OUTPUT_RESERVE = 2048
 RESPONSE_TRUNCATED_NOTICE = "\n\n---\n*Response truncated after reaching the model output token limit.*"
@@ -717,42 +738,145 @@ def _measure_working_state_tokens(
     *,
     retrieved_context: list[str],
     task_instruction: str,
+    tail_instruction: str = "",
     tool_defs: list[Any],
     model_name: str | None,
 ) -> int:
-    built = _build_model_messages(state, retrieved_context, task_instruction)
+    built = _build_model_messages(
+        state,
+        retrieved_context,
+        task_instruction,
+        tail_instruction=tail_instruction,
+    )
     return _estimate_prompt_tokens(built, tool_defs, model_name)
 
 
-def _try_compact_working_state(
+def _compaction_token_counter(
     working_state: Dict[str, Any],
     *,
-    user_message: str | None,
     retrieved_context: list[str],
     task_instruction: str,
+    tail_instruction: str = "",
     tool_defs: list[Any],
     model_name: str | None,
-    target_tokens: int | None,
-    force: bool = False,
-) -> tuple[Dict[str, Any], WorkingCompactionResult]:
+):
     def count_tokens(cand_msgs: list[dict[str, Any]], cand_hist: dict[str, str]) -> int:
         cand_state = {**working_state, "messages": cand_msgs, "deepseek_history": cand_hist}
         return _measure_working_state_tokens(
             cand_state,
             retrieved_context=retrieved_context,
             task_instruction=task_instruction,
+            tail_instruction=tail_instruction,
             tool_defs=tool_defs,
             model_name=model_name,
         )
+    return count_tokens
 
-    result = compact_working_messages(
+
+def _try_micro_compact_working_state(
+    working_state: Dict[str, Any],
+    *,
+    retrieved_context: list[str],
+    task_instruction: str,
+    tail_instruction: str = "",
+    tool_defs: list[Any],
+    model_name: str | None,
+    min_savings_tokens: int = 0,
+    force: bool = False,
+) -> tuple[Dict[str, Any], WorkingCompactionResult]:
+    result = micro_compact_tool_outputs(
         list(working_state.get("messages", [])),
-        user_message=user_message,
         deepseek_history=working_state.get("deepseek_history"),
-        target_tokens=target_tokens,
-        count_tokens=count_tokens,
+        min_savings_tokens=min_savings_tokens,
         force=force,
+        count_tokens=_compaction_token_counter(
+            working_state,
+            retrieved_context=retrieved_context,
+            task_instruction=task_instruction,
+            tail_instruction=tail_instruction,
+            tool_defs=tool_defs,
+            model_name=model_name,
+        ),
     )
+    if not result.compacted:
+        return working_state, result
+    updated_state = {
+        **working_state,
+        "messages": result.messages,
+        "deepseek_history": result.deepseek_history,
+    }
+    return updated_state, result
+
+
+async def _try_compact_working_state(
+    working_state: Dict[str, Any],
+    *,
+    user_message: str | None,
+    retrieved_context: list[str],
+    task_instruction: str,
+    tail_instruction: str = "",
+    tool_defs: list[Any],
+    model_name: str | None,
+    target_tokens: int | None,
+    force: bool = False,
+    router: ModelRouter | None = None,
+    provider_name: str | None = None,
+    provider_privacy_status: str | None = None,
+    privacy_policy: str | None = None,
+    local_only: bool = False,
+    routing_context: RoutingContext | None = None,
+    context_window: int | None = None,
+) -> tuple[Dict[str, Any], WorkingCompactionResult]:
+    count_tokens = _compaction_token_counter(
+        working_state,
+        retrieved_context=retrieved_context,
+        task_instruction=task_instruction,
+        tail_instruction=tail_instruction,
+        tool_defs=tool_defs,
+        model_name=model_name,
+    )
+    llm_summarizer = None
+    if router is not None and is_llm_compaction_allowed(
+        privacy_policy=privacy_policy,
+        local_only=local_only,
+        provider_name=provider_name,
+        provider_privacy_status=provider_privacy_status,
+    ):
+        async def summarize_with_model(removed_entries: list[dict[str, Any]]) -> str | None:
+            transcript = _format_messages_for_summary(removed_entries)
+            return await generate_structured_compaction_summary(
+                transcript,
+                router=router,
+                provider_name=provider_name or "",
+                model_name=model_name,
+                provider_privacy_status=provider_privacy_status,
+                privacy_policy=privacy_policy,
+                local_only=local_only,
+                routing_context=routing_context,
+                context_window=context_window,
+            )
+
+        llm_summarizer = summarize_with_model
+
+    if llm_summarizer is None:
+        result = compact_working_messages(
+            list(working_state.get("messages", [])),
+            user_message=user_message,
+            deepseek_history=working_state.get("deepseek_history"),
+            target_tokens=target_tokens,
+            count_tokens=count_tokens,
+            force=force,
+        )
+    else:
+        result = await compact_working_messages_hybrid(
+            list(working_state.get("messages", [])),
+            user_message=user_message,
+            deepseek_history=working_state.get("deepseek_history"),
+            target_tokens=target_tokens,
+            count_tokens=count_tokens,
+            force=force,
+            llm_summarizer=llm_summarizer,
+        )
     if not result.compacted:
         return working_state, result
     updated_state = {
@@ -874,6 +998,8 @@ async def _continue_truncated_text_response(
                     "prompt_tokens": usage.prompt_tokens,
                     "completion_tokens": usage.completion_tokens,
                     "total_tokens": usage.total_tokens,
+                    "cached_prompt_tokens": usage.cached_prompt_tokens,
+                    "cache_creation_tokens": usage.cache_creation_tokens,
                     "duration_ms": duration_ms,
                 },
             )
@@ -899,6 +1025,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     services = _get_services(config)
     router: ModelRouter = services["model_router"]
     registry: ToolRegistry = services["tool_registry"]
+    active_skills: SkillRegistry = services["skill_registry"]
     trace_service: Optional[TraceService] = services["trace_service"]
 
     cancellation = await _cancellation_result(state, services)
@@ -911,7 +1038,8 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
 
     working_state: Dict[str, Any] = dict(state)
     compaction_applied = False
-    compacted_messages_total = 0
+    micro_compacted_in_run = False
+    compaction_events: list[dict[str, Any]] = []
 
     context_candidates = _context_candidates_from_state(working_state)
     mandatory_candidates = rank_items([
@@ -920,36 +1048,46 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     mandatory_context = [render_context_item(item) for item in mandatory_candidates]
     assessment = state.get("task_assessment") or {}
     task_instruction = ""
+    tail_parts: list[str] = []
     if state.get("autonomous_task"):
-        task_instruction = "\n\n" + skill_catalog(registry)
+        task_instruction = "\n\n" + skill_catalog(registry, active_skills)
         task_instruction += "\nRuntime limits: " + _constraints(state).model_dump_json()
-        if not _public_web_allowed(state):
+        if _static_public_web_blocked(state):
             task_instruction += "\nExternal Web Search and Fetch are blocked by this run's privacy policy."
+        elif not _public_web_allowed(state):
+            tail_parts.append("External Web Search and Fetch are blocked by this run's privacy policy.")
         if assessment:
             statuses = ", ".join(f"{index}: {step['status']}" for index, step in enumerate(assessment["steps"], 1))
-            task_instruction += "\nRecorded plan status: " + (statuses or "no plan")
+            tail_parts.append("Recorded plan status: " + (statuses or "no plan"))
     step_num = int(state.get("step_number", 1))
     max_steps_limit = int(state.get("max_steps", DEFAULT_MAX_STEPS))
     if max_steps_limit > 1 and step_num == max_steps_limit - 1:
-        task_instruction += (
-            f"\n\nRuntime notice: You are approaching the step limit (step {step_num} of {max_steps_limit}). "
+        tail_parts.append(
+            f"Runtime notice: You are approaching the step limit (step {step_num} of {max_steps_limit}). "
             "Wrap up exploratory tool calls and finalize your answer or deliverable now."
         )
     elif max_steps_limit > 1 and step_num >= max_steps_limit:
-        task_instruction += (
-            f"\n\nRuntime notice: You are on the final step (step {step_num} of {max_steps_limit}). "
+        tail_parts.append(
+            f"Runtime notice: You are on the final step (step {step_num} of {max_steps_limit}). "
             "Provide your final response now instead of starting additional exploratory tool calls."
         )
-    chat_messages = _build_model_messages(working_state, mandatory_context, task_instruction)
+    tail_instruction = "\n\n".join(tail_parts)
+    chat_messages = _build_model_messages(
+        working_state,
+        mandatory_context,
+        task_instruction,
+        tail_instruction=tail_instruction,
+    )
 
     tool_defs = [
         definition for definition in registry.get_tool_definitions()
         if _authorized_tool(state, registry, definition.name)
     ]
     if state.get("autonomous_task"):
-        tool_defs.append(PREPARE_TASK)
+        tool_defs.append(build_prepare_task_tool(active_skills))
         if assessment.get("steps"):
             tool_defs.append(VERIFY_STEP)
+    tool_defs.sort(key=lambda definition: definition.name)
 
     # This is checkpointed run state; keep decisions scoped to this execution.
     # Temporary approval must never mutate a persisted routing profile.
@@ -1012,18 +1150,51 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     try:
         provider, selection = router.select_model_for_task(routing_ctx)
     except ModelCapabilityMismatch as initial_exc:
-        working_state, compact_res = _try_compact_working_state(
+        working_state, micro_res = _try_micro_compact_working_state(
+            working_state,
+            retrieved_context=mandatory_context,
+            task_instruction=task_instruction,
+            tail_instruction=tail_instruction,
+            tool_defs=tool_defs,
+            model_name=None,
+            force=True,
+        )
+        if micro_res.compacted:
+            compaction_applied = True
+            micro_compacted_in_run = True
+            compaction_events.append({
+                "strategy": micro_res.strategy,
+                "before_estimated_tokens": micro_res.before_estimated_tokens,
+                "after_estimated_tokens": micro_res.after_estimated_tokens,
+                "compacted_messages": micro_res.compacted_messages,
+            })
+
+        working_state, compact_res = await _try_compact_working_state(
             working_state,
             user_message=state.get("user_message"),
             retrieved_context=mandatory_context,
             task_instruction=task_instruction,
+            tail_instruction=tail_instruction,
             tool_defs=tool_defs,
             model_name=None,
             target_tokens=max(MIN_CLAMPED_OUTPUT_TOKENS, routing_input_tokens // 2),
             force=True,
         )
         if compact_res.compacted:
-            chat_messages = _build_model_messages(working_state, mandatory_context, task_instruction)
+            compaction_applied = True
+            compaction_events.append({
+                "strategy": compact_res.strategy,
+                "before_estimated_tokens": compact_res.before_estimated_tokens,
+                "after_estimated_tokens": compact_res.after_estimated_tokens,
+                "compacted_messages": compact_res.compacted_messages,
+            })
+        if compaction_applied:
+            chat_messages = _build_model_messages(
+                working_state,
+                mandatory_context,
+                task_instruction,
+                tail_instruction=tail_instruction,
+            )
             routing_input_tokens = _estimate_prompt_tokens(chat_messages, tool_defs)
             required_margin = max(
                 DEFAULT_SAFETY_MARGIN_MINIMUM,
@@ -1037,9 +1208,6 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                 provider, selection = router.select_model_for_task(routing_ctx)
             except Exception as retry_exc:
                 selection_error = retry_exc
-            else:
-                compaction_applied = True
-                compacted_messages_total += compact_res.compacted_messages
         else:
             selection_error = initial_exc
     except Exception as exc:
@@ -1189,6 +1357,31 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     estimator = create_token_estimator(selection.model_name)
     effective_context_window = selection.context_window or UNKNOWN_CONTEXT_WINDOW_FALLBACK
     available_capabilities = _available_context_capabilities(routing_ctx, meta, tool_defs)
+    provider_meta = router.get_provider_metadata(selection.provider_name)
+    provider_privacy_status = provider_meta.privacy_status if provider_meta else None
+    effective_privacy_str = privacy_value if isinstance(privacy_value, str) else _state_privacy_policy(working_state)
+    local_only_compaction = bool(_constraints(working_state).local_only)
+
+    micro_trigger_tokens = (
+        min(int(effective_context_window * MICRO_COMPACT_THRESHOLD_RATIO), settings.COMPACTION_MICRO_TOKEN_THRESHOLD)
+        if selection.context_window is not None
+        else settings.COMPACTION_MICRO_TOKEN_THRESHOLD
+    )
+    micro_min_savings_tokens = (
+        min(int(effective_context_window * 0.10), settings.COMPACTION_MICRO_MIN_SAVINGS_TOKENS)
+        if selection.context_window is not None
+        else settings.COMPACTION_MICRO_MIN_SAVINGS_TOKENS
+    )
+    full_trigger_tokens = (
+        min(int(effective_context_window * AUTO_COMPACT_THRESHOLD_RATIO), settings.COMPACTION_SOFT_TOKEN_THRESHOLD)
+        if selection.context_window is not None
+        else None
+    )
+    full_target_tokens = (
+        min(int(effective_context_window * AUTO_COMPACT_TARGET_RATIO), settings.COMPACTION_TARGET_TOKEN_BUDGET)
+        if selection.context_window is not None
+        else None
+    )
 
     base_messages: list[ChatMessage] = []
     fixed_input_tokens = 0
@@ -1198,36 +1391,111 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     final_estimate = 0
 
     for compaction_pass in range(2):
-        base_messages = _build_model_messages(working_state, [], task_instruction)
+        base_messages = _build_model_messages(
+            working_state,
+            [],
+            task_instruction,
+            tail_instruction=tail_instruction,
+        )
         fixed_input_tokens = _estimate_prompt_tokens(base_messages, tool_defs, selection.model_name)
-        empty_context_messages = _build_model_messages(working_state, [""], task_instruction)
+        empty_context_messages = _build_model_messages(
+            working_state,
+            [""],
+            task_instruction,
+            tail_instruction=tail_instruction,
+        )
         context_wrapper_tokens = max(
             0,
             _estimate_prompt_tokens(empty_context_messages, tool_defs, selection.model_name) - fixed_input_tokens,
         )
         fixed_input_tokens += context_wrapper_tokens
 
-        if compaction_pass == 0 and selection.context_window is not None:
-            trigger_limit = int(selection.context_window * AUTO_COMPACT_THRESHOLD_RATIO)
-            if fixed_input_tokens + reserved_output_tokens >= trigger_limit or (
+        exceeds_hard_window = (
+            selection.context_window is not None
+            and fixed_input_tokens + reserved_output_tokens + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
+        )
+        approaching_full = (
+            full_trigger_tokens is not None
+            and selection.context_window is not None
+            and (
+                fixed_input_tokens + reserved_output_tokens >= full_trigger_tokens
+                or exceeds_hard_window
+            )
+        )
+        if compaction_pass == 0 and not micro_compacted_in_run and (
+            fixed_input_tokens >= micro_trigger_tokens or approaching_full
+        ):
+            working_state, micro_res = _try_micro_compact_working_state(
+                working_state,
+                retrieved_context=[],
+                task_instruction=task_instruction,
+                tail_instruction=tail_instruction,
+                tool_defs=tool_defs,
+                model_name=selection.model_name,
+                min_savings_tokens=micro_min_savings_tokens,
+                force=exceeds_hard_window,
+            )
+            if micro_res.compacted:
+                compaction_applied = True
+                micro_compacted_in_run = True
+                compaction_events.append({
+                    "strategy": micro_res.strategy,
+                    "before_estimated_tokens": micro_res.before_estimated_tokens,
+                    "after_estimated_tokens": micro_res.after_estimated_tokens,
+                    "compacted_messages": micro_res.compacted_messages,
+                })
+                base_messages = _build_model_messages(
+                    working_state,
+                    [],
+                    task_instruction,
+                    tail_instruction=tail_instruction,
+                )
+                fixed_input_tokens = _estimate_prompt_tokens(base_messages, tool_defs, selection.model_name)
+                empty_context_messages = _build_model_messages(
+                    working_state,
+                    [""],
+                    task_instruction,
+                    tail_instruction=tail_instruction,
+                )
+                context_wrapper_tokens = max(
+                    0,
+                    _estimate_prompt_tokens(empty_context_messages, tool_defs, selection.model_name) - fixed_input_tokens,
+                )
+                fixed_input_tokens += context_wrapper_tokens
+
+        if compaction_pass == 0 and full_trigger_tokens is not None and full_target_tokens is not None and selection.context_window is not None:
+            if fixed_input_tokens + reserved_output_tokens >= full_trigger_tokens or (
                 fixed_input_tokens + reserved_output_tokens + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
             ):
                 target_input = max(
                     256,
-                    int(selection.context_window * AUTO_COMPACT_TARGET_RATIO) - reserved_output_tokens - context_wrapper_tokens,
+                    full_target_tokens - reserved_output_tokens - context_wrapper_tokens,
                 )
-                working_state, compact_res = _try_compact_working_state(
+                working_state, compact_res = await _try_compact_working_state(
                     working_state,
                     user_message=state.get("user_message"),
                     retrieved_context=[],
                     task_instruction=task_instruction,
+                    tail_instruction=tail_instruction,
                     tool_defs=tool_defs,
                     model_name=selection.model_name,
                     target_tokens=target_input,
+                    router=router,
+                    provider_name=selection.provider_name,
+                    provider_privacy_status=provider_privacy_status,
+                    privacy_policy=effective_privacy_str,
+                    local_only=local_only_compaction,
+                    routing_context=routing_ctx,
+                    context_window=selection.context_window,
                 )
                 if compact_res.compacted:
                     compaction_applied = True
-                    compacted_messages_total += compact_res.compacted_messages
+                    compaction_events.append({
+                        "strategy": compact_res.strategy,
+                        "before_estimated_tokens": compact_res.before_estimated_tokens,
+                        "after_estimated_tokens": compact_res.after_estimated_tokens,
+                        "compacted_messages": compact_res.compacted_messages,
+                    })
                     continue
 
         system_tokens = sum(
@@ -1267,7 +1535,12 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                     project_id=project_name if isinstance(project_name, str) else None,
                     available_capabilities=available_capabilities,
                 )
-                chat_messages = _build_model_messages(working_state, context_package.rendered_context, task_instruction)
+                chat_messages = _build_model_messages(
+                    working_state,
+                    context_package.rendered_context,
+                    task_instruction,
+                    tail_instruction=tail_instruction,
+                )
                 final_estimate = _estimate_prompt_tokens(chat_messages, tool_defs, selection.model_name)
                 margin = context_package.manifest.budget.safety_margin_tokens
                 if final_estimate + allocation_reserved_output + margin <= effective_context_window:
@@ -1291,32 +1564,76 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         should_compact_after = (
             compaction_pass == 0
             and selection.context_window is not None
+            and full_trigger_tokens is not None
+            and full_target_tokens is not None
             and (
                 allocation_error is not None
-                or final_estimate + reserved_output_tokens >= int(selection.context_window * AUTO_COMPACT_THRESHOLD_RATIO)
+                or final_estimate + reserved_output_tokens >= full_trigger_tokens
             )
         )
         if should_compact_after:
+            step_compacted = False
+            force_micro = allocation_error is not None or (
+                selection.context_window is not None
+                and final_estimate + reserved_output_tokens + DEFAULT_SAFETY_MARGIN_MINIMUM > selection.context_window
+            )
+            if not micro_compacted_in_run:
+                working_state, micro_res = _try_micro_compact_working_state(
+                    working_state,
+                    retrieved_context=[],
+                    task_instruction=task_instruction,
+                    tail_instruction=tail_instruction,
+                    tool_defs=tool_defs,
+                    model_name=selection.model_name,
+                    min_savings_tokens=micro_min_savings_tokens,
+                    force=force_micro,
+                )
+                if micro_res.compacted:
+                    compaction_applied = True
+                    micro_compacted_in_run = True
+                    step_compacted = True
+                    compaction_events.append({
+                        "strategy": micro_res.strategy,
+                        "before_estimated_tokens": micro_res.before_estimated_tokens,
+                        "after_estimated_tokens": micro_res.after_estimated_tokens,
+                        "compacted_messages": micro_res.compacted_messages,
+                    })
+
             extra_context_tokens = max(0, final_estimate - fixed_input_tokens) if allocation_error is None else 0
             target_base = max(
                 256,
-                int(selection.context_window * AUTO_COMPACT_TARGET_RATIO)
+                full_target_tokens
                 - reserved_output_tokens
                 - context_wrapper_tokens
                 - extra_context_tokens,
             )
-            working_state, compact_res = _try_compact_working_state(
+            working_state, compact_res = await _try_compact_working_state(
                 working_state,
                 user_message=state.get("user_message"),
                 retrieved_context=[],
                 task_instruction=task_instruction,
+                tail_instruction=tail_instruction,
                 tool_defs=tool_defs,
                 model_name=selection.model_name,
                 target_tokens=target_base,
+                router=router,
+                provider_name=selection.provider_name,
+                provider_privacy_status=provider_privacy_status,
+                privacy_policy=effective_privacy_str,
+                local_only=local_only_compaction,
+                routing_context=routing_ctx,
+                context_window=selection.context_window,
             )
             if compact_res.compacted:
                 compaction_applied = True
-                compacted_messages_total += compact_res.compacted_messages
+                step_compacted = True
+                compaction_events.append({
+                    "strategy": compact_res.strategy,
+                    "before_estimated_tokens": compact_res.before_estimated_tokens,
+                    "after_estimated_tokens": compact_res.after_estimated_tokens,
+                    "compacted_messages": compact_res.compacted_messages,
+                })
+            if step_compacted:
                 continue
 
         if allocation_error is not None:
@@ -1324,30 +1641,13 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
         break
 
     if compaction_applied and trace_service:
-        before_tokens = _measure_working_state_tokens(
-            state,
-            retrieved_context=[],
-            task_instruction=task_instruction,
-            tool_defs=tool_defs,
-            model_name=selection.model_name,
-        )
-        after_tokens = _measure_working_state_tokens(
-            working_state,
-            retrieved_context=[],
-            task_instruction=task_instruction,
-            tool_defs=tool_defs,
-            model_name=selection.model_name,
-        )
-        await trace_service.record_event(
-            run_id=state["run_id"],
-            session_id=state["session_id"],
-            event_type="context_compacted",
-            payload={
-                "before_estimated_tokens": before_tokens,
-                "after_estimated_tokens": after_tokens,
-                "compacted_messages": compacted_messages_total,
-            },
-        )
+        for compaction_event in compaction_events:
+            await trace_service.record_event(
+                run_id=state["run_id"],
+                session_id=state["session_id"],
+                event_type="context_compacted",
+                payload=compaction_event,
+            )
 
     if context_package is not None:
         used_context_tokens = max(
@@ -1533,6 +1833,8 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
                 "prompt_tokens": usage.prompt_tokens,
                 "completion_tokens": usage.completion_tokens,
                 "total_tokens": usage.total_tokens,
+                "cached_prompt_tokens": usage.cached_prompt_tokens,
+                "cache_creation_tokens": usage.cache_creation_tokens,
                 "duration_ms": model_duration_ms,
             },
         )
@@ -1938,6 +2240,7 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
     """Execute requested tools within sandbox with strict per-tool authorization defense."""
     services = _get_services(config)
     registry: ToolRegistry = services["tool_registry"]
+    active_skills: SkillRegistry = services["skill_registry"]
     trace_service: Optional[TraceService] = services["trace_service"]
 
     tool_requests = state.get("tool_requests", [])
@@ -1968,7 +2271,7 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
 
         current_state = {**state, "public_web_tainted": public_web_tainted}
         tool = _authorized_tool(current_state, registry, tool_name)
-        control = _active_control(state, tool_name)
+        control = _active_control(state, tool_name, active_skills=active_skills)
         decision = _permission(state, tool) if tool else PermissionDecision.AUTOMATIC
         tool_input = approval_info.get("arguments", tc["arguments"]) if approval_status == "edited" else tc["arguments"]
         schema = control.parameters if control else tool.parameters_schema if tool else None
@@ -2062,8 +2365,8 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                         **current_state, "task_assessment": assessment, "successful_observations": successful_observations,
                         "public_web_tainted": not _public_web_allowed(current_state),
                     }
-                    if control.name == PREPARE_TASK.name:
-                        assessment, output = prepare_task(control_state, tool_input, registry)
+                    if control.name == "prepare_task":
+                        assessment, output = prepare_task(control_state, tool_input, registry, active_skills=active_skills)
                         if "research" in assessment["skills"] and research_state is None:
                             research_state = ResearchState().to_dict()
                     else:
@@ -2073,7 +2376,7 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                     if trace_service:
                         await trace_service.record_event(
                             run_id=state["run_id"], session_id=state["session_id"],
-                            event_type="task_prepared" if control.name == PREPARE_TASK.name else "task_step_recorded",
+                            event_type="task_prepared" if control.name == "prepare_task" else "task_step_recorded",
                             payload=assessment,
                         )
                 else:

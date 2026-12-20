@@ -3,7 +3,7 @@ import pytest
 
 from app.core.errors import ProviderError
 from app.models.anthropic_provider import AnthropicModelProvider
-from app.models.base import ChatMessage, ModelRequest
+from app.models.base import ChatMessage, ModelRequest, ModelRole
 from app.models.openai_provider import OpenAICompatibleProvider
 from app.models.wire_capabilities import local_endpoint, openai_compatible_settings
 from app.tools.registry import ToolRegistry
@@ -127,7 +127,7 @@ async def test_search_uses_shared_tool_contract_across_model_providers(monkeypat
         })
         result = await OpenAICompatibleProvider(provider_name=provider).generate(req)
         tools = [entry["function"] for entry in requests[0][2]["tools"]]
-    assert [tool["name"] for tool in tools] == ["web_search", "web_fetch"]
+    assert [tool["name"] for tool in tools] == ["web_fetch", "web_search"]
     assert result.tool_calls[0].name == "web_search" and result.tool_calls[0].arguments == arguments
 
 
@@ -263,3 +263,141 @@ async def test_deepseek_truncated_tool_call_sets_diagnostic_flag():
     assert deepseek_resp.finish_reason == "length"
     assert deepseek_resp.tool_calls == []
     assert deepseek_resp.provider_diagnostics.get("truncated_tool_call") is True
+
+
+async def test_openai_compatible_sorts_tools_and_serializes_arguments_deterministically(monkeypatch):
+    from app.models.base import ToolCallRequest, ToolDefinition
+
+    requests = intercept(monkeypatch, "app.models.openai_provider", {
+        "choices": [{"finish_reason": "stop", "message": {"content": "Done."}}],
+        "usage": {
+            "prompt_tokens": 2000,
+            "completion_tokens": 50,
+            "total_tokens": 2050,
+            "prompt_tokens_details": {"cached_tokens": 1600},
+        },
+    })
+    req = ModelRequest(
+        messages=[
+            ChatMessage(role=ModelRole.USER, content="Check files."),
+            ChatMessage(
+                role=ModelRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ToolCallRequest(id="c-1", name="read_workspace_file", arguments={"z_key": 2, "a_key": 1}),
+                ],
+            ),
+            ChatMessage(role=ModelRole.TOOL, name="read_workspace_file", tool_call_id="c-1", content="file body"),
+        ],
+        tools=[
+            ToolDefinition(name="z_tool", description="Z", parameters={"type": "object", "properties": {"b": {}, "a": {}}}),
+            ToolDefinition(name="a_tool", description="A", parameters={"type": "object", "properties": {"y": {}, "x": {}}}),
+        ],
+        selected_model="gpt-4o-mini",
+    )
+
+    resp = await OpenAICompatibleProvider(provider_name="openai", api_key="key").generate(req)
+    _, _, payload, _ = requests[0]
+
+    assert [entry["function"]["name"] for entry in payload["tools"]] == ["a_tool", "z_tool"]
+    assert payload["messages"][1]["tool_calls"][0]["function"]["arguments"] == '{"a_key": 1, "z_key": 2}'
+    assert list(payload["tools"][0]["function"]["parameters"]["properties"].keys()) == ["x", "y"]
+    assert resp.usage.prompt_tokens == 2000
+    assert resp.usage.cached_prompt_tokens == 1600
+
+
+async def test_deepseek_parses_prompt_cache_hit_tokens():
+    async def deepseek_handler(_req: httpx.Request):
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": "Cached answer."}}],
+            "usage": {
+                "prompt_tokens": 18400,
+                "completion_tokens": 620,
+                "total_tokens": 19020,
+                "prompt_cache_hit_tokens": 16376,
+                "prompt_cache_miss_tokens": 2024,
+            },
+        })
+
+    resp = await OpenAICompatibleProvider(
+        provider_name="deepseek",
+        api_key="key",
+        transport=httpx.MockTransport(deepseek_handler),
+    ).generate(request("deepseek-flash", "instant"))
+    assert resp.usage.prompt_tokens == 18400
+    assert resp.usage.completion_tokens == 620
+    assert resp.usage.total_tokens == 19020
+    assert resp.usage.cached_prompt_tokens == 16376
+    assert resp.usage.cache_creation_tokens == 0
+
+
+async def test_anthropic_prompt_caching_breakpoints_and_usage(monkeypatch):
+    from app.models.base import ToolCallRequest, ToolDefinition
+
+    requests = intercept(monkeypatch, "app.models.anthropic_provider", {
+        "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": "Claude cached response."}],
+        "usage": {
+            "input_tokens": 120,
+            "cache_creation_input_tokens": 1200,
+            "cache_read_input_tokens": 17080,
+            "output_tokens": 410,
+        },
+    })
+    req = ModelRequest(
+        messages=[
+            ChatMessage(role=ModelRole.SYSTEM, content="Immutable root system policy."),
+            ChatMessage(role=ModelRole.USER, content="Turn 1 user question."),
+            ChatMessage(
+                role=ModelRole.ASSISTANT,
+                content="Calling tool 1.",
+                tool_calls=[ToolCallRequest(id="t1", name="web_fetch", arguments={"url": "https://example.com"})],
+            ),
+            ChatMessage(role=ModelRole.TOOL, name="web_fetch", tool_call_id="t1", content="Result 1"),
+            ChatMessage(
+                role=ModelRole.ASSISTANT,
+                content="Calling tool 2.",
+                tool_calls=[ToolCallRequest(id="t2", name="web_search", arguments={"query": "cache"})],
+            ),
+            ChatMessage(role=ModelRole.TOOL, name="web_search", tool_call_id="t2", content="Result 2"),
+            ChatMessage(role=ModelRole.USER, content="Runtime notice: Recorded plan status: 1: verified"),
+        ],
+        tools=[
+            ToolDefinition(name="web_search", description="Search", parameters={"type": "object"}),
+            ToolDefinition(name="web_fetch", description="Fetch", parameters={"type": "object"}),
+        ],
+        selected_model="claude-sonnet-4-6",
+        selected_reasoning="high",
+    )
+
+    resp = await AnthropicModelProvider(api_key="test-key").generate(req)
+    _, _, payload, _ = requests[0]
+
+    assert payload["system"] == [{
+        "type": "text",
+        "text": "Immutable root system policy.",
+        "cache_control": {"type": "ephemeral"},
+    }]
+    assert [t["name"] for t in payload["tools"]] == ["web_fetch", "web_search"]
+    assert "cache_control" not in payload["tools"][0]
+    assert payload["tools"][1]["cache_control"] == {"type": "ephemeral"}
+
+    # Check message breakpoints: sliding anchor on converted[-4] and pre-turn prefix on converted[-2]
+    msgs = payload["messages"]
+    assert msgs[-4]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert msgs[-2]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert all("cache_control" not in block for block in msgs[-1]["content"])
+
+    # Count total cache_control breakpoints across system + tools + messages <= 4
+    total_breakpoints = (
+        sum(1 for b in payload["system"] if "cache_control" in b)
+        + sum(1 for t in payload["tools"] if "cache_control" in t)
+        + sum(1 for m in msgs for b in m["content"] if isinstance(b, dict) and "cache_control" in b)
+    )
+    assert total_breakpoints <= 4
+
+    assert resp.usage.cached_prompt_tokens == 17080
+    assert resp.usage.cache_creation_tokens == 1200
+    assert resp.usage.prompt_tokens == 18400
+    assert resp.usage.completion_tokens == 410
+    assert resp.usage.total_tokens == 18810

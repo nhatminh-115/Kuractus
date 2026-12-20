@@ -4497,6 +4497,11 @@ input:focus-visible {
   font-size: 7.2px;
 }
 
+.response-provenance__summary > span.response-provenance__cache-badge {
+  background: rgba(52, 211, 153, 0.08);
+  color: #6ee7b7;
+}
+
 .response-provenance__items {
   display: flex;
   gap: 5px;

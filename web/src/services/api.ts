@@ -41,6 +41,10 @@ import {
   AutomationRecordResponse,
   AutomationExecutionRecord,
   AutomationRunResponse,
+  SkillCreatePayload,
+  SkillRecord,
+  SkillsListResponse,
+  SkillUpdatePayload,
 } from '../types';
 import { isTauri } from '@tauri-apps/api/core';
 
@@ -1153,5 +1157,47 @@ export const api = {
         body: JSON.stringify({ is_active: isActive }),
       },
     ));
+  },
+
+  async fetchSkills(): Promise<SkillsListResponse> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/skills`));
+  },
+
+  async createSkill(payload: SkillCreatePayload): Promise<SkillRecord> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/skills`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async updateSkill(name: string, payload: SkillUpdatePayload): Promise<SkillRecord> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/skills/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async setSkillEnabled(name: string, enabled: boolean): Promise<SkillRecord> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/skills/${encodeURIComponent(name)}/enabled`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }));
+  },
+
+  async duplicateSkill(name: string, targetName?: string): Promise<SkillRecord> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/skills/${encodeURIComponent(name)}/duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(targetName ? { name: targetName } : {}),
+    }));
+  },
+
+  async deleteSkill(name: string): Promise<void> {
+    await handleResponse(await apiFetch(`${BASE_URL}/v1/skills/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }));
   },
 };

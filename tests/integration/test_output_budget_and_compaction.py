@@ -327,3 +327,592 @@ async def test_in_run_auto_compaction_prevents_context_overflow_and_preserves_db
             meta.model_context_windows.pop("mock-default", None)
         else:
             meta.model_context_windows["mock-default"] = prev_model_win
+
+
+@pytest.mark.asyncio
+async def test_soft_threshold_triggers_hybrid_compaction_and_local_only_never_calls_cloud(
+    async_client,
+    test_db_session,
+    monkeypatch,
+):
+    """Verify 120k soft cap on 1M DeepSeek, structured LLM compaction, extractive fallback, and local_only isolation."""
+    import json
+    from datetime import timedelta
+    from app.db.models import utc_now
+    from app.memory import compaction
+
+    compaction_requests = []
+    chat_requests = []
+    fail_compaction = False
+
+    async def fake_deepseek(request: httpx.Request):
+        body = json.loads(request.content)
+        sys_text = (body.get("messages") or [{}])[0].get("content", "")
+        is_compaction = "Summarize this earlier conversation segment" in "\n".join(
+            str(m.get("content") or "") for m in body.get("messages", [])
+        ) or "compacting an older portion" in sys_text
+        if is_compaction:
+            compaction_requests.append(body)
+            if fail_compaction:
+                return httpx.Response(503, json={"error": {"message": "Compaction overloaded"}})
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": (
+                        "1. **Goal & Constraints**\nAnalyze long research.\n"
+                        "2. **Verified Findings & Sources**\n- Preserved URL https://docs.kuractus.test/spec.\n"
+                        "3. **Decisions Made & Approaches Ruled Out**\n- Use soft compaction cap.\n"
+                        "4. **Files & Artifacts Created/Modified**\n- None.\n"
+                        "5. **Open Questions & Immediate Next Steps**\n- Return answer."
+                    ),
+                },
+            }]})
+        chat_requests.append(body)
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop",
+            "message": {"content": "Completed with soft-threshold compaction.", "reasoning_content": "done"},
+        }]})
+
+    adapter = OpenAICompatibleProvider(
+        provider_name="deepseek", api_key="mock-key", transport=httpx.MockTransport(fake_deepseek),
+    )
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek",
+        privacy_status="cloud",
+        default_model="deepseek-flash",
+        reasoning_support={"deepseek-flash": "max"},
+        tool_support={"deepseek-flash": "supported"},
+        model_context_windows={"deepseek-flash": 1_048_576},
+    ))
+
+    # Lower soft thresholds in settings so test runs fast while verifying 1M-window cap logic (< 80% of 1M)
+    monkeypatch.setattr(settings, "COMPACTION_MICRO_TOKEN_THRESHOLD", 6_000)
+    monkeypatch.setattr(settings, "COMPACTION_SOFT_TOKEN_THRESHOLD", 9_000)
+    monkeypatch.setattr(settings, "COMPACTION_TARGET_TOKEN_BUDGET", 4_500)
+
+    start = utc_now() - timedelta(minutes=30)
+    # 1. Public DeepSeek 1M session (~12k tokens < 891k window, > 9k soft cap) -> triggers llm_structured!
+    pub_sess = "soft-cap-deepseek-public"
+    test_db_session.add(SessionModel(id=pub_sess))
+    for i in range(10):
+        role = "user" if i % 2 == 0 else "assistant"
+        test_db_session.add(MessageModel(
+            id=f"pub-{i:02d}",
+            session_id=pub_sess,
+            role=role,
+            content=f"Turn {i}: " + ("detailed_benchmark_metrics_and_urls " * 260),
+            metadata_json={"privacy_policy": "public"},
+            created_at=start + timedelta(seconds=i),
+        ))
+    await test_db_session.commit()
+
+    resp = await async_client.post("/v1/chat", json={
+        "session_id": pub_sess,
+        "message": "Continue synthesizing the benchmarks.",
+        "model_override": "deepseek:deepseek-flash",
+        "reasoning_override": "instant",
+        "execution_constraints": {},
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "completed"
+    assert len(compaction_requests) == 1
+    assert compaction_requests[0].get("tools") is None
+    assert compaction_requests[0].get("temperature") == 0.0
+    assert compaction_requests[0].get("max_tokens") == 2048
+
+    run_events = (await async_client.get(f"/v1/runs/{resp.json()['run_id']}")).json()["events"]
+    compacted = [ev for ev in run_events if ev["event_type"] == "context_compacted"]
+    assert compacted and compacted[0]["payload"]["strategy"] == "llm_structured"
+    assert compacted[0]["payload"]["before_estimated_tokens"] > compacted[0]["payload"]["after_estimated_tokens"]
+
+    # 2. Provider error during structured compaction gracefully falls back to extractive without failing the run
+    fail_compaction = True
+    fallback_sess = "soft-cap-deepseek-fallback"
+    test_db_session.add(SessionModel(id=fallback_sess))
+    for i in range(10):
+        test_db_session.add(MessageModel(
+            id=f"fb-{i:02d}",
+            session_id=fallback_sess,
+            role="user" if i % 2 == 0 else "assistant",
+            content=f"Fallback turn {i}: " + ("metrics_token_block " * 260),
+            metadata_json={"privacy_policy": "public"},
+            created_at=start + timedelta(seconds=i),
+        ))
+    await test_db_session.commit()
+
+    resp_fb = await async_client.post("/v1/chat", json={
+        "session_id": fallback_sess,
+        "message": "Summarize now.",
+        "model_override": "deepseek:deepseek-flash",
+        "reasoning_override": "instant",
+        "execution_constraints": {},
+    })
+    assert resp_fb.status_code == 200, resp_fb.text
+    assert resp_fb.json()["status"] == "completed"
+    fb_events = (await async_client.get(f"/v1/runs/{resp_fb.json()['run_id']}")).json()["events"]
+    fb_compacted = [ev for ev in fb_events if ev["event_type"] == "context_compacted"]
+    assert fb_compacted and fb_compacted[-1]["payload"]["strategy"] == "extractive"
+
+    # 3. Session compaction: public session upgrades via DeepSeek when eligible,
+    # while local_only session NEVER calls cloud even when DeepSeek is registered as default provider.
+    fail_compaction = False
+    monkeypatch.setattr(model_router, "_default_provider_name", "deepseek")
+
+    comp_before = len(compaction_requests)
+    local_sess = "session-compact-local-only"
+    test_db_session.add(SessionModel(id=local_sess))
+    for i in range(20):
+        test_db_session.add(MessageModel(
+            id=f"loc-{i:02d}",
+            session_id=local_sess,
+            role="user" if i % 2 == 0 else "assistant",
+            content=f"Local-only turn {i}: " + ("sensitive_local_data " * 120),
+            metadata_json={"privacy_policy": "local_only" if i == 0 else "public"},
+            created_at=start + timedelta(seconds=i),
+        ))
+    await test_db_session.commit()
+
+    local_compact = await async_client.post(f"/v1/sessions/{local_sess}/context/compact")
+    assert local_compact.status_code == 200
+    assert local_compact.json()["availability"] == "compacted"
+    assert local_compact.json()["strategy"] == "extractive"
+    assert len(compaction_requests) == comp_before  # Cloud never called for local_only!
+
+    cloud_sess = "session-compact-public-cloud"
+    test_db_session.add(SessionModel(id=cloud_sess))
+    for i in range(20):
+        test_db_session.add(MessageModel(
+            id=f"cld-{i:02d}",
+            session_id=cloud_sess,
+            role="user" if i % 2 == 0 else "assistant",
+            content=f"Public turn {i}: " + ("public_research_text " * 120),
+            metadata_json={"privacy_policy": "public"},
+            created_at=start + timedelta(seconds=i),
+        ))
+    await test_db_session.commit()
+
+    # GET inspect remains read-only with 0 LLM calls
+    inspect_res = await async_client.get(f"/v1/sessions/{cloud_sess}/context")
+    assert inspect_res.status_code == 200
+    assert len(compaction_requests) == comp_before
+
+    # POST compact calls eligible cloud structured summary cleanly
+    cloud_compact = await async_client.post(f"/v1/sessions/{cloud_sess}/context/compact")
+    assert cloud_compact.status_code == 200
+    cloud_body = cloud_compact.json()
+    assert cloud_body["availability"] == "compacted"
+    assert cloud_body["strategy"] == "llm_structured"
+    assert cloud_body["after_estimated_tokens"] < cloud_body["before_estimated_tokens"]
+    assert len(compaction_requests) == comp_before + 1
+    assert isinstance(compaction.checkpoint_for(await test_db_session.get(SessionModel, cloud_sess)), compaction.ContextCheckpoint)
+
+
+@pytest.mark.asyncio
+async def test_proactive_tier1_micro_compaction_during_deepseek_tool_loop(
+    async_client,
+    setup_test_workspace,
+    monkeypatch,
+):
+    """Tier-1 micro-compaction prunes older stale tool outputs before Tier-2 while preserving DeepSeek thinking + pairing."""
+    import json
+
+    for idx in range(1, 5):
+        (setup_test_workspace / f"doc_{idx}.txt").write_text(
+            f"Document {idx}: " + (f"finding_token_{idx}_details " * 180),
+            encoding="utf-8",
+        )
+
+    round_payloads: list[dict] = []
+
+    async def fake_deepseek_tools(request: httpx.Request):
+        body = json.loads(request.content)
+        round_payloads.append(body)
+        step = len(round_payloads)
+        if step == 1:
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "content": "",
+                    "reasoning_content": "thinking-prepare",
+                    "tool_calls": [{
+                        "id": "ds-prepare-1",
+                        "type": "function",
+                        "function": {
+                            "name": "prepare_task",
+                            "arguments": json.dumps({
+                                "intent": "Read docs",
+                                "complexity": "medium",
+                                "skills": ["coding"],
+                            }),
+                        },
+                    }],
+                },
+            }]})
+        if 2 <= step <= 5:
+            doc_idx = step - 1
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "content": "",
+                    "reasoning_content": f"thinking-step-{doc_idx}",
+                    "tool_calls": [{
+                        "id": f"ds-call-{doc_idx}",
+                        "type": "function",
+                        "function": {
+                            "name": "read_workspace_file",
+                            "arguments": json.dumps({"path": f"doc_{doc_idx}.txt"}),
+                        },
+                    }],
+                },
+            }]})
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop",
+            "message": {
+                "content": "Synthesized doc_1..doc_4 cleanly.",
+                "reasoning_content": "thinking-final",
+            },
+        }]})
+
+    adapter = OpenAICompatibleProvider(
+        provider_name="deepseek", api_key="mock-key", transport=httpx.MockTransport(fake_deepseek_tools),
+    )
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek",
+        privacy_status="cloud",
+        default_model="deepseek-flash",
+        reasoning_support={"deepseek-flash": "max"},
+        tool_support={"deepseek-flash": "supported"},
+        model_context_windows={"deepseek-flash": 1_048_576},
+    ))
+
+    # Micro-compact threshold (2200) triggers proactively before Tier-2 soft cap (50_000)
+    monkeypatch.setattr(settings, "COMPACTION_MICRO_TOKEN_THRESHOLD", 2_200)
+    monkeypatch.setattr(settings, "COMPACTION_MICRO_MIN_SAVINGS_TOKENS", 1_500)
+    monkeypatch.setattr(settings, "COMPACTION_SOFT_TOKEN_THRESHOLD", 50_000)
+    monkeypatch.setattr(settings, "COMPACTION_TARGET_TOKEN_BUDGET", 40_000)
+
+    resp = await async_client.post("/v1/chat", json={
+        "session_id": "tier1-micro-deepseek-tools",
+        "message": "Read doc_1.txt through doc_4.txt and summarize.",
+        "model_override": "deepseek:deepseek-flash",
+        "reasoning_override": "high",
+        "execution_constraints": {},
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "completed"
+    assert resp.json()["response"] == "Synthesized doc_1..doc_4 cleanly."
+
+    # Verify micro_tool_prune trace event ran cleanly
+    events = (await async_client.get(f"/v1/runs/{resp.json()['run_id']}")).json()["events"]
+    micro_events = [
+        ev for ev in events
+        if ev["event_type"] == "context_compacted" and ev["payload"].get("strategy") == "micro_tool_prune"
+    ]
+    assert micro_events, f"Expected micro_tool_prune event, got {[e['payload'] for e in events if e['event_type'] == 'context_compacted']}"
+    assert micro_events[0]["payload"]["after_estimated_tokens"] < micro_events[0]["payload"]["before_estimated_tokens"]
+
+    # Inspect the final model request: doc_1 & doc_2 pruned, latest 2 rounds (doc_3, doc_4) intact, reasoning_content preserved on assistant calls
+    final_messages = round_payloads[-1]["messages"]
+    tool_msgs = [m for m in final_messages if m["role"] == "tool"]
+    assert len(tool_msgs) == 5
+    assert "[Tool output micro-compacted]" in tool_msgs[1]["content"]
+    assert "path=doc_1.txt" in tool_msgs[1]["content"]
+    assert "[Tool output micro-compacted]" in tool_msgs[2]["content"]
+    assert "finding_token_3_details" in tool_msgs[3]["content"]
+    assert "finding_token_4_details" in tool_msgs[4]["content"]
+    assistant_calls = [m for m in final_messages if m["role"] == "assistant" and m.get("tool_calls")]
+    assert len(assistant_calls) == 5
+    assert all(m.get("reasoning_content") for m in assistant_calls)
+
+
+@pytest.mark.asyncio
+async def test_kv_cache_hygiene_immutable_system_with_plan_updates_and_provider_cache_events(
+    async_client,
+    setup_test_workspace,
+    monkeypatch,
+):
+    """System prompt and sorted tools stay identical across plan steps while tail notices and cache hits record cleanly."""
+    import json
+
+    (setup_test_workspace / "spec.txt").write_text("KV cache hygiene test data.", encoding="utf-8")
+    round_payloads: list[dict] = []
+
+    async def fake_deepseek_cached(request: httpx.Request):
+        body = json.loads(request.content)
+        round_payloads.append(body)
+        step = len(round_payloads)
+        if step == 1:
+            return httpx.Response(200, json={
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "",
+                        "reasoning_content": "thought-1-plan",
+                        "tool_calls": [{
+                            "id": "call-prep",
+                            "type": "function",
+                            "function": {
+                                "name": "prepare_task",
+                                "arguments": json.dumps({
+                                    "intent": "Verify KV cache immutability",
+                                    "complexity": "complex",
+                                    "skills": ["coding"],
+                                    "steps": [
+                                        {"action": "Read spec file", "check": "spec read", "tool_backed": True},
+                                        {"action": "Deliver summary", "check": "summary written", "tool_backed": False},
+                                    ],
+                                }),
+                            },
+                        }],
+                    },
+                }],
+                "usage": {
+                    "prompt_tokens": 5000,
+                    "completion_tokens": 80,
+                    "total_tokens": 5080,
+                    "prompt_cache_hit_tokens": 0,
+                },
+            })
+        if step == 2:
+            return httpx.Response(200, json={
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "",
+                        "reasoning_content": "thought-2-read",
+                        "tool_calls": [{
+                            "id": "call-read",
+                            "type": "function",
+                            "function": {
+                                "name": "read_workspace_file",
+                                "arguments": json.dumps({"path": "spec.txt"}),
+                            },
+                        }],
+                    },
+                }],
+                "usage": {
+                    "prompt_tokens": 6000,
+                    "completion_tokens": 60,
+                    "total_tokens": 6060,
+                    "prompt_cache_hit_tokens": 4800,
+                },
+            })
+        if step == 3:
+            return httpx.Response(200, json={
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "",
+                        "reasoning_content": "thought-3-verify",
+                        "tool_calls": [{
+                            "id": "call-verify",
+                            "type": "function",
+                            "function": {
+                                "name": "verify_task_step",
+                                "arguments": json.dumps({
+                                    "step": 1,
+                                    "status": "verified",
+                                    "finding": "Read spec file successfully",
+                                    "observations": ["call-read"],
+                                }),
+                            },
+                        }],
+                    },
+                }],
+                "usage": {
+                    "prompt_tokens": 7000,
+                    "completion_tokens": 70,
+                    "total_tokens": 7070,
+                    "prompt_cache_hit_tokens": 5950,
+                },
+            })
+        if step == 4:
+            return httpx.Response(200, json={
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "",
+                        "reasoning_content": "thought-4-verify-2",
+                        "tool_calls": [{
+                            "id": "call-verify-2",
+                            "type": "function",
+                            "function": {
+                                "name": "verify_task_step",
+                                "arguments": json.dumps({
+                                    "step": 2,
+                                    "status": "verified",
+                                    "finding": "Ready to summarize",
+                                }),
+                            },
+                        }],
+                    },
+                }],
+                "usage": {
+                    "prompt_tokens": 7500,
+                    "completion_tokens": 40,
+                    "total_tokens": 7540,
+                    "prompt_cache_hit_tokens": 6800,
+                },
+            })
+        return httpx.Response(200, json={
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": "Completed plan cleanly.",
+                    "reasoning_content": "thought-5-final",
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 8000,
+                "completion_tokens": 50,
+                "total_tokens": 8050,
+                "prompt_cache_hit_tokens": 7200,
+            },
+        })
+
+    adapter = OpenAICompatibleProvider(
+        provider_name="deepseek", api_key="mock-key", transport=httpx.MockTransport(fake_deepseek_cached),
+    )
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek",
+        privacy_status="cloud",
+        default_model="deepseek-flash",
+        reasoning_support={"deepseek-flash": "high"},
+        tool_support={"deepseek-flash": "supported"},
+        model_context_windows={"deepseek-flash": 1_048_576},
+    ))
+
+    resp = await async_client.post("/v1/chat", json={
+        "session_id": "kv-cache-hygiene-sess",
+        "message": "Read spec.txt and verify plan step.",
+        "model_override": "deepseek:deepseek-flash",
+        "reasoning_override": "high",
+        "execution_constraints": {},
+        "metadata": {"max_steps": 6},
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "completed"
+    assert len(round_payloads) == 5
+
+    # 1) System message (messages[0]) must stay byte-for-byte identical across all 5 rounds
+    #    (even across prepare_task, verify_task_step, public_web_tainted flip, and step wrap-up nudge)
+    system_contents = [payload["messages"][0]["content"] for payload in round_payloads]
+    assert len(set(system_contents)) == 1
+    assert "Recorded plan status" not in system_contents[0]
+    assert "approaching the step limit" not in system_contents[0]
+
+    # 2) Dynamic plan status and penultimate wrap-up nudge sit at the tail of outbound messages
+    assert "Recorded plan status: 1: pending, 2: pending" in round_payloads[1]["messages"][-1]["content"]
+    assert "Recorded plan status: 1: verified, 2: pending" in round_payloads[3]["messages"][-1]["content"]
+    assert "Recorded plan status: 1: verified, 2: verified" in round_payloads[4]["messages"][-1]["content"]
+    assert "approaching the step limit (step 5 of 6)" in round_payloads[4]["messages"][-1]["content"]
+
+    # 3) Tool definitions sorted deterministically by name
+    for payload in round_payloads:
+        tool_names = [entry["function"]["name"] for entry in payload["tools"]]
+        assert tool_names == sorted(tool_names)
+
+    # 4) DeepSeek tool_calls <-> tool pairing + reasoning_content intact
+    final_msgs = round_payloads[-1]["messages"]
+    for idx, msg in enumerate(final_msgs):
+        if msg["role"] == "assistant" and msg.get("tool_calls"):
+            assert msg.get("reasoning_content")
+            assert final_msgs[idx + 1]["role"] == "tool"
+            assert final_msgs[idx + 1]["tool_call_id"] == msg["tool_calls"][0]["id"]
+
+    # 5) Run events & Session routing_provenance record cached_prompt_tokens
+    run_events = (await async_client.get(f"/v1/runs/{resp.json()['run_id']}")).json()["events"]
+    resp_events = [e for e in run_events if e["event_type"] == "model_response_received"]
+    assert [e["payload"]["cached_prompt_tokens"] for e in resp_events] == [0, 4800, 5950, 6800, 7200]
+
+    sess_detail = (await async_client.get("/v1/sessions/kv-cache-hygiene-sess")).json()
+    assistant_msg = next(m for m in sess_detail["messages"] if m["role"] == "assistant")
+    assert assistant_msg["routing_provenance"]["prompt_tokens"] == 33500
+    assert assistant_msg["routing_provenance"]["cached_prompt_tokens"] == 24750
+
+
+@pytest.mark.asyncio
+async def test_micro_compaction_batch_hysteresis_in_deepseek_tool_loop(
+    async_client,
+    setup_test_workspace,
+    monkeypatch,
+):
+    """Micro-compaction skips below min_savings_tokens and batches once stale savings cross threshold."""
+    import json
+
+    for idx in range(1, 5):
+        (setup_test_workspace / f"hyst_{idx}.txt").write_text(
+            f"Hyst {idx}: " + (f"chunk_{idx}_value " * 180),
+            encoding="utf-8",
+        )
+
+    round_count = 0
+
+    async def fake_deepseek_hysteresis(_req: httpx.Request):
+        nonlocal round_count
+        round_count += 1
+        if round_count == 1:
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "content": "",
+                    "reasoning_content": "plan",
+                    "tool_calls": [{
+                        "id": "h-prep",
+                        "type": "function",
+                        "function": {
+                            "name": "prepare_task",
+                            "arguments": json.dumps({"intent": "Read docs", "complexity": "medium", "skills": ["coding"]}),
+                        },
+                    }],
+                },
+            }]})
+        if 2 <= round_count <= 5:
+            doc_idx = round_count - 1
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "content": "",
+                    "reasoning_content": f"read-{doc_idx}",
+                    "tool_calls": [{
+                        "id": f"h-call-{doc_idx}",
+                        "type": "function",
+                        "function": {"name": "read_workspace_file", "arguments": json.dumps({"path": f"hyst_{doc_idx}.txt"})},
+                    }],
+                },
+            }]})
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop",
+            "message": {"content": "Finished without busting KV cache.", "reasoning_content": "done"},
+        }]})
+
+    adapter = OpenAICompatibleProvider(
+        provider_name="deepseek", api_key="mock-key", transport=httpx.MockTransport(fake_deepseek_hysteresis),
+    )
+    monkeypatch.setitem(model_router._providers, "deepseek", adapter)
+    monkeypatch.setitem(model_router._metadata, "deepseek", ProviderMetadata(
+        name="deepseek",
+        privacy_status="cloud",
+        default_model="deepseek-flash",
+        reasoning_support={"deepseek-flash": "max"},
+        tool_support={"deepseek-flash": "supported"},
+        model_context_windows={"deepseek-flash": 1_048_576},
+    ))
+
+    # Threshold exceeded (1,500), yet total stale savings (~2,200) stays below min_savings (6,000) -> no micro-prune!
+    monkeypatch.setattr(settings, "COMPACTION_MICRO_TOKEN_THRESHOLD", 1_500)
+    monkeypatch.setattr(settings, "COMPACTION_MICRO_MIN_SAVINGS_TOKENS", 6_000)
+    monkeypatch.setattr(settings, "COMPACTION_SOFT_TOKEN_THRESHOLD", 120_000)
+
+    resp = await async_client.post("/v1/chat", json={
+        "session_id": "hysteresis-skip-sess",
+        "message": "Read hyst_1.txt through hyst_4.txt.",
+        "model_override": "deepseek:deepseek-flash",
+        "reasoning_override": "high",
+    })
+    assert resp.status_code == 200, resp.text
+    events = (await async_client.get(f"/v1/runs/{resp.json()['run_id']}")).json()["events"]
+    assert not [e for e in events if e["event_type"] == "context_compacted"]

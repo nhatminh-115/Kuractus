@@ -381,7 +381,9 @@ async def test_deepseek_flash_continues_after_three_tavily_results(
         if item["event_type"] == "model_invocation" and item["payload"]["round"] == 3
     ]
     assert invocation["round"] == 3 and invocation["model"] == "deepseek-flash"
-    assert invocation["messages_count"] == len(model_calls[2]["messages"]) == 14
+    assert invocation["messages_count"] == len(model_calls[2]["messages"]) == 15
+    assert model_calls[0]["messages"][0]["content"] == model_calls[2]["messages"][0]["content"]
+    assert "Recorded plan status" in model_calls[2]["messages"][-1]["content"]
     assert invocation["tools_count"] == len(model_calls[2]["tools"]) == 15
     assert invocation["request_tool_calls"] == 4 and invocation["request_has_reasoning"]
     assert invocation["timeout_ms"] == 500 and invocation["retry_count"] == int(failure == "connection")

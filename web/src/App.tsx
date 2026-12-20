@@ -1599,6 +1599,9 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               const nextContextObjectIds = existing.contextObjectIds?.length ? existing.contextObjectIds : bm.contextObjectIds;
               const nextRouteLabel = existing.routeLabel ?? bm.routeLabel;
               const nextReasoningLabel = existing.reasoningLabel ?? bm.reasoningLabel;
+              const nextCachedPromptTokens = existing.cachedPromptTokens ?? bm.cachedPromptTokens;
+              const nextCacheCreationTokens = existing.cacheCreationTokens ?? bm.cacheCreationTokens;
+              const nextCacheHitPct = existing.cacheHitPct ?? bm.cacheHitPct;
 
               richContentHydrated ||= Boolean(bm.rich_content && !existing.rich_content);
               metadataHydrated ||= (
@@ -1611,6 +1614,9 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                 || nextContextObjectIds !== existing.contextObjectIds
                 || nextRouteLabel !== existing.routeLabel
                 || nextReasoningLabel !== existing.reasoningLabel
+                || nextCachedPromptTokens !== existing.cachedPromptTokens
+                || nextCacheCreationTokens !== existing.cacheCreationTokens
+                || nextCacheHitPct !== existing.cacheHitPct
               );
               merged[matchIdx] = {
                 ...existing,
@@ -1625,6 +1631,9 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                 contextObjectIds: nextContextObjectIds,
                 routeLabel: nextRouteLabel,
                 reasoningLabel: nextReasoningLabel,
+                cachedPromptTokens: nextCachedPromptTokens,
+                cacheCreationTokens: nextCacheCreationTokens,
+                cacheHitPct: nextCacheHitPct,
               };
             } else {
               // Genuinely new message from backend — append

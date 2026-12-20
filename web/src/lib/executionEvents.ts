@@ -68,6 +68,24 @@ function formatTokens(value: unknown): string | undefined {
   return `${value.toLocaleString()} tokens`;
 }
 
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function computeCacheHitPercent(cachedTokens: number | undefined, promptTokens: number | undefined): number | undefined {
+  if (cachedTokens === undefined || cachedTokens <= 0 || promptTokens === undefined || promptTokens <= 0) {
+    return undefined;
+  }
+  return Math.min(100, Math.round((cachedTokens / promptTokens) * 100));
+}
+
+function formatCompactionStrategy(value: unknown): string | undefined {
+  if (value === 'micro_tool_prune') return 'Tool micro-compaction';
+  if (value === 'llm_structured') return 'Structured summary';
+  if (value === 'extractive') return 'Local extractive';
+  return undefined;
+}
+
 function modelAndProvider(payload: Payload): string | undefined {
   const model = modelName(payload.model);
   const provider = friendlyProviderName(payload.provider);
@@ -194,11 +212,14 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       addDetail(details, 'Reserved output', formatTokens(payload.reserved_output_tokens));
       addDetail(details, 'Model context window', formatTokens(payload.context_window));
       break;
-    case 'context_compacted':
+    case 'context_compacted': {
+      const strategy = formatCompactionStrategy(payload.strategy);
+      if (strategy) addDetail(details, 'Strategy', strategy);
       addDetail(details, 'Compacted messages', payload.compacted_messages);
       addDetail(details, 'Before', formatTokens(payload.before_estimated_tokens));
       addDetail(details, 'After', formatTokens(payload.after_estimated_tokens));
       break;
+    }
     case 'model_called': {
       addDetail(details, 'Model round', payload.round);
       addDetail(details, 'Messages sent', payload.messages_count);
@@ -233,14 +254,31 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       if (typeof payload.request_has_reasoning === 'boolean') addDetail(details, 'Reasoning present in request', payload.request_has_reasoning ? 'Yes' : 'No');
       if (typeof payload.response_has_reasoning === 'boolean') addDetail(details, 'Reasoning present in response', payload.response_has_reasoning ? 'Yes' : 'No');
       break;
-    case 'model_response_received':
+    case 'model_response_received': {
+      const promptTokens = nonNegativeNumber(payload.prompt_tokens);
+      const cachedPromptTokens = nonNegativeNumber(payload.cached_prompt_tokens);
+      const cacheCreationTokens = nonNegativeNumber(payload.cache_creation_tokens);
+      const cacheHitPct = computeCacheHitPercent(cachedPromptTokens, promptTokens);
       addDetail(details, 'Provider', friendlyProviderName(payload.provider));
       addDetail(details, 'Model', modelName(payload.model));
       addDetail(details, 'Input tokens', formatTokens(payload.prompt_tokens));
+      if (cachedPromptTokens !== undefined && cachedPromptTokens > 0) {
+        addDetail(
+          details,
+          'Cached input tokens',
+          cacheHitPct !== undefined
+            ? `${cachedPromptTokens.toLocaleString()} tokens (${cacheHitPct}%)`
+            : formatTokens(cachedPromptTokens),
+        );
+      }
+      if (cacheCreationTokens !== undefined && cacheCreationTokens > 0) {
+        addDetail(details, 'Cache write tokens', formatTokens(cacheCreationTokens));
+      }
       addDetail(details, 'Output tokens', formatTokens(payload.completion_tokens));
       addDetail(details, 'Total tokens', formatTokens(payload.total_tokens));
       addDetail(details, 'Duration', formatDuration(payload.duration_ms));
       break;
+    }
     case 'response_generated':
       addDetail(details, 'Response length', typeof payload.response_length === 'number' ? `${payload.response_length.toLocaleString()} characters` : undefined);
       addDetail(details, 'Execution step', payload.step);
@@ -339,12 +377,22 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
     case 'context_window_blocked':
       return 'Request exceeded the available model context window';
     case 'context_compacted': {
+      const strategy = formatCompactionStrategy(payload.strategy);
       const compacted = count(payload.compacted_messages);
       const before = formatTokens(payload.before_estimated_tokens);
       const after = formatTokens(payload.after_estimated_tokens);
-      const delta = [before, after].filter(Boolean).join(' -> ');
-      if (compacted !== undefined && delta) return `Compacted ${compacted} earlier messages · ${delta}`;
-      return delta ? `Compacted working context · ${delta}` : 'Compacted older working messages';
+      const delta = [before, after].filter(Boolean).join(' → ');
+      const prefix = strategy ? `${strategy} · ` : '';
+      if (compacted !== undefined && delta) {
+        const action = payload.strategy === 'micro_tool_prune'
+          ? `Pruned ${compacted} stale tool output${compacted === 1 ? '' : 's'}`
+          : `Compacted ${compacted} earlier message${compacted === 1 ? '' : 's'}`;
+        return `${prefix}${action} · ${delta}`;
+      }
+      if (payload.strategy === 'micro_tool_prune' && compacted !== undefined) {
+        return `${prefix}Pruned ${compacted} stale tool output${compacted === 1 ? '' : 's'}`;
+      }
+      return delta ? `${prefix}Compacted working context · ${delta}` : `${prefix}Compacted older working messages`;
     }
     case 'model_called': {
       const messages = count(payload.messages_count);
@@ -353,8 +401,27 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
       return 'Sent the prepared request to the selected model';
     }
     case 'model_response_received': {
-      const tokens = formatTokens(payload.total_tokens);
+      const promptTokens = nonNegativeNumber(payload.prompt_tokens);
+      const completionTokens = nonNegativeNumber(payload.completion_tokens);
+      const cachedPromptTokens = nonNegativeNumber(payload.cached_prompt_tokens);
+      const cacheCreationTokens = nonNegativeNumber(payload.cache_creation_tokens);
+      const hitPct = computeCacheHitPercent(cachedPromptTokens, promptTokens);
       const duration = formatDuration(payload.duration_ms);
+      if ((cachedPromptTokens && cachedPromptTokens > 0) || (cacheCreationTokens && cacheCreationTokens > 0)) {
+        const cachedNote = hitPct !== undefined
+          ? ` (${hitPct}% cached)`
+          : cachedPromptTokens && cachedPromptTokens > 0
+            ? ` (${cachedPromptTokens.toLocaleString()} cached)`
+            : '';
+        const inputPart = promptTokens !== undefined ? `${promptTokens.toLocaleString()} in${cachedNote}` : undefined;
+        const outputPart = completionTokens !== undefined ? `${completionTokens.toLocaleString()} out` : undefined;
+        const writePart = cacheCreationTokens && cacheCreationTokens > 0
+          ? `${cacheCreationTokens.toLocaleString()} cache write`
+          : undefined;
+        return [providerModel, inputPart, outputPart, writePart, duration].filter(Boolean).join(' · ')
+          || 'Received a response from the model';
+      }
+      const tokens = formatTokens(payload.total_tokens);
       return [providerModel, tokens, duration].filter(Boolean).join(' · ') || 'Received a response from the model';
     }
     case 'model_invocation':

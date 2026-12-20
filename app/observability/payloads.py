@@ -295,7 +295,9 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
     if event_type == "context_window_blocked":
         return pick(payload, ("provider", "model", "estimated_input_tokens", "reserved_output_tokens", "context_window"))
     if event_type == "context_compacted":
-        safe = pick(payload, ("before_estimated_tokens", "after_estimated_tokens", "compacted_messages"))
+        safe = pick(payload, ("strategy", "before_estimated_tokens", "after_estimated_tokens", "compacted_messages"))
+        if safe.get("strategy") not in {"llm_structured", "extractive", "micro_tool_prune"}:
+            safe.pop("strategy", None)
         for key in ("before_estimated_tokens", "after_estimated_tokens", "compacted_messages"):
             value = safe.get(key)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -310,8 +312,24 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
     if event_type == "model_invocation":
         return sanitize_model_invocation(payload)
     if event_type == "model_response_received":
-        safe = pick(payload, ("provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"))
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"):
+        safe = pick(payload, (
+            "provider",
+            "model",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "cached_prompt_tokens",
+            "cache_creation_tokens",
+            "duration_ms",
+        ))
+        for key in (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "cached_prompt_tokens",
+            "cache_creation_tokens",
+            "duration_ms",
+        ):
             value = safe.get(key)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 safe.pop(key, None)

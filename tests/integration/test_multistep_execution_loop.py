@@ -317,7 +317,12 @@ async def test_default_max_steps_25_override_and_penultimate_wrap_up_nudge(
     assert data["response"] == "Wrapped up cleanly."
 
     # Call 1 is step 1 (< max_steps - 1), Call 2 is step 2 (== max_steps - 1) and Call 3 is step 3 (final step)
+    # System prompt (messages[0]) must stay byte-for-byte identical; step nudges are injected at the tail.
     calls = mock.call_history[-3:]
+    assert calls[0].messages[0].content == calls[1].messages[0].content == calls[2].messages[0].content
     assert "approaching the step limit" not in calls[0].messages[0].content
-    assert "approaching the step limit (step 2 of 3)" in calls[1].messages[0].content
-    assert "final step (step 3 of 3)" in calls[2].messages[0].content
+    assert "approaching the step limit" not in calls[1].messages[0].content
+    assert "final step" not in calls[2].messages[0].content
+    assert "approaching the step limit" not in calls[0].messages[-1].content
+    assert "approaching the step limit (step 2 of 3)" in calls[1].messages[-1].content
+    assert "final step (step 3 of 3)" in calls[2].messages[-1].content

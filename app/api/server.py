@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes import approvals, automations, capabilities, chat, memory, models, runs, sessions, routing, routing_confirmations, study, workspace
+from app.api.routes import approvals, automations, capabilities, chat, memory, models, runs, sessions, routing, routing_confirmations, skills, study, workspace
 from app.api.middleware import ApiNoStoreMiddleware, ApiTokenAuthenticationMiddleware, RequestBodyLimitMiddleware
 from app.core.errors import AuraError, PermissionDeniedError, WorkspaceEscapeError
 from app.core.logging import logger
@@ -152,6 +152,7 @@ def create_app() -> FastAPI:
     app.include_router(study.router)
     app.include_router(automations.router)
     app.include_router(capabilities.router)
+    app.include_router(skills.router)
     if settings.DESKTOP_MODE:
         from app.api.routes.desktop import router as desktop_router
 

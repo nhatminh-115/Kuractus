@@ -313,3 +313,37 @@ def test_context_manifest_preserves_scope_exclusion_reasons():
         {"item_id": "unknown-scope", "reason": "unsupported_scope"},
         {"item_id": "inconsistent-scope", "reason": "invalid_scope"},
     ]
+
+
+def test_mask_sensitive_data_preserves_usage_token_counts_while_masking_secret_tokens():
+    from app.core.logging import mask_sensitive_data
+
+    masked = mask_sensitive_data({
+        "token": "bearer-secret-xyz",
+        "prompt_tokens": 18400,
+        "completion_tokens": 620,
+        "total_tokens": 19020,
+        "cached_prompt_tokens": 16376,
+        "cache_creation_tokens": 1200,
+    })
+    assert masked["token"] == "******"
+    assert masked["prompt_tokens"] == 18400
+    assert masked["completion_tokens"] == 620
+    assert masked["total_tokens"] == 19020
+    assert masked["cached_prompt_tokens"] == 16376
+    assert masked["cache_creation_tokens"] == 1200
+
+    sanitized_usage = sanitize_trace_payload("model_response_received", {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "prompt_tokens": 18400,
+        "completion_tokens": 620,
+        "total_tokens": 19020,
+        "cached_prompt_tokens": 16376,
+        "cache_creation_tokens": 1200,
+        "duration_ms": 950,
+        "api_key": "must-strip",
+    })
+    assert "api_key" not in sanitized_usage
+    assert sanitized_usage["cached_prompt_tokens"] == 16376
+    assert sanitized_usage["cache_creation_tokens"] == 1200

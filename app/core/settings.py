@@ -60,6 +60,17 @@ class Settings(BaseSettings):
         default=Path("./workspace").resolve(),
         description="Root directory for isolated agent workspace operations",
     )
+    AURA_SKILLS_DIR: Path | None = Field(
+        default=None,
+        description="Optional override directory for user-managed global Agent Skills (SKILL.md).",
+    )
+
+    @field_validator("AURA_SKILLS_DIR", mode="before")
+    @classmethod
+    def validate_skills_dir(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return value
 
     # LangGraph Checkpointing Database
     CHECKPOINT_DB_PATH: Path = Field(
@@ -123,9 +134,40 @@ class Settings(BaseSettings):
     WEB_SEARCH_PROVIDER: Literal["disabled", "tavily"] = "disabled"
     TAVILY_API_KEY: SecretStr | None = None
 
+    # 2-Tier Hybrid Context Compaction
+    COMPACTION_MICRO_TOKEN_THRESHOLD: int = Field(
+        default=60_000,
+        ge=1000,
+        description="Estimated working prompt token threshold for proactive Tier-1 tool micro-compaction.",
+    )
+    COMPACTION_MICRO_MIN_SAVINGS_TOKENS: int = Field(
+        default=6_000,
+        ge=0,
+        description="Minimum reclaimable tokens required for proactive Tier-1 micro-compaction to preserve KV cache.",
+    )
+    COMPACTION_SOFT_TOKEN_THRESHOLD: int = Field(
+        default=120_000,
+        ge=2000,
+        description="Soft token cap triggering Tier-2 compaction on large-context models.",
+    )
+    COMPACTION_TARGET_TOKEN_BUDGET: int = Field(
+        default=40_000,
+        ge=1000,
+        description="Target post-compaction working prompt token budget for large-context models.",
+    )
+
 
 # Singleton global settings instance
 settings = Settings()
+
+
+def resolve_user_skills_dir() -> Path:
+    """Resolve the persistent directory for user-managed global Agent Skills."""
+    if settings.AURA_SKILLS_DIR is not None:
+        return Path(settings.AURA_SKILLS_DIR).expanduser().resolve()
+    if settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
+        return Path(settings.AURA_DESKTOP_LOCAL_DATA_DIR).expanduser().resolve() / "skills"
+    return Path(settings.AURA_WORKSPACE_ROOT).expanduser().resolve().parent / ".kuractus" / "skills"
 
 # Enforce LangGraph checkpoint security: restrict msgpack deserialization to SAFE_MSGPACK_TYPES
 import os

@@ -531,6 +531,8 @@ export function ChatPane({
                   route={message.routeLabel ?? (message.specialist ? `${message.specialist} · Adaptive` : undefined)}
                   reasoning={message.reasoningLabel}
                   contextTokens={message.contextTokens}
+                  cachedPromptTokens={message.cachedPromptTokens}
+                  cacheHitPct={message.cacheHitPct}
                   items={message.provenance}
                   onFocusObject={onContextObjectFocus}
                 />

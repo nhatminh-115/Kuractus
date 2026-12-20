@@ -1,4 +1,7 @@
-import { ArrowRight, KeyRound, MonitorCog, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, KeyRound, MonitorCog, Sparkles, Workflow } from 'lucide-react';
+import { api } from '../../services/api';
+import { SkillsManager } from './SkillsManager';
 
 interface PreferencesViewProps {
   apiTokenConfigured: boolean;
@@ -9,12 +12,38 @@ interface PreferencesViewProps {
 }
 
 export function PreferencesView({ apiTokenConfigured, desktop, onOpenApiAccess, onOpenAIProvider, onOpenDesktopSettings }: PreferencesViewProps) {
+  const [subView, setSubView] = useState<'overview' | 'skills'>('overview');
+  const [activeSkillCount, setActiveSkillCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof api.fetchSkills !== 'function') return () => { active = false; };
+    api.fetchSkills()
+      .then((res) => {
+        if (!active || !Array.isArray(res?.skills)) return;
+        setActiveSkillCount(res.skills.filter((item) => item.enabled).length);
+      })
+      .catch(() => {
+        // Silent background count failure; full error handling lives inside SkillsManager.
+      });
+    return () => { active = false; };
+  }, []);
+
+  if (subView === 'skills') {
+    return (
+      <SkillsManager
+        onBack={() => setSubView('overview')}
+        onSkillsUpdated={(items) => setActiveSkillCount(items.filter((item) => item.enabled).length)}
+      />
+    );
+  }
+
   return (
     <section className="preferences-v16" aria-labelledby="preferences-v16-title">
       <header className="preferences-v16__intro">
         <span className="eyebrow">YOUR WORKSPACE</span>
         <h1 id="preferences-v16-title">Preferences</h1>
-        <p>Manage AI providers, desktop behavior, and general access for Kuractus.</p>
+        <p>Manage AI providers, agent skills, desktop behavior, and general access for Kuractus.</p>
       </header>
 
       <div className="preferences-v16__grid">
@@ -22,6 +51,21 @@ export function PreferencesView({ apiTokenConfigured, desktop, onOpenApiAccess, 
           <span className="preferences-card-v16__icon"><Sparkles size={17} /></span>
           <div><span className="eyebrow">AI PROVIDER</span><h2>Models and API keys</h2><p>Connect a supported provider, test access, and choose the models available to your conversations.</p></div>
           <button type="button" onClick={onOpenAIProvider}>{desktop ? 'Manage AI providers' : 'View provider status'} <ArrowRight size={14} /></button>
+        </section>
+
+        <section className="preferences-card-v16">
+          <span className="preferences-card-v16__icon"><Workflow size={17} /></span>
+          <div>
+            <span className="eyebrow">AGENT SKILLS</span>
+            <div className="preferences-card-v16__heading-row">
+              <h2>Skills &amp; workflows</h2>
+              {activeSkillCount !== null ? (
+                <span className="skills-v16__active-badge">{activeSkillCount} active</span>
+              ) : null}
+            </div>
+            <p>Manage built-in SKILL.md workflows or create custom global skills with scoped tool access.</p>
+          </div>
+          <button type="button" onClick={() => setSubView('skills')}>Manage skills <ArrowRight size={14} /></button>
         </section>
 
         {desktop ? (

@@ -70,6 +70,17 @@ class TraceService:
             for field in ("before_estimated_tokens", "after_estimated_tokens"):
                 if isinstance(sanitized_payload.get(field), int):
                     safe_payload[field] = sanitized_payload[field]
+        elif event_type == "model_response_received":
+            for field in (
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "cached_prompt_tokens",
+                "cache_creation_tokens",
+            ):
+                value = sanitized_payload.get(field)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    safe_payload[field] = value
 
         event = RunEventModel(
             run_id=run_id,

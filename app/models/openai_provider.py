@@ -19,6 +19,8 @@ from app.models.base import (
     ModelRole,
     ModelUsage,
     ToolCallRequest,
+    canonicalize_json_value,
+    safe_non_negative_int,
 )
 from app.models.provider import ModelProvider
 from app.models.provider_diagnostics import (
@@ -28,6 +30,46 @@ from app.models.provider_diagnostics import (
     safe_transport_error_type,
 )
 from app.models.wire_capabilities import OPENAI_HIGH_REASONING, OPENAI_MAX_REASONING, local_endpoint, openai_compatible_settings, wire_effort
+
+
+def _parse_openai_usage(raw_usage: Any) -> ModelUsage:
+    """Extract normalized token counts and cached prompt token metrics from OpenAI-compatible responses."""
+    usage_data = raw_usage if isinstance(raw_usage, dict) else {}
+    prompt_tokens = safe_non_negative_int(usage_data.get("prompt_tokens"))
+    completion_tokens = safe_non_negative_int(usage_data.get("completion_tokens"))
+    total_tokens = safe_non_negative_int(usage_data.get("total_tokens"))
+    if total_tokens == 0 and (prompt_tokens or completion_tokens):
+        total_tokens = prompt_tokens + completion_tokens
+
+    hit_raw = usage_data.get("prompt_cache_hit_tokens")
+    details = usage_data.get("prompt_tokens_details")
+    details_cached_raw = details.get("cached_tokens") if isinstance(details, dict) else None
+    cached_from_hit = (
+        hit_raw if isinstance(hit_raw, int) and not isinstance(hit_raw, bool) and hit_raw >= 0 else None
+    )
+    cached_from_details = (
+        details_cached_raw
+        if isinstance(details_cached_raw, int) and not isinstance(details_cached_raw, bool) and details_cached_raw >= 0
+        else None
+    )
+    if cached_from_hit is not None and (cached_from_hit > 0 or cached_from_details is None):
+        cached_prompt_tokens = cached_from_hit
+    elif cached_from_details is not None:
+        cached_prompt_tokens = cached_from_details
+    else:
+        cached_prompt_tokens = safe_non_negative_int(usage_data.get("cached_prompt_tokens"))
+
+    raw_cache_creation = usage_data.get("cache_creation_input_tokens")
+    if raw_cache_creation is None:
+        raw_cache_creation = usage_data.get("cache_creation_tokens")
+    cache_creation_tokens = safe_non_negative_int(raw_cache_creation)
+    return ModelUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        cached_prompt_tokens=cached_prompt_tokens,
+        cache_creation_tokens=cache_creation_tokens,
+    )
 
 
 class OpenAICompatibleProvider(ModelProvider):
@@ -76,7 +118,7 @@ class OpenAICompatibleProvider(ModelProvider):
                         "type": "function",
                         "function": {
                             "name": tc.name,
-                            "arguments": json.dumps(tc.arguments, allow_nan=False) if isinstance(tc.arguments, dict) else str(tc.arguments),
+                            "arguments": json.dumps(tc.arguments, allow_nan=False, sort_keys=True) if isinstance(tc.arguments, dict) else str(tc.arguments),
                         },
                     }
                     for tc in msg.tool_calls
@@ -90,16 +132,17 @@ class OpenAICompatibleProvider(ModelProvider):
     def _convert_tools(self, tools: list[Any] | None) -> list[dict[str, Any]] | None:
         if not tools:
             return None
+        sorted_tools = sorted(tools, key=lambda t: t.name)
         return [
             {
                 "type": "function",
                 "function": {
                     "name": t.name,
                     "description": t.description,
-                    "parameters": t.parameters,
+                    "parameters": canonicalize_json_value(t.parameters),
                 },
             }
-            for t in tools
+            for t in sorted_tools
         ]
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
@@ -248,7 +291,7 @@ class OpenAICompatibleProvider(ModelProvider):
             if thinking_enabled and tool_calls and reasoning is None:
                 raise ValueError("Missing DeepSeek tool-call continuation state.")
             info["phase"] = "response_decoding"
-            usage = ModelUsage.model_validate(data.get("usage") or {})
+            usage = _parse_openai_usage(data.get("usage"))
             completion = ModelResponse(
                 content=message.get("content"),
                 reasoning_content=reasoning,

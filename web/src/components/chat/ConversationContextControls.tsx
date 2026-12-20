@@ -4,12 +4,18 @@ import type { ConversationContextStatus } from '../../types';
 
 const explanations: Record<ConversationContextStatus['availability'], string> = {
   active_run: 'Finish or stop the active run before compacting.',
-  available: 'Create a local summary from older messages and keep the latest turns in full.',
+  available: 'Create a structured or local summary from older messages and keep the latest turns in full.',
   compacted: 'Context compacted. The next reply will use the summary and recent messages.',
   no_savings: 'A summary would take up more space than the current context.',
   too_short: 'This conversation has too few turns to compact.',
   up_to_date: 'The context is up to date.',
 };
+
+function compactionStrategyLabel(strategy?: ConversationContextStatus['strategy']): string {
+  if (strategy === 'llm_structured') return 'Structured summary';
+  if (strategy === 'micro_tool_prune') return 'Tool micro-compaction';
+  return 'Local extractive';
+}
 
 export function ConversationContextControls({ sessionId, runActive }: { sessionId: string; runActive: boolean }) {
   const [status, setStatus] = useState<ConversationContextStatus | null>(null);
@@ -59,7 +65,12 @@ export function ConversationContextControls({ sessionId, runActive }: { sessionI
         <>
           <p>{status.estimated_tokens.toLocaleString()} estimated tokens in conversation text</p>
           {status.compacted_at && typeof status.before_estimated_tokens === 'number' && typeof status.after_estimated_tokens === 'number' ? (
-            <p>Last compaction <strong>{status.before_estimated_tokens.toLocaleString()} → {status.after_estimated_tokens.toLocaleString()}</strong> estimated tokens</p>
+            <p className="conversation-context-controls__summary">
+              Last compaction <strong>{status.before_estimated_tokens.toLocaleString()} → {status.after_estimated_tokens.toLocaleString()}</strong> estimated tokens{' '}
+              <span className={`compaction-strategy-badge compaction-strategy-badge--${status.strategy ?? 'extractive'}`}>
+                {compactionStrategyLabel(status.strategy)}
+              </span>
+            </p>
           ) : null}
         </>
       ) : null}

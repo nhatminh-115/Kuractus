@@ -105,12 +105,28 @@ class RoutingContext(BaseModel):
     require_cloud_confirmation: bool = False
 
 
+def canonicalize_json_value(value: Any) -> Any:
+    """Recursively sort mapping keys so serialized JSON payloads stay deterministic for KV caching."""
+    if isinstance(value, dict):
+        return {key: canonicalize_json_value(val) for key, val in sorted(value.items(), key=lambda item: str(item[0]))}
+    if isinstance(value, list):
+        return [canonicalize_json_value(item) for item in value]
+    return value
+
+
+def safe_non_negative_int(value: Any) -> int:
+    """Return a non-negative integer value or 0 for missing/invalid provider usage fields."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
 class ModelUsage(BaseModel):
     """Token usage metrics."""
 
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_prompt_tokens: int = 0
+    cache_creation_tokens: int = 0
 
 
 class ModelRequest(BaseModel):

@@ -785,3 +785,55 @@ class ResearchInspectorResponse(BaseModel):
     claims: List[Dict[str, Any]] = Field(default_factory=list)
     status: str = "unknown"
 
+
+# --- Global Agent Skills Schema ---
+class CapabilityOptionResponse(BaseModel):
+    capability: str
+    provider_id: str
+    provider_name: str
+    tools: List[str] = Field(default_factory=list)
+    privacy_boundary: str = "unknown"
+
+
+class SkillResponse(BaseModel):
+    name: str
+    description: str
+    capabilities: List[str] = Field(default_factory=list)
+    body: str
+    raw_markdown: str
+    enabled: bool
+    source: Literal["builtin", "custom"]
+    editable: bool
+    deletable: bool
+    updated_at: Optional[datetime] = None
+
+
+class SkillsListResponse(BaseModel):
+    skills: List[SkillResponse] = Field(default_factory=list)
+    available_capabilities: List[CapabilityOptionResponse] = Field(default_factory=list)
+
+
+class SkillCreateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    capabilities: Optional[List[str]] = None
+    body: Optional[str] = None
+    enabled: Optional[bool] = None
+    raw_markdown: Optional[str] = None
+
+
+class SkillUpdateRequest(BaseModel):
+    description: Optional[str] = None
+    capabilities: Optional[List[str]] = None
+    body: Optional[str] = None
+    enabled: Optional[bool] = None
+    raw_markdown: Optional[str] = None
+
+
+class SkillEnabledUpdateRequest(BaseModel):
+    enabled: bool
+
+
+class SkillDuplicateRequest(BaseModel):
+    name: Optional[str] = None
+

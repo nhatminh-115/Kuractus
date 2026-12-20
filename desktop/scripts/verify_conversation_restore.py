@@ -105,7 +105,10 @@ def deepseek_fixture():
             assert "reasoning_effort" not in payload
             if payload["messages"][-1]["content"] == "Check compacted history":
                 history = [message["content"] for message in payload["messages"]]
-                assert sum(message.startswith("Earlier conversation excerpts") for message in history) == 1
+                assert sum(
+                    message.startswith(("Earlier conversation excerpts", "Earlier conversation summary ("))
+                    for message in history
+                ) == 1
                 assert not any(message.startswith("Long transcript 0:") for message in history)
             self.reply({"choices": [{"message": {"content": "Packaged DeepSeek mock reply."}}]})
 
@@ -217,6 +220,7 @@ def verify(sidecar: Path, root: Path):
                 assert response["status"] == "completed", response
             compacted, _ = request(base, f"{path}/context/compact", "POST")
             assert compacted["availability"] == "compacted", compacted
+            assert compacted["strategy"] in {"llm_structured", "extractive"}, compacted
             assert compacted["after_estimated_tokens"] < compacted["before_estimated_tokens"]
             transcript, _ = request(base, path)
             earlier = transcript["messages"][1]

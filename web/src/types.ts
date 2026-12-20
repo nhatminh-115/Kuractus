@@ -230,6 +230,9 @@ export interface ChatMessage {
   routeLabel?: string;
   reasoningLabel?: string;
   contextTokens?: number;
+  cachedPromptTokens?: number;
+  cacheCreationTokens?: number;
+  cacheHitPct?: number;
   contextObjectIds?: string[];
   provenance?: AIProvenanceItem[];
   tool_calls?: any[];
@@ -330,6 +333,9 @@ export interface SessionMessage extends ChatMessage {
     model?: string;
     role?: string;
     reasoning_effort?: string;
+    prompt_tokens?: number;
+    cached_prompt_tokens?: number;
+    cache_creation_tokens?: number;
   };
 }
 
@@ -464,6 +470,8 @@ export interface WorkspaceGraph {
   execution_next_cursor?: string | null;
 }
 
+export type CompactionStrategy = 'llm_structured' | 'extractive' | 'micro_tool_prune';
+
 export interface ConversationContextStatus {
   availability: 'available' | 'active_run' | 'up_to_date' | 'too_short' | 'no_savings' | 'compacted';
   recent_turns: number;
@@ -474,6 +482,7 @@ export interface ConversationContextStatus {
   compacted_at: string | null;
   before_estimated_tokens: number | null;
   after_estimated_tokens: number | null;
+  strategy?: CompactionStrategy;
 }
 
 export interface ChatResponse {
@@ -904,4 +913,47 @@ export interface ResearchInspectorData {
     evidence_ids?: string[];
   }>;
   status: string;
+}
+
+export interface SkillCapabilityOption {
+  capability: string;
+  provider_id: string;
+  provider_name: string;
+  tools: string[];
+  privacy_boundary: string;
+}
+
+export interface SkillRecord {
+  name: string;
+  description: string;
+  capabilities: string[];
+  body: string;
+  raw_markdown: string;
+  enabled: boolean;
+  source: 'builtin' | 'custom';
+  editable: boolean;
+  deletable: boolean;
+  updated_at?: string | null;
+}
+
+export interface SkillsListResponse {
+  skills: SkillRecord[];
+  available_capabilities: SkillCapabilityOption[];
+}
+
+export interface SkillCreatePayload {
+  name?: string;
+  description?: string;
+  capabilities?: string[];
+  body?: string;
+  enabled?: boolean;
+  raw_markdown?: string;
+}
+
+export interface SkillUpdatePayload {
+  description?: string;
+  capabilities?: string[];
+  body?: string;
+  enabled?: boolean;
+  raw_markdown?: string;
 }

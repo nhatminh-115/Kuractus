@@ -8,7 +8,16 @@ from app.core.errors import ProviderError
 from app.core.logging import logger
 from app.core.settings import settings
 from app.core.tls import default_ssl_context
-from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole, ModelUsage, ToolCallRequest
+from app.models.base import (
+    ChatMessage,
+    ModelRequest,
+    ModelResponse,
+    ModelRole,
+    ModelUsage,
+    ToolCallRequest,
+    canonicalize_json_value,
+    safe_non_negative_int,
+)
 from app.models.provider import ModelProvider
 from app.models.provider_diagnostics import (
     failure_description,
@@ -16,6 +25,48 @@ from app.models.provider_diagnostics import (
     safe_transport_error_type,
 )
 from app.models.wire_capabilities import wire_effort
+
+
+MAX_ANTHROPIC_CACHE_BREAKPOINTS = 4
+
+
+def _attach_cache_control_to_message(message: dict[str, Any]) -> bool:
+    """Attach an ephemeral cache breakpoint to the last non-empty block in a converted message."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return False
+    for block in reversed(content):
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and not block.get("text"):
+            continue
+        block["cache_control"] = {"type": "ephemeral"}
+        return True
+    return False
+
+
+def _apply_message_cache_breakpoints(messages: list[dict[str, Any]], *, max_breakpoints: int) -> None:
+    """Place up to two cache breakpoints on stable prefix messages before the newest turn."""
+    if max_breakpoints <= 0 or len(messages) < 2:
+        return
+    # Prefer the second-to-last message (immediate pre-turn prefix) and a sliding anchor one
+    # exchange earlier so multi-round tool loops read the previous write and extend the prefix.
+    target_indices: list[int] = []
+    if len(messages) >= 4 and max_breakpoints >= 2:
+        target_indices.append(len(messages) - 4)
+    target_indices.append(len(messages) - 2)
+
+    placed: set[int] = set()
+    budget = min(2, max_breakpoints)
+    for start_idx in target_indices:
+        if len(placed) >= budget:
+            break
+        for idx in range(start_idx, -1, -1):
+            if idx in placed:
+                continue
+            if _attach_cache_control_to_message(messages[idx]):
+                placed.add(idx)
+                break
 
 
 class AnthropicModelProvider(ModelProvider):
@@ -63,7 +114,12 @@ class AnthropicModelProvider(ModelProvider):
                 blocks.append({"type": "text", "text": message.content})
             if role == ModelRole.ASSISTANT.value and message.tool_calls:
                 for call in message.tool_calls:
-                    blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments})
+                    blocks.append({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": canonicalize_json_value(call.arguments) if isinstance(call.arguments, dict) else call.arguments,
+                    })
             if not blocks:
                 blocks.append({"type": "text", "text": ""})
             target_role = "assistant" if role == ModelRole.ASSISTANT.value else "user"
@@ -74,13 +130,21 @@ class AnthropicModelProvider(ModelProvider):
         return "\n\n".join(system_parts), converted
 
     @staticmethod
-    def _tools(tools: list[Any] | None) -> list[dict[str, Any]] | None:
+    def _tools(tools: list[Any] | None, *, cache_breakpoint: bool = True) -> list[dict[str, Any]] | None:
         if not tools:
             return None
-        return [
-            {"name": tool.name, "description": tool.description, "input_schema": tool.parameters}
-            for tool in tools
+        sorted_tools = sorted(tools, key=lambda tool: tool.name)
+        converted = [
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": canonicalize_json_value(tool.parameters),
+            }
+            for tool in sorted_tools
         ]
+        if cache_breakpoint and converted:
+            converted[-1]["cache_control"] = {"type": "ephemeral"}
+        return converted
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
         if not self._api_key:
@@ -96,11 +160,22 @@ class AnthropicModelProvider(ModelProvider):
         }
         if effort is not None:
             payload["output_config"] = {"effort": effort}
+        remaining_breakpoints = MAX_ANTHROPIC_CACHE_BREAKPOINTS
         if system:
-            payload["system"] = system
-        tools = self._tools(request.tools)
+            payload["system"] = [
+                {
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]
+            remaining_breakpoints -= 1
+        tools = self._tools(request.tools, cache_breakpoint=remaining_breakpoints > 0)
         if tools:
             payload["tools"] = tools
+            if remaining_breakpoints > 0:
+                remaining_breakpoints -= 1
+        _apply_message_cache_breakpoints(messages, max_breakpoints=remaining_breakpoints)
 
         headers = {
             "x-api-key": self._api_key,
@@ -140,15 +215,20 @@ class AnthropicModelProvider(ModelProvider):
                     elif stop_reason in {"max_tokens", "model_context_window_exceeded"}:
                         truncated_tool_call = True
             usage_data = data.get("usage", {})
-            input_tokens = usage_data.get("input_tokens", 0) if isinstance(usage_data, dict) else 0
-            output_tokens = usage_data.get("output_tokens", 0) if isinstance(usage_data, dict) else 0
+            raw_input = safe_non_negative_int(usage_data.get("input_tokens")) if isinstance(usage_data, dict) else 0
+            cache_read = safe_non_negative_int(usage_data.get("cache_read_input_tokens")) if isinstance(usage_data, dict) else 0
+            cache_creation = safe_non_negative_int(usage_data.get("cache_creation_input_tokens")) if isinstance(usage_data, dict) else 0
+            output_tokens = safe_non_negative_int(usage_data.get("output_tokens")) if isinstance(usage_data, dict) else 0
+            prompt_tokens = raw_input + cache_read + cache_creation
             return ModelResponse(
                 content="\n".join(content),
                 tool_calls=tool_calls,
                 usage=ModelUsage(
-                    prompt_tokens=input_tokens if isinstance(input_tokens, int) else 0,
-                    completion_tokens=output_tokens if isinstance(output_tokens, int) else 0,
-                    total_tokens=(input_tokens if isinstance(input_tokens, int) else 0) + (output_tokens if isinstance(output_tokens, int) else 0),
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=output_tokens,
+                    total_tokens=prompt_tokens + output_tokens,
+                    cached_prompt_tokens=cache_read,
+                    cache_creation_tokens=cache_creation,
                 ),
                 finish_reason=(
                     "tool_calls" if stop_reason == "tool_use" and tool_calls

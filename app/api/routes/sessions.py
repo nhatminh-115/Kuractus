@@ -375,6 +375,7 @@ async def get_session_details(
                     "context_package_compiled",
                     "model_selected",
                     "reasoning_effort_selected",
+                    "model_response_received",
                 }),
             )
             .order_by(RunEventModel.created_at, RunEventModel.id)
@@ -391,6 +392,13 @@ async def get_session_details(
                 effort = payload.get("selected_effort")
                 if isinstance(effort, str):
                     routing_by_run.setdefault(event.run_id, {})["reasoning_effort"] = effort
+            elif event.event_type == "model_response_received":
+                routing = routing_by_run.setdefault(event.run_id, {})
+                for key in ("prompt_tokens", "cached_prompt_tokens", "cache_creation_tokens"):
+                    value = payload.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                        existing_total = routing.get(key)
+                        routing[key] = (existing_total if isinstance(existing_total, int) else 0) + value
             if event.event_type == "context_package_compiled":
                 from app.observability.payloads import sanitize_trace_payload
                 manifest_by_run[event.run_id] = sanitize_trace_payload(event.event_type, payload)

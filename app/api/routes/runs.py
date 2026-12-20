@@ -230,12 +230,7 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
     if event_type == "context_window_blocked":
         return pick(payload, ("provider", "model", "estimated_input_tokens", "reserved_output_tokens", "context_window"))
     if event_type == "context_compacted":
-        safe = pick(payload, ("before_estimated_tokens", "after_estimated_tokens", "compacted_messages"))
-        for key in ("before_estimated_tokens", "after_estimated_tokens", "compacted_messages"):
-            value = safe.get(key)
-            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-                safe.pop(key, None)
-        return safe
+        return sanitize_trace_payload(event_type, payload)
     if event_type == "model_called":
         safe = pick(payload, ("round", "messages_count", "tools_count", "estimated_input_tokens", "context_window"))
         decision = payload.get("routing_decision")
@@ -245,12 +240,7 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
     if event_type == "model_invocation":
         return sanitize_trace_payload(event_type, payload)
     if event_type == "model_response_received":
-        safe = pick(payload, ("provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"))
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"):
-            value = safe.get(key)
-            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-                safe.pop(key, None)
-        return safe
+        return sanitize_trace_payload(event_type, payload)
     if event_type == "response_generated":
         return pick(payload, ("response_length", "step"))
     if event_type == "tool_requested":

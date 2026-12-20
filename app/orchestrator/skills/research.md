@@ -1,1 +1,0 @@
-Use source search for current evidence and inspect the cited material before drawing conclusions. Record claims with evidence and distinguish verified claims from uncertain ones. Identify offline fixtures as demonstration material. Save research findings only when the request calls for persistence.

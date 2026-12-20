@@ -43,9 +43,21 @@ describe('Manual conversation context', () => {
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm compaction');
-    inspect.mockResolvedValue({ ...compacted, availability: 'up_to_date' });
+    inspect.mockResolvedValue({ ...compacted, availability: 'up_to_date', strategy: 'llm_structured' });
     fireEvent.click(screen.getByRole('button', { name: 'Check context again' }));
     expect(await screen.findByText(/Last compaction/)).toHaveTextContent('420 estimated tokens');
+    expect(screen.getByText('Structured summary')).toBeInTheDocument();
     expect(button).toBeDisabled();
+  });
+
+  it('displays local extractive strategy badge when compacted locally', async () => {
+    vi.spyOn(api, 'fetchConversationContext').mockResolvedValue({
+      ...compacted,
+      availability: 'up_to_date',
+      strategy: 'extractive',
+    });
+    render(<ConversationContextControls sessionId="local-chat" runActive={false} />);
+    expect(await screen.findByText('Local extractive')).toBeInTheDocument();
+    expect(screen.getByText(/Last compaction/)).toHaveTextContent(`${(1250).toLocaleString()} → 420 estimated tokens`);
   });
 });
