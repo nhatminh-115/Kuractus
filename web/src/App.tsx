@@ -3,7 +3,7 @@ import type { ExecutionConstraints, LibraryPrivacy } from './types';
 import { AuraCommandPalette } from './components/chat/AuraCommandPalette';
 import { ProjectChatWorkspace } from './components/chat/ProjectChatWorkspace';
 import { ApiAccessDialog } from './components/global/ApiAccessDialog';
-import { ConversationView } from './components/global/ConversationView';
+import { ConversationView, type ConversationDirectoryFilter } from './components/global/ConversationView';
 import type { FilePreviewRecord } from './components/global/FilePreviewView';
 import { PreferencesView } from './components/global/PreferencesView';
 import { Sidebar, type SidebarDestination } from './components/layout/Sidebar';
@@ -65,7 +65,7 @@ import {
   type ConnectedFileLocation,
 } from './lib/folderConnections';
 import { API_AUTH_REQUIRED_EVENT, ApiError, ChatConnectionError, api, chatRecoveryDelay, createClientTurnId, getApiToken, isChatTransportError, setApiToken } from './services/api';
-import { mapRunEventsToExecutionSteps } from './lib/executionEvents';
+import { extractPlanFromRunEvents, mapRunEventsToExecutionSteps, planFromTaskPayload } from './lib/executionEvents';
 import type {
   ApprovalDetail,
   AuraFlowNode,
@@ -233,6 +233,9 @@ function hydrateSessionMessage(message: SessionMessage): ChatMessage {
     branch: message.branch ?? 'Root',
     status: message.status ?? (isAssistant ? statusLabelFromRunStatus(message.run_status) : undefined),
     executionLabel,
+    plan: isAssistant
+      ? (message.plan ?? planFromTaskPayload(message.task_plan ?? undefined, { active: false }))
+      : message.plan,
     provenance: contextProvenanceFromManifest(manifest),
     contextTokens: compiledContextTokenCountFromManifest(manifest),
     contextObjectIds: manifest?.objects?.filter((item) => item.selected_by_user).map((item) => item.object_id),
@@ -401,6 +404,8 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const [mode, setMode] = useState<WorkspaceMode>(initialModeFromUrl);
   const [surface, setSurface] = useState<WorkspaceSurface>('global-home');
+  const [conversationDirectoryOpen, setConversationDirectoryOpen] = useState(false);
+  const [conversationDirectoryFilter, setConversationDirectoryFilter] = useState<ConversationDirectoryFilter>('all');
   const [activeNav, setActiveNav] = useState<SidebarDestination | null>('home');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [projectCreateRequest, setProjectCreateRequest] = useState(0);
@@ -584,7 +589,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
   const allConversations = surface === 'conversation' && activeTabId === 'conversations';
   const shouldSyncSessions = isDesktopApp
     ? runtimePhase === 'ready'
-    : surface === 'conversation' || (surface === 'global-home' && userProjects.length > 0);
+    : (surface === 'conversation' && conversationDirectoryOpen) || (surface === 'global-home' && userProjects.length > 0);
   useEffect(() => {
     if (!shouldSyncSessions) return;
     let active = true;
@@ -1101,12 +1106,13 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
     const project = projectCatalog.find((item) => item.name === projectName && item.source === 'user');
     if (!project) return;
     setInspectorOpen(false);
+    setConversationDirectoryOpen(false);
     openOrActivateTab({
-      id: `project-${project.id}`,
-      title: project.name,
-      subtitle: 'Board',
+      id: `conversation-${project.id}`,
+      title: 'Conversation',
+      subtitle: project.name,
       kind: 'project',
-      surface: 'workspace',
+      surface: 'conversation',
       projectId: project.id,
       mode: 'board',
     });
@@ -1149,7 +1155,9 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
 
   const openProjectChats = useCallback(() => {
     if (!activeProjectId || !activeProject) return;
-    openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Chat', kind: 'project', surface: 'workspace', projectId: activeProjectId, mode: 'chat' });
+    setInspectorOpen(false);
+    setConversationDirectoryOpen(false);
+    openOrActivateTab({ id: `conversation-${activeProjectId}`, title: 'Conversation', subtitle: activeProject.name, kind: 'project', surface: 'conversation', projectId: activeProjectId, mode: 'chat' });
   }, [activeProject, activeProjectId, openOrActivateTab]);
 
   const openProjectFiles = useCallback(() => {
@@ -1168,7 +1176,8 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
     const projectId = activeProjectId ?? 'stateful';
     const project = projectCatalog.find((item) => item.id === projectId);
     if (!project) return;
-    openOrActivateTab({ id: `project-${projectId}`, title: project.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId, mode: 'board' });
+    setConversationDirectoryOpen(false);
+    openOrActivateTab({ id: `conversation-${projectId}`, title: 'Conversation', subtitle: project.name, kind: 'project', surface: 'conversation', projectId, mode: 'board' });
     requestBoardNodeFocus(nodeId);
     const node = initialNodes.find((item) => item.id === nodeId);
     if (node) setSelectedNode(node);
@@ -1185,7 +1194,8 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
 
   const handleChatContextObjectFocus = useCallback((nodeId: string) => {
     if (!activeProjectId || !activeProject) return;
-    openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: activeProjectId, mode: 'board' });
+    setConversationDirectoryOpen(false);
+    openOrActivateTab({ id: `conversation-${activeProjectId}`, title: 'Conversation', subtitle: activeProject.name, kind: 'project', surface: 'conversation', projectId: activeProjectId, mode: 'board' });
     const target = (workspaceGraphProjectName || activeProjectId === 'stateful') ? nodeId : projectRootNodeId();
     requestBoardNodeFocus(target);
     const node = initialNodes.find((item) => item.id === target);
@@ -1193,19 +1203,11 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
   }, [activeProject, activeProjectId, openOrActivateTab, projectRootNodeId, requestBoardNodeFocus, workspaceGraphProjectName]);
 
   const openAllConversations = useCallback(() => {
-    const visible = chatThreads.filter((thread) => thread.source !== 'demo' &&
-      (!thread.projectId || activeProjectCatalog.some((project) => project.id === thread.projectId)));
-    const scope = activeProjectId ?? STANDALONE_CONVERSATIONS;
-    const selectedThread = visible.find((thread) => thread.id === activeThreadByProject[scope])
-      ?? visible.find((thread) => thread.projectId === activeProjectId)
-      ?? visible[0];
-    const selectedProjectId = selectedThread?.projectId ?? null;
     setInspectorOpen(false);
-    if (selectedThread) {
-      setActiveThreadByProject((current) => ({ ...current, [selectedProjectId ?? STANDALONE_CONVERSATIONS]: selectedThread.id }));
-    }
-    openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: selectedProjectId, mode: 'chat' });
-  }, [activeProjectCatalog, activeProjectId, activeThreadByProject, chatThreads, openOrActivateTab]);
+    setConversationDirectoryFilter('all');
+    setConversationDirectoryOpen(true);
+    openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: null, mode: 'chat' });
+  }, [openOrActivateTab]);
 
   const handleSidebarNavigate = useCallback((destination: SidebarDestination) => {
     setInspectorOpen(false);
@@ -1234,12 +1236,9 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
       return;
     }
     setInspectorOpen(false);
+    setConversationDirectoryOpen(false);
     openOrActivateTab({ id: `conversation-${project.id}`, title: 'Conversation', subtitle: project.name, kind: 'project', surface: 'conversation', projectId: project.id, mode: 'chat' });
   }, [activeProjectCatalog, openOrActivateTab, pushToast]);
-
-  const openCurrentProjectConversation = useCallback(() => {
-    if (activeProjectId) openConversationForProject(activeProjectId);
-  }, [activeProjectId, openConversationForProject]);
 
   const startConversationFromHome = useCallback((projectId: string, prompt: string, constraints?: ExecutionConstraints, contextFileContentIds: string[] = [], modelOverride?: string | null, reasoningOverride?: ReasoningSelection | null) => {
     setPendingConversationAction({ kind: 'start', projectId, prompt, constraints, contextFileContentIds, modelOverride, reasoningOverride });
@@ -1253,18 +1252,17 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
 
   const handleModeChange = useCallback((nextMode: WorkspaceMode) => {
     if (!activeProjectId || !activeProject) return;
-    const globalConversation = surface === 'conversation';
-    const allProjectsHub = globalConversation && activeTabId === 'conversations';
+    setConversationDirectoryOpen(false);
     openOrActivateTab({
-      id: allProjectsHub ? 'conversations' : globalConversation ? `conversation-${activeProjectId}` : `project-${activeProjectId}`,
-      title: globalConversation ? 'Conversation' : activeProject.name,
-      subtitle: allProjectsHub ? 'All projects' : globalConversation ? activeProject.name : nextMode[0].toUpperCase() + nextMode.slice(1),
-      kind: allProjectsHub ? 'home' : 'project',
-      surface: globalConversation ? 'conversation' : 'workspace',
+      id: `conversation-${activeProjectId}`,
+      title: 'Conversation',
+      subtitle: activeProject.name,
+      kind: 'project',
+      surface: 'conversation',
       projectId: activeProjectId,
       mode: nextMode,
     });
-  }, [activeProject, activeProjectId, activeTabId, openOrActivateTab, surface]);
+  }, [activeProject, activeProjectId, openOrActivateTab]);
 
   const openFilePreview = useCallback((preview: FilePreviewRecord) => {
     setFilePreviews((current) => {
@@ -1594,6 +1592,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               const nextStatus = bm.status ?? existing.status;
               const nextExecutionLabel = existing.executionLabel ?? bm.executionLabel;
               const nextExecution = existing.execution?.length ? existing.execution : bm.execution;
+              const nextPlan = bm.plan ?? existing.plan;
               const nextProvenance = existing.provenance?.length ? existing.provenance : bm.provenance;
               const nextContextTokens = existing.contextTokens ?? bm.contextTokens;
               const nextContextObjectIds = existing.contextObjectIds?.length ? existing.contextObjectIds : bm.contextObjectIds;
@@ -1609,6 +1608,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                 || nextStatus !== existing.status
                 || nextExecutionLabel !== existing.executionLabel
                 || nextExecution !== existing.execution
+                || nextPlan !== existing.plan
                 || nextProvenance !== existing.provenance
                 || nextContextTokens !== existing.contextTokens
                 || nextContextObjectIds !== existing.contextObjectIds
@@ -1625,6 +1625,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                 status: nextStatus,
                 executionLabel: nextExecutionLabel,
                 execution: nextExecution,
+                plan: nextPlan,
                 rich_content: existing.rich_content ?? bm.rich_content,
                 provenance: nextProvenance,
                 contextTokens: nextContextTokens,
@@ -1679,8 +1680,15 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
       return;
     }
     selectThread(threadId);
-    openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: thread.projectId, mode: 'chat' });
-  }, [chatThreads, openOrActivateTab, pushToast, selectThread]);
+    setInspectorOpen(false);
+    setConversationDirectoryOpen(false);
+    const project = thread.projectId ? activeProjectCatalog.find((item) => item.id === thread.projectId) : null;
+    if (project) {
+      openOrActivateTab({ id: `conversation-${project.id}`, title: 'Conversation', subtitle: project.name, kind: 'project', surface: 'conversation', projectId: project.id, mode: 'chat' });
+    } else {
+      openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'Standalone', kind: 'home', surface: 'conversation', projectId: null, mode: 'chat' });
+    }
+  }, [activeProjectCatalog, chatThreads, openOrActivateTab, pushToast, selectThread]);
 
   const renameConversationThread = useCallback(async (threadId: string, title: string) => {
     const thread = chatThreads.find((item) => item.id === threadId);
@@ -1751,6 +1759,12 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
         if (execution.run_id !== runId || execution.run_status === 'running' || execution.run_status === 'cancellation_requested' || !execution.run_status) {
           if (execution.run_id === runId && execution.run_status === 'cancellation_requested') {
             patchThreadLive(thread.id, { runStatus: 'cancellation_requested' });
+          }
+          if (execution.run_id === runId) {
+            void api.fetchRunDetails(runId).then((detail) => {
+              if (cancelled || !detail?.events?.length) return;
+              patchThreadLive(thread.id, { runDetail: detail });
+            }).catch(() => {});
           }
           nextPollDelay = Math.min(nextPollDelay * 2, 10_000);
           timer = window.setTimeout(() => void poll(), nextPollDelay);
@@ -1891,12 +1905,13 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
       const nextMode = options?.targetMode;
       if (nextMode !== null) {
         const resolvedMode = nextMode ?? 'chat';
+        setConversationDirectoryOpen(false);
         openOrActivateTab({
-          id: `project-${resolvedProject.id}`,
-          title: resolvedProject.name,
-          subtitle: resolvedMode === 'split' ? 'Split' : 'Chat',
+          id: `conversation-${resolvedProject.id}`,
+          title: 'Conversation',
+          subtitle: resolvedProject.name,
           kind: 'project',
-          surface: 'workspace',
+          surface: 'conversation',
           projectId: resolvedProject.id,
           mode: resolvedMode,
         });
@@ -1925,9 +1940,15 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
         : { ...current, [thread.id]: current[sourceThreadId] });
     }
     setFocusedMessageId(null);
+    setConversationDirectoryOpen(false);
     openOrActivateTab({
-      id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home',
-      surface: 'conversation', projectId: thread.projectId, mode: 'chat',
+      id: project ? `conversation-${project.id}` : 'conversations',
+      title: 'Conversation',
+      subtitle: project ? project.name : 'Standalone',
+      kind: project ? 'project' : 'home',
+      surface: 'conversation',
+      projectId: thread.projectId,
+      mode: 'chat',
     });
   }, [openOrActivateTab, projectCatalog]);
 
@@ -2094,6 +2115,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
     const session = await api.createSession(title, project?.name);
     if (!session.id) throw new Error('The backend did not return a saved conversation ID.');
     const thread = { ...threadFromSession(session, project?.id ?? null), ...context };
+    sessionCatalogChange.current += 1;
     setChatThreads((current) => [thread, ...current.filter((item) => item.sessionId !== session.id)]);
     setActiveThreadByProject((current) => ({ ...current, [thread.projectId ?? STANDALONE_CONVERSATIONS]: thread.id }));
     if (selection) setConversationModelSettings((current) => ({ ...current, [thread.id]: selection }));
@@ -2103,18 +2125,17 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
 
   const [creatingConversation, setCreatingConversation] = useState(false);
   const creationInProgress = useRef(false);
-  const createConversation = useCallback(async (project: ProjectRecord | null, inHub: boolean) => {
+  const createConversation = useCallback(async (project: ProjectRecord | null) => {
     if (creationInProgress.current) return;
     creationInProgress.current = true;
     setCreatingConversation(true);
     try {
       await createSavedThread('New conversation', project, activeConversationModelSettings);
-      if (inHub || !project) {
-        openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: project?.id ?? null, mode: 'chat' });
-      } else if (surface === 'conversation') {
-        openConversationForProject(project.id);
+      setConversationDirectoryOpen(false);
+      if (!project) {
+        openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'Standalone', kind: 'home', surface: 'conversation', projectId: null, mode: 'chat' });
       } else {
-        openOrActivateTab({ id: `project-${project.id}`, title: project.name, subtitle: 'Chat', kind: 'project', surface: 'workspace', projectId: project.id, mode: 'chat' });
+        openConversationForProject(project.id);
       }
     } catch (error) {
       pushToast('Could not create conversation', executionErrorText(error));
@@ -2122,43 +2143,47 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
       creationInProgress.current = false;
       setCreatingConversation(false);
     }
-  }, [activeConversationModelSettings, createSavedThread, openConversationForProject, openOrActivateTab, pushToast, surface]);
+  }, [activeConversationModelSettings, createSavedThread, openConversationForProject, openOrActivateTab, pushToast]);
 
-  const newThread = useCallback(() => { void createConversation(activeProject, allConversations); }, [activeProject, allConversations, createConversation]);
-  const newStandaloneConversation = useCallback(() => { void createConversation(null, true); }, [createConversation]);
+  const newThread = useCallback(() => { void createConversation(activeProject); }, [activeProject, createConversation]);
+  const newStandaloneConversation = useCallback(() => { void createConversation(null); }, [createConversation]);
   const newProjectConversation = useCallback((projectId: string) => {
     const project = activeProjectCatalog.find((item) => item.id === projectId) ?? null;
     if (!project) return;
-    void createConversation(project, allConversations);
-  }, [activeProjectCatalog, allConversations, createConversation]);
+    void createConversation(project);
+  }, [activeProjectCatalog, createConversation]);
+  const newDirectoryConversation = useCallback((targetProjectId?: string | null) => {
+    if (targetProjectId) {
+      newProjectConversation(targetProjectId);
+      return;
+    }
+    newStandaloneConversation();
+  }, [newProjectConversation, newStandaloneConversation]);
   const openSidebarConversation = useCallback((threadId: string) => {
     const thread = chatThreads.find((item) => item.id === threadId);
     if (!thread) {
       pushToast('Could not open conversation', 'This conversation is no longer available.');
       return;
     }
+    selectThread(threadId);
+    setInspectorOpen(false);
+    setConversationDirectoryOpen(false);
     if (!thread.projectId) {
-      openConversationInHub(threadId);
+      openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'Standalone', kind: 'home', surface: 'conversation', projectId: null, mode: 'chat' });
       return;
     }
     const project = activeProjectCatalog.find((item) => item.id === thread.projectId);
-    selectThread(threadId);
-    setInspectorOpen(false);
-    if (!project || allConversations) {
-      openOrActivateTab({ id: 'conversations', title: 'Conversation', subtitle: 'All projects', kind: 'home', surface: 'conversation', projectId: thread.projectId, mode: surface === 'conversation' ? mode : 'chat' });
-      return;
-    }
-    const keepProjectMode = surface === 'workspace' && activeProjectId === project.id && (mode === 'board' || mode === 'split');
+    const keepSplit = surface === 'conversation' && activeProjectId === thread.projectId && (mode === 'board' || mode === 'split');
     openOrActivateTab({
-      id: `project-${project.id}`,
-      title: project.name,
-      subtitle: keepProjectMode ? (mode === 'board' ? 'Board' : 'Split') : 'Chat',
-      kind: 'project',
-      surface: 'workspace',
-      projectId: project.id,
-      mode: keepProjectMode ? mode : 'chat',
+      id: project ? `conversation-${project.id}` : 'conversations',
+      title: 'Conversation',
+      subtitle: project ? project.name : 'All projects',
+      kind: project ? 'project' : 'home',
+      surface: 'conversation',
+      projectId: thread.projectId,
+      mode: keepSplit ? mode : 'chat',
     });
-  }, [activeProjectCatalog, activeProjectId, allConversations, chatThreads, mode, openConversationInHub, openOrActivateTab, pushToast, selectThread, surface]);
+  }, [activeProjectCatalog, activeProjectId, chatThreads, mode, openOrActivateTab, pushToast, selectThread, surface]);
 
   const updateThreadMessages = useCallback((threadId: string, updater: (messages: ChatMessage[]) => ChatMessage[]) => {
     setChatThreads((current) => current.map((thread) => {
@@ -2263,6 +2288,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               status: response.status === 'failed' ? 'Failed' : response.status === 'cancelled' ? 'Cancelled' : 'Completed',
               executionLabel: steps.length ? `Kuractus · ${steps.length} steps` : undefined,
               execution: steps.length ? steps : undefined,
+              plan: extractPlanFromRunEvents(events, { active: false }),
               provenance: contextProvenanceFromRunEvents(events),
               contextTokens: compiledContextTokenCount(events),
               contextObjectIds: objectIds,
@@ -2307,6 +2333,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                       ...item,
                       executionLabel: item.executionLabel ?? (steps.length ? `Kuractus · ${steps.length} steps` : undefined),
                       execution: item.execution?.length ? item.execution : (steps.length ? steps : undefined),
+                      plan: item.plan ?? extractPlanFromRunEvents(events, { active: false }),
                       provenance: item.provenance?.length ? item.provenance : contextProvenanceFromRunEvents(events),
                       contextTokens: item.contextTokens ?? compiledContextTokenCount(events),
                       ...routingSummaryFromRunEvents(events),
@@ -2459,13 +2486,13 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
         pushToast('Could not create conversation', executionErrorText(error));
         return;
       }
-      const allProjectsHub = surface === 'conversation' && activeTabId === 'conversations';
+      setConversationDirectoryOpen(false);
       openOrActivateTab({
-        id: surface === 'conversation' ? allProjectsHub ? 'conversations' : `conversation-${activeProjectId}` : `project-${activeProjectId}`,
-        title: surface === 'conversation' ? 'Conversation' : activeProject.name,
-        subtitle: surface === 'conversation' ? allProjectsHub ? 'All projects' : activeProject.name : 'Chat',
-        kind: allProjectsHub ? 'home' : 'project',
-        surface: surface === 'conversation' ? 'conversation' : 'workspace',
+        id: `conversation-${activeProjectId}`,
+        title: 'Conversation',
+        subtitle: activeProject.name,
+        kind: 'project',
+        surface: 'conversation',
         projectId: activeProjectId,
         mode: 'chat',
       });
@@ -2486,12 +2513,13 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
 
   const handleBoardAskWithContext = useCallback(async (prompt: string, objectIds: string[]) => {
     const currentThread = chatThreads.find((thread) => thread.id === activeThreadId);
+    setConversationDirectoryOpen(false);
     openOrActivateTab({
-      id: `project-${activeProjectId}`,
-      title: activeProject?.name ?? 'Project',
-      subtitle: 'Chat',
-      kind: 'project',
-      surface: 'workspace',
+      id: activeProjectId ? `conversation-${activeProjectId}` : 'conversations',
+      title: 'Conversation',
+      subtitle: activeProject?.name ?? 'Conversation',
+      kind: activeProjectId ? 'project' : 'home',
+      surface: 'conversation',
       projectId: activeProjectId,
       mode: 'chat',
     });
@@ -3202,6 +3230,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
           patchThreadLive(originatingThreadId, { approval: null });
           if (decisionResp.final_response) {
             let steps: ExecutionStep[] = [];
+            let plan = undefined as ReturnType<typeof extractPlanFromRunEvents>;
             let provenance = [] as ReturnType<typeof contextProvenanceFromRunEvents>;
             let contextTokens: number | undefined;
             let routingSummary = {} as ReturnType<typeof routingSummaryFromRunEvents>;
@@ -3210,6 +3239,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                 const rDetail = await api.fetchRunDetails(decisionResp.run_id);
                 patchThreadLive(originatingThreadId, { runDetail: rDetail });
                 steps = mapRunEventsToExecutionSteps(rDetail.events);
+                plan = extractPlanFromRunEvents(rDetail.events, { active: false });
                 provenance = contextProvenanceFromRunEvents(rDetail.events);
                 contextTokens = compiledContextTokenCount(rDetail.events);
                 routingSummary = routingSummaryFromRunEvents(rDetail.events);
@@ -3232,6 +3262,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               status: decisionResp.execution_status === 'failed' ? 'Failed' : decisionResp.execution_status === 'cancelled' ? 'Cancelled' : 'Completed',
               executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined,
               execution: steps.length > 0 ? steps : undefined,
+              plan,
               provenance,
               contextTokens,
               ...routingSummary,
@@ -3309,6 +3340,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
           status: result.execution_status === 'failed' ? 'Failed' : result.execution_status === 'cancelled' ? 'Cancelled' : 'Completed',
           executionLabel: steps.length > 0 ? `Kuractus · ${steps.length} steps` : undefined,
           execution: steps.length > 0 ? steps : undefined,
+          plan: extractPlanFromRunEvents(events, { active: false }),
           provenance: contextProvenanceFromRunEvents(events),
           contextTokens: compiledContextTokenCount(events),
           ...routingSummaryFromRunEvents(events),
@@ -3704,8 +3736,9 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
     const project = projectCatalog.find((item) => item.name === projectName);
     if (!project) return;
     setInspectorOpen(false);
+    setConversationDirectoryOpen(false);
     requestBoardNodeFocus(objectId);
-    openOrActivateTab({ id: `project-${project.id}`, title: project.name, subtitle: 'Board', kind: 'project', surface: 'workspace', projectId: project.id, mode: 'board' });
+    openOrActivateTab({ id: `conversation-${project.id}`, title: 'Conversation', subtitle: project.name, kind: 'project', surface: 'conversation', projectId: project.id, mode: 'board' });
   };
 
   const handleOpenWorkspaceSearchNote = (objectId: string) => {
@@ -3782,24 +3815,20 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
   const projectNoteCount = activeProjectId
     ? (hasActiveProjectSummary ? workspaceSummary.project_note_count : 0) + notes.filter((note) => note.source === 'demo' && note.projectIds.includes(activeProjectId)).length
     : 0;
-  const projectWorkspaceActive = surface === 'workspace' || surface === 'conversation';
-  const projectNavigationActive = surface === 'project-overview' ? 'overview'
-    : surface === 'project-files' ? 'files'
-    : surface === 'workspace' && mode === 'board' ? 'board'
-    : surface === 'workspace' && mode === 'split' ? 'split'
-    : 'conversations';
+  const projectWorkspaceActive = surface === 'workspace' || (surface === 'conversation' && !conversationDirectoryOpen);
+  const projectNavigationActive: 'overview' | 'files' = surface === 'project-files' ? 'files' : 'overview';
 
   return (
     <div className={`app-shell ${inspectorOpen && projectWorkspaceActive ? 'with-inspector' : ''} ${sidebarCollapsed ? 'sidebar-is-collapsed' : ''}`}>
       <Sidebar
         projects={activeProjectCatalog}
         threads={sidebarThreads}
-        activeThreadId={activeThreadId}
+        activeThreadId={conversationDirectoryOpen ? null : activeThreadId}
         creatingConversation={creatingConversation}
         collapsed={sidebarCollapsed}
         runtimePhase={runtimePhase}
         active={activeNav}
-        activeProjectId={activeProjectId}
+        activeProjectId={conversationDirectoryOpen ? null : activeProjectId}
         onCollapsedChange={setSidebarCollapsed}
         onNavigate={handleSidebarNavigate}
         onProjectOpen={openProject}
@@ -3812,14 +3841,15 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
       />
 
       <Topbar
-        projectName={activeTabId === 'conversations' ? null : activeProject?.name ?? null}
+        projectName={conversationDirectoryOpen ? null : activeProject?.name ?? null}
         globalTitle={title}
         desktop={isDesktopApp}
-        projectWorkspace={Boolean(activeProject && projectWorkspaceActive && mode === 'chat' && !(surface === 'conversation' && activeTabId === 'conversations'))}
+        projectWorkspace={Boolean(activeProject && surface === 'workspace' && mode === 'chat')}
         createLabel={surface === 'conversation' || (activeProject && surface === 'workspace') ? 'New conversation' : 'New project'}
         onCreate={() => {
-          if (allConversations) newStandaloneConversation();
-          else if (activeProject && (surface === 'workspace' || surface === 'conversation')) newThread();
+          if (conversationDirectoryOpen) newDirectoryConversation(conversationDirectoryFilter === 'all' || conversationDirectoryFilter === 'standalone' ? null : conversationDirectoryFilter);
+          else if (activeProject && projectWorkspaceActive) newThread();
+          else if (allConversations) newStandaloneConversation();
           else { handleSidebarNavigate('projects'); setProjectCreateRequest((current) => current + 1); }
         }}
         inspectorOpen={inspectorOpen}
@@ -3855,7 +3885,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
         onConfirm={() => void handleRoutingConfirmationDecision('approved')}
       /> : null}
 
-      <main className={`workspace workspace--${surface === 'workspace' ? mode : surface}${allConversations ? ' workspace--conversation-all workspace--conversation-unified is-showing-conversation-detail' : ''}`}>
+      <main className={`workspace workspace--${surface === 'workspace' ? mode : surface}${surface === 'conversation' ? (conversationDirectoryOpen ? ' workspace--conversation-dir' : ' workspace--conversation-shell') : ''}`}>
         <Suspense fallback={<div className="workspace-loading" role="status">Loading workspace…</div>}>
         {surface === 'global-home' ? (
           <GlobalHome
@@ -3883,11 +3913,18 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
             activeProjectId={activeProjectId}
             activeThreadId={activeThreadId}
             mode={mode}
+            showDirectory={conversationDirectoryOpen}
+            directoryFilter={conversationDirectoryFilter}
+            onDirectoryFilterChange={setConversationDirectoryFilter}
             onSelectProject={(projectId) => projectId ? openConversationForProject(projectId) : openAllConversations()}
+            onOpenProject={openProject}
             onChangeMode={handleModeChange}
             onOpenConversation={openConversationInHub}
-            onNewConversation={newStandaloneConversation}
-            hideConversationList
+            onNewConversation={newDirectoryConversation}
+            onBackToList={conversationDirectoryOpen ? undefined : () => {
+              setInspectorOpen(false);
+              setConversationDirectoryOpen(true);
+            }}
             creatingConversation={creatingConversation}
             onRenameConversation={renameConversationThread}
             onDeleteConversation={deleteConversationThread}
@@ -3895,10 +3932,149 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
             loadError={sessionCatalogError}
             onRetry={refreshSessionCatalog}
             onUpdateConversationNote={updateConversationNote}
-            showInspectorToggle={activeTabId === 'conversations'}
+            showInspectorToggle={!conversationDirectoryOpen && mode === 'chat' && Boolean(activeProject || activeThreadId)}
             inspectorOpen={inspectorOpen}
             onToggleInspector={() => setInspectorOpen((value) => !value)}
-          />
+          >
+            {!conversationDirectoryOpen && mode === 'chat' && (activeProject || allConversations) ? (
+              <ProjectChatWorkspace
+                hideThreadRail
+                project={activeProject}
+                threads={projectThreads}
+                activeThreadId={activeThreadId}
+                libraryItems={libraryItems}
+                notes={notes}
+                focusedMessageId={focusedMessageId}
+                focusMessageRequestId={focusMessageRequestId}
+                onSelectThread={selectThread}
+                onRenameThread={renameConversationThread}
+                onDeleteThread={deleteConversationThread}
+                onNewThread={newThread}
+                onUpdateMessages={updateThreadMessages}
+                onLoadOlderMessages={loadOlderMessages}
+                onLoadOlderSessions={loadOlderSessions}
+                onRetryLoadSessions={retryLoadSessions}
+                hasOlderSessions={Boolean(sessionNextCursor)}
+                loadingOlderSessions={sessionPageLoading}
+                sessionLoadError={sessionPageError}
+                onMessageFocus={handleChatMessageFocus}
+                onInspectMessage={(message) => { if (activeThreadId) void inspectChatMessage(activeThreadId, message); }}
+                onBranchFromMessage={handleBranchFromChat}
+                onContextObjectFocus={handleChatContextObjectFocus}
+                onAttachRequest={openProjectFiles}
+                onOpenAttachment={handleLibraryItem}
+                onSendMessage={handleSendMessage}
+                onCancelRun={activeThreadLive.clientTurnId ? handleCancelActiveRun : undefined}
+                onStartLiveChat={handleStartLiveChat}
+                modelCatalog={catalog}
+                selectedModel={activeConversationModelSettings?.model ?? null}
+                selectedReasoning={activeConversationModelSettings?.reasoning ?? 'auto'}
+                onSelectModel={setActiveConversationModel}
+                onSelectReasoning={setActiveConversationReasoning}
+                onConnectProvider={() => { if (isDesktopApp) setProviderSettingsRequest((current) => current + 1); else handleSidebarNavigate('preferences'); }}
+                onContextObjectIdsChange={handleContextObjectIdsChange}
+                onContextFileContentIdsChange={handleContextFileContentIdsChange}
+                currentApproval={activeThreadLive.approval}
+                livePlan={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'
+                  ? extractPlanFromRunEvents(activeThreadLive.runDetail?.events ?? [], { active: true })
+                  : undefined}
+                runInProgress={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'}
+                runCancellationRequested={activeThreadLive.runStatus === 'cancellation_requested'}
+                runConnection={activeThreadLive.connection}
+                onReconnectRun={reconnectActiveTurn}
+                onRuntimeSettings={isDesktopApp ? () => setDesktopSettingsRequest((value) => value + 1) : undefined}
+                onApprovalDecision={handleApprovalDecision}
+              />
+            ) : null}
+
+            {!conversationDirectoryOpen && mode === 'board' && activeProject ? (
+              <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
+                <BoardCanvas
+                  key={activeProject.id}
+                  boardKey={activeProject.id}
+                  seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes}
+                  seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges}
+                  workspaceProjectName={workspaceGraphProjectName}
+                  workspaceSessionIds={workspaceSessionIds}
+                  workspaceGraphRevision={workspaceGraphRevision}
+                  showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'}
+                  focusNodeId={focusNodeId} focusRequestId={focusRequestId}
+                  onNodeFocus={handleBoardNodeFocus}
+                  onToast={pushToast}
+                  onOpenBranch={handleOpenBranch}
+                  onBranchChange={handleBoardBranchChange}
+                  executionExpanded={params.get('execution') === '1'}
+                  onAskWithContext={handleBoardAskWithContext}
+                  onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }}
+                  onOpenExecutionSteps={handleBoardOpenExecutionSteps}
+                  onOpenTurnInChat={handleBoardOpenTurnInChat}
+                  onNotesChanged={syncWorkspaceNotesFromServer}
+                  onOpenNoteInNotes={openBoardNoteInNotes}
+                />
+              </Suspense>
+            ) : null}
+
+            {!conversationDirectoryOpen && mode === 'split' && activeProject ? (
+              <div className="split-workspace">
+                <div className="split-workspace__chat">
+                  <ProjectChatWorkspace
+                    compact
+                    hideThreadRail
+                    project={activeProject}
+                    threads={projectThreads}
+                    activeThreadId={activeThreadId}
+                    libraryItems={libraryItems}
+                    notes={notes}
+                    focusedMessageId={focusedMessageId}
+                    focusMessageRequestId={focusMessageRequestId}
+                    onSelectThread={selectThread}
+                    onRenameThread={renameConversationThread}
+                    onDeleteThread={deleteConversationThread}
+                    onNewThread={newThread}
+                    onUpdateMessages={updateThreadMessages}
+                    onLoadOlderMessages={loadOlderMessages}
+                    onLoadOlderSessions={loadOlderSessions}
+                    onRetryLoadSessions={retryLoadSessions}
+                    hasOlderSessions={Boolean(sessionNextCursor)}
+                    loadingOlderSessions={sessionPageLoading}
+                    sessionLoadError={sessionPageError}
+                    onMessageFocus={handleChatMessageFocus}
+                    onInspectMessage={(message) => { if (activeThreadId) void inspectChatMessage(activeThreadId, message); }}
+                    onBranchFromMessage={handleBranchFromChat}
+                    onContextObjectFocus={handleChatContextObjectFocus}
+                    onAttachRequest={openProjectFiles}
+                    onOpenAttachment={handleLibraryItem}
+                    onSendMessage={handleSendMessage}
+                    onCancelRun={activeThreadLive.clientTurnId ? handleCancelActiveRun : undefined}
+                    onStartLiveChat={handleStartLiveChat}
+                    modelCatalog={catalog}
+                    selectedModel={activeConversationModelSettings?.model ?? null}
+                    selectedReasoning={activeConversationModelSettings?.reasoning ?? 'auto'}
+                    onSelectModel={setActiveConversationModel}
+                    onSelectReasoning={setActiveConversationReasoning}
+                    onConnectProvider={() => { if (isDesktopApp) setProviderSettingsRequest((current) => current + 1); else handleSidebarNavigate('preferences'); }}
+                    onContextObjectIdsChange={handleContextObjectIdsChange}
+                    onContextFileContentIdsChange={handleContextFileContentIdsChange}
+                    currentApproval={activeThreadLive.approval}
+                    livePlan={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'
+                      ? extractPlanFromRunEvents(activeThreadLive.runDetail?.events ?? [], { active: true })
+                      : undefined}
+                    runInProgress={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'}
+                    runCancellationRequested={activeThreadLive.runStatus === 'cancellation_requested'}
+                    runConnection={activeThreadLive.connection}
+                    onReconnectRun={reconnectActiveTurn}
+                    onRuntimeSettings={isDesktopApp ? () => setDesktopSettingsRequest((value) => value + 1) : undefined}
+                    onApprovalDecision={handleApprovalDecision}
+                  />
+                </div>
+                <div className="split-workspace__board">
+                  <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
+                    <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} focusRequestId={focusRequestId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} onOpenExecutionSteps={handleBoardOpenExecutionSteps} onOpenTurnInChat={handleBoardOpenTurnInChat} onNotesChanged={syncWorkspaceNotesFromServer} onOpenNoteInNotes={openBoardNoteInNotes} />
+                  </Suspense>
+                </div>
+              </div>
+            ) : null}
+          </ConversationView>
         ) : null}
 
         {surface === 'preferences' ? (
@@ -3911,15 +4087,12 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
           />
         ) : null}
 
-        {activeProject && ['project-files', 'workspace'].includes(surface) ? (
+        {activeProject && surface === 'project-files' ? (
           <ProjectNavigation
             project={activeProject}
             showProjectHeading
             active={projectNavigationActive}
             onOverview={openProjectOverview}
-            onConversations={openProjectChats}
-            onOpenInConversation={openCurrentProjectConversation}
-            onModeChange={handleModeChange}
             onFiles={openProjectFiles}
             onNewConversation={newThread}
           />
@@ -3997,9 +4170,6 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               project={activeProject}
               active={projectNavigationActive}
               onOverview={openProjectOverview}
-              onConversations={openProjectChats}
-              onOpenInConversation={openCurrentProjectConversation}
-              onModeChange={handleModeChange}
               onFiles={openProjectFiles}
               onNewConversation={newThread}
             />}
@@ -4031,139 +4201,6 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
             onImportFiles={(files, projectId) => void importFiles(files, projectId)}
             onToggleProjectLink={toggleProjectLink}
           />
-        ) : null}
-
-        {projectWorkspaceActive && mode === 'chat' && (activeProject || allConversations) ? (
-          <ProjectChatWorkspace
-            hideThreadRail
-            project={activeProject}
-            threads={projectThreads}
-            activeThreadId={activeThreadId}
-            libraryItems={libraryItems}
-            notes={notes}
-            focusedMessageId={focusedMessageId}
-            focusMessageRequestId={focusMessageRequestId}
-            onSelectThread={selectThread}
-            onRenameThread={renameConversationThread}
-            onDeleteThread={deleteConversationThread}
-            onNewThread={newThread}
-            onUpdateMessages={updateThreadMessages}
-            onLoadOlderMessages={loadOlderMessages}
-            onLoadOlderSessions={loadOlderSessions}
-            onRetryLoadSessions={retryLoadSessions}
-            hasOlderSessions={Boolean(sessionNextCursor)}
-            loadingOlderSessions={sessionPageLoading}
-            sessionLoadError={sessionPageError}
-            onMessageFocus={handleChatMessageFocus}
-            onInspectMessage={(message) => { if (activeThreadId) void inspectChatMessage(activeThreadId, message); }}
-            onBranchFromMessage={handleBranchFromChat}
-            onContextObjectFocus={handleChatContextObjectFocus}
-            onAttachRequest={openProjectFiles}
-            onOpenAttachment={handleLibraryItem}
-            onSendMessage={handleSendMessage}
-            onCancelRun={activeThreadLive.clientTurnId ? handleCancelActiveRun : undefined}
-            onStartLiveChat={handleStartLiveChat}
-            modelCatalog={catalog}
-            selectedModel={activeConversationModelSettings?.model ?? null}
-            selectedReasoning={activeConversationModelSettings?.reasoning ?? 'auto'}
-            onSelectModel={setActiveConversationModel}
-            onSelectReasoning={setActiveConversationReasoning}
-            onConnectProvider={() => { if (isDesktopApp) setProviderSettingsRequest((current) => current + 1); else handleSidebarNavigate('preferences'); }}
-            onContextObjectIdsChange={handleContextObjectIdsChange}
-            onContextFileContentIdsChange={handleContextFileContentIdsChange}
-            currentApproval={activeThreadLive.approval}
-            runInProgress={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'}
-            runCancellationRequested={activeThreadLive.runStatus === 'cancellation_requested'}
-            runConnection={activeThreadLive.connection}
-            onReconnectRun={reconnectActiveTurn}
-            onRuntimeSettings={isDesktopApp ? () => setDesktopSettingsRequest((value) => value + 1) : undefined}
-            onApprovalDecision={handleApprovalDecision}
-          />
-        ) : null}
-
-        {projectWorkspaceActive && mode === 'board' && activeProject ? (
-          <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
-            <BoardCanvas
-              key={activeProject.id}
-              boardKey={activeProject.id}
-              seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes}
-              seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges}
-              workspaceProjectName={workspaceGraphProjectName}
-              workspaceSessionIds={workspaceSessionIds}
-              workspaceGraphRevision={workspaceGraphRevision}
-              showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'}
-              focusNodeId={focusNodeId} focusRequestId={focusRequestId}
-              onNodeFocus={handleBoardNodeFocus}
-              onToast={pushToast}
-              onOpenBranch={handleOpenBranch}
-              onBranchChange={handleBoardBranchChange}
-              executionExpanded={params.get('execution') === '1'}
-              onAskWithContext={handleBoardAskWithContext}
-              onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }}
-              onOpenExecutionSteps={handleBoardOpenExecutionSteps}
-              onOpenTurnInChat={handleBoardOpenTurnInChat}
-              onNotesChanged={syncWorkspaceNotesFromServer}
-              onOpenNoteInNotes={openBoardNoteInNotes}
-            />
-          </Suspense>
-        ) : null}
-
-        {projectWorkspaceActive && mode === 'split' && activeProject ? (
-          <div className="split-workspace">
-            <div className="split-workspace__chat">
-              <ProjectChatWorkspace
-                compact
-                hideThreadRail
-                project={activeProject}
-                threads={projectThreads}
-                activeThreadId={activeThreadId}
-                libraryItems={libraryItems}
-                notes={notes}
-                focusedMessageId={focusedMessageId}
-                focusMessageRequestId={focusMessageRequestId}
-                onSelectThread={selectThread}
-                onRenameThread={renameConversationThread}
-                onDeleteThread={deleteConversationThread}
-                onNewThread={newThread}
-                onUpdateMessages={updateThreadMessages}
-                onLoadOlderMessages={loadOlderMessages}
-                onLoadOlderSessions={loadOlderSessions}
-                onRetryLoadSessions={retryLoadSessions}
-                hasOlderSessions={Boolean(sessionNextCursor)}
-                loadingOlderSessions={sessionPageLoading}
-                sessionLoadError={sessionPageError}
-                onMessageFocus={handleChatMessageFocus}
-                onInspectMessage={(message) => { if (activeThreadId) void inspectChatMessage(activeThreadId, message); }}
-                onBranchFromMessage={handleBranchFromChat}
-                onContextObjectFocus={handleChatContextObjectFocus}
-                onAttachRequest={openProjectFiles}
-                onOpenAttachment={handleLibraryItem}
-                onSendMessage={handleSendMessage}
-                onCancelRun={activeThreadLive.clientTurnId ? handleCancelActiveRun : undefined}
-                onStartLiveChat={handleStartLiveChat}
-                modelCatalog={catalog}
-                selectedModel={activeConversationModelSettings?.model ?? null}
-                selectedReasoning={activeConversationModelSettings?.reasoning ?? 'auto'}
-                onSelectModel={setActiveConversationModel}
-                onSelectReasoning={setActiveConversationReasoning}
-                onConnectProvider={() => { if (isDesktopApp) setProviderSettingsRequest((current) => current + 1); else handleSidebarNavigate('preferences'); }}
-                onContextObjectIdsChange={handleContextObjectIdsChange}
-                onContextFileContentIdsChange={handleContextFileContentIdsChange}
-                currentApproval={activeThreadLive.approval}
-                runInProgress={activeThreadLive.runStatus === 'running' || activeThreadLive.runStatus === 'cancellation_requested'}
-                runCancellationRequested={activeThreadLive.runStatus === 'cancellation_requested'}
-                runConnection={activeThreadLive.connection}
-                onReconnectRun={reconnectActiveTurn}
-                onRuntimeSettings={isDesktopApp ? () => setDesktopSettingsRequest((value) => value + 1) : undefined}
-                onApprovalDecision={handleApprovalDecision}
-              />
-            </div>
-            <div className="split-workspace__board">
-              <Suspense fallback={<div className="board-canvas board-canvas--loading" role="status">Loading Board…</div>}>
-                <BoardCanvas key={`split-${activeProject.id}`} compact boardKey={activeProject.id} seedNodes={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.nodes} seedEdges={workspaceGraphProjectName || isDesktopApp ? [] : genericBoard?.edges} workspaceProjectName={workspaceGraphProjectName} workspaceSessionIds={workspaceSessionIds} workspaceGraphRevision={workspaceGraphRevision} showBranchLabels={!workspaceGraphProjectName && activeProject.id === 'stateful'} focusNodeId={focusNodeId} focusRequestId={focusRequestId} onNodeFocus={handleBoardNodeFocus} onToast={pushToast} onOpenBranch={handleOpenBranch} onBranchChange={handleBoardBranchChange} executionExpanded={params.get('execution') === '1'} onAskWithContext={handleBoardAskWithContext} onUseWorkspaceContext={(objectId) => { void handleStartLiveChat('', [objectId]); }} onOpenExecutionSteps={handleBoardOpenExecutionSteps} onOpenTurnInChat={handleBoardOpenTurnInChat} onNotesChanged={syncWorkspaceNotesFromServer} onOpenNoteInNotes={openBoardNoteInNotes} />
-              </Suspense>
-            </div>
-          </div>
         ) : null}
 
         {surface === 'search-results' ? (

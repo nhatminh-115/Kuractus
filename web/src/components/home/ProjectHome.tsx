@@ -51,7 +51,7 @@ export function ProjectHome({
       <header className="project-home-redesign__header">
         <div className="project-home-redesign__heading">
           <div className="project-home-redesign__eyebrow">
-            <span>PROJECT WORKSPACE</span>
+            <span>PROJECT</span>
             <span className={`project-home-redesign__source ${isUserProject ? 'is-live' : 'is-demo'}`}>
               {isUserProject ? 'YOUR PROJECT' : 'DEMO PROJECT'}
             </span>

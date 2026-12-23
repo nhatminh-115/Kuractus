@@ -330,7 +330,7 @@ describe('Session Hydration', () => {
     await act(async () => { render(<App />); });
     const projectButton = screen.getAllByText(/Stateful Architecture/i)[0].closest('button')!;
     await act(async () => { fireEvent.click(projectButton); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Conversations' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open project chats' })); });
     await act(async () => { fireEvent.click(screen.getByTitle('Toggle inspector')); });
     await screen.findByTestId('inspector-panel');
     await act(async () => { fireEvent.click(screen.getByTestId('inspector-tab-memory')); });

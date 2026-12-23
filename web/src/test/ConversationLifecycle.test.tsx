@@ -85,7 +85,7 @@ describe('Conversation Hub', () => {
     expect(screen.getByText('Start a conversation')).toBeVisible();
     expect(screen.queryByText('New project chat')).not.toBeInTheDocument();
     expect(opened.closest('.app-shell')).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: 'Conversations' }).closest('main')).toHaveClass('workspace--conversation-all', 'workspace--conversation-unified');
+    expect(screen.getByRole('region', { name: 'Conversation view' }).closest('main')).toHaveClass('workspace--conversation-shell');
     fireEvent.contextMenu(opened);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
     fireEvent.change(screen.getByLabelText('Chat title'), { target: { value: 'Saved title' } });
@@ -115,7 +115,8 @@ describe('Conversation Hub', () => {
     localStorage.removeItem('aura-v7-chats');
     render(<App />);
     hub();
-    expect(await screen.findByRole('button', { name: `Open ${title} in ${projectName}` })).toBeInTheDocument();
+    const directory = await screen.findByRole('region', { name: 'Conversations' });
+    expect(await within(directory).findByRole('button', { name: `Open ${title} in ${projectName}` })).toBeInTheDocument();
   });
 
   it('opens a saved project conversation and preserves it when deletion fails', async () => {
@@ -123,13 +124,16 @@ describe('Conversation Hub', () => {
     state.refuseDelete = true;
     render(<App />);
     hub();
-    const open = await screen.findByRole('button', { name: 'Open Project history in Stateful Architecture' });
+    const directory = await screen.findByRole('region', { name: 'Conversations' });
+    const open = await within(directory).findByRole('button', { name: 'Open Project history in Stateful Architecture' });
     fireEvent.click(open);
     expect(await screen.findByText('Saved project message')).toBeInTheDocument();
-    fireEvent.contextMenu(open);
+    const projectGroup = await screen.findByRole('group', { name: `${projectName} chats` });
+    const sidebarItem = await within(projectGroup).findByRole('button', { name: 'Open Project history in Stateful Architecture' });
+    fireEvent.contextMenu(sidebarItem);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete chat' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('This conversation has an active run.');
-    expect(open).toBeInTheDocument();
+    expect(sidebarItem).toBeInTheDocument();
   });
 
   it('opens the project Conversation surface and uses the same rename and delete actions', async () => {
@@ -138,9 +142,10 @@ describe('Conversation Hub', () => {
     fireEvent.click(screen.getAllByText(projectName)[0].closest('button')!);
     fireEvent.click(await screen.findByRole('button', { name: 'Open project chats' }));
     expect(document.querySelector('.chat-thread-rail')).not.toBeInTheDocument();
+    expect(document.querySelector('.project-workspace-heading-v16')).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Conversations' })).toBeInTheDocument();
     const projectChats = await screen.findByRole('group', { name: `${projectName} chats` });
     fireEvent.click(await within(projectChats).findByText('Project history'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Open in Conversation' }));
     expect(screen.getByRole('navigation', { name: 'Personal workspace navigation' }).querySelector('[aria-label="Conversation"]')).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByText('Saved project message')).toBeInTheDocument();
     fireEvent.contextMenu(within(projectChats).getByText('Project history'));
@@ -163,7 +168,8 @@ describe('Conversation Hub', () => {
     localStorage.setItem('aura-v7-chats', JSON.stringify(stash));
     const app = render(<App />);
     hub();
-    expect(await screen.findByRole('button', { name: 'Open Backup B in Stateful Architecture' })).toBeInTheDocument();
+    const directory = await screen.findByRole('region', { name: 'Conversations' });
+    expect(await within(directory).findByRole('button', { name: 'Open Backup B in Stateful Architecture' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Open After snapshot/ })).not.toBeInTheDocument();
     expect(state.calls).toContain('GET /v1/sessions?page_size=100&cursor=second-page');
     expect(localStorage.getItem('aura-v7-chats')).not.toContain('After snapshot');

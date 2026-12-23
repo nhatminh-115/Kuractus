@@ -23,12 +23,14 @@ import type {
   ModelCatalog,
   ReasoningEffort,
   ReasoningSelection,
+  TaskPlanState,
 } from '../../types';
 import { ApprovalCard } from '../approvals/ApprovalCard';
 import { AIContextPanel } from './AIContextPanel';
 import { AIRunStrip } from './AIRunStrip';
 import { ExecutionSidecar } from './ExecutionSidecar';
 import { ExecutionLimitFields } from './ExecutionLimits';
+import { LivePlanChecklist } from './LivePlanChecklist';
 import { ResponseProvenance } from './ResponseProvenance';
 import { CustomSelect } from '../ui/CustomSelect';
 import { AnchoredPopover } from '../ui/AnchoredPopover';
@@ -85,6 +87,7 @@ export interface ChatPaneProps {
   onContextFileContentIdsChange?: (objectIds: string[]) => void;
   onContextPanelOpenChange?: (open: boolean) => void;
   currentApproval?: ApprovalDetail | null;
+  livePlan?: TaskPlanState;
   runInProgress?: boolean;
   runCancellationRequested?: boolean;
   runConnection?: 'reconnecting' | 'disconnected' | null;
@@ -155,6 +158,7 @@ export function ChatPane({
   onContextFileContentIdsChange,
   onContextPanelOpenChange,
   currentApproval,
+  livePlan,
   runInProgress = false,
   runCancellationRequested = false,
   runConnection,
@@ -512,19 +516,31 @@ export function ChatPane({
                 </span>
               </div>
 
-              <div className="chat-message__bubble glow-surface">
-                {isUser ? <p>{message.content}</p> : (
-                  <RichMessage
-                    content={message.content}
-                    richContent={message.rich_content}
-                    streaming={message.status === 'Streaming'}
-                    attachments={responseAttachments}
-                    attachmentIds={message.rich_content?.attachment_ids ?? message.contextObjectIds}
-                    onOpenAttachment={onOpenAttachment}
-                    onOpenArtifact={sessionId ? inspectArtifact : undefined}
-                  />
-                )}
-              </div>
+              {isUser ? (
+                <div className="chat-message__bubble chat-message__bubble--user">
+                  <p>{message.content}</p>
+                </div>
+              ) : (
+                <>
+                  {message.plan?.steps?.length ? (
+                    <LivePlanChecklist
+                      plan={message.plan}
+                      runActive={message.status === 'Streaming'}
+                    />
+                  ) : null}
+                  <div className="chat-message__editorial">
+                    <RichMessage
+                      content={message.content}
+                      richContent={message.rich_content}
+                      streaming={message.status === 'Streaming'}
+                      attachments={responseAttachments}
+                      attachmentIds={message.rich_content?.attachment_ids ?? message.contextObjectIds}
+                      onOpenAttachment={onOpenAttachment}
+                      onOpenArtifact={sessionId ? inspectArtifact : undefined}
+                    />
+                  </div>
+                </>
+              )}
 
               {!isUser ? (
                 <ResponseProvenance
@@ -578,6 +594,12 @@ export function ChatPane({
           <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const message = messageMenu.message; setMessageMenu(null); onInspectMessage?.(message); }}>Inspect input, context &amp; run</button>
           {onBranchFromMessage && messageMenu.message.id ? <button type="button" role="menuitem" onClick={(event) => { event.stopPropagation(); const message = messageMenu.message; setMessageMenu(null); onBranchFromMessage(message); }}>Branch from here</button> : null}
         </div> : null}
+
+        {runInProgress && livePlan?.steps?.length && !messages.some((m) => m.role === 'assistant' && m.status === 'Streaming' && m.plan?.steps?.length) ? (
+          <div className="chat-message chat-message--assistant chat-message--live-plan">
+            <LivePlanChecklist plan={livePlan} runActive />
+          </div>
+        ) : null}
 
         {currentApproval ? (
           <ApprovalCard

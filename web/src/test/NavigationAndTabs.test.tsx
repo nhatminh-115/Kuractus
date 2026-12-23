@@ -52,35 +52,96 @@ describe('Navigation and Workspace Shell Invariants', () => {
     expect(screen.queryByPlaceholderText(/enter a URL/i)).not.toBeInTheDocument();
   });
 
-  it('opens the all-project conversation workspace and selects a saved live thread in place', async () => {
-    const saved = {
+  it('opens the Conversation Directory with All/Standalone/project filters and opens a thread with back navigation', async () => {
+    const savedProject = {
       id: 'session-live-a', title: 'Saved architecture decision', project_name: 'Stateful Architecture',
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    };
+    const savedStandalone = {
+      id: 'session-live-standalone', title: 'Quick standalone note chat', project_name: null,
+      created_at: '2026-12-01T01:00:00Z', updated_at: '2026-12-01T01:00:00Z',
+    };
+    const otherFetch = vi.mocked(global.fetch).getMockImplementation()!;
+    vi.mocked(global.fetch).mockImplementation((url, options) => {
+      if (String(url).includes('/v1/sessions?')) return Promise.resolve(new Response(JSON.stringify([savedProject, savedStandalone])));
+      if (String(url).endsWith('/v1/sessions/session-live-a')) return Promise.resolve(new Response(JSON.stringify({ ...savedProject, messages: [] })));
+      if (String(url).endsWith('/v1/sessions/session-live-standalone')) return Promise.resolve(new Response(JSON.stringify({ ...savedStandalone, messages: [] })));
+      return otherFetch(url, options);
+    });
+    window.localStorage.setItem('aura-v7-chats', JSON.stringify([
+      {
+        id: 'live-thread-a', projectId: 'stateful', title: 'Saved architecture decision',
+        summary: 'A persisted project conversation', updated: 'just now', messages: [], source: 'live', sessionId: 'session-live-a',
+      },
+      {
+        id: 'live-thread-s', projectId: null, title: 'Quick standalone note chat',
+        summary: 'Not tied to a project', updated: '2m ago', messages: [], source: 'live', sessionId: 'session-live-standalone',
+      },
+    ]));
+    await act(async () => { render(<App />); });
+
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Personal workspace navigation' })).getByTitle('Conversation'));
+    const directory = await screen.findByRole('region', { name: 'Conversations' });
+    const filterTabs = await within(directory).findByRole('tablist', { name: 'Filter conversations' });
+    expect(within(filterTabs).getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    expect(await within(directory).findByRole('button', { name: 'Open Saved architecture decision in Stateful Architecture' })).toBeInTheDocument();
+    expect(within(directory).getByRole('button', { name: 'Open Quick standalone note chat in Standalone' })).toBeInTheDocument();
+    expect(document.querySelector('.project-chat-workspace')).not.toBeInTheDocument();
+
+    // Filter to Standalone only
+    fireEvent.click(within(filterTabs).getByRole('tab', { name: 'Standalone' }));
+    expect(within(directory).queryByRole('button', { name: 'Open Saved architecture decision in Stateful Architecture' })).not.toBeInTheDocument();
+    expect(within(directory).getByRole('button', { name: 'Open Quick standalone note chat in Standalone' })).toBeInTheDocument();
+
+    // Filter to project & search
+    fireEvent.click(within(filterTabs).getByRole('tab', { name: 'Stateful Architecture' }));
+    expect(within(directory).getByRole('button', { name: 'Open Saved architecture decision in Stateful Architecture' })).toBeInTheDocument();
+    expect(within(directory).queryByRole('button', { name: 'Open Quick standalone note chat in Standalone' })).not.toBeInTheDocument();
+
+    fireEvent.change(within(directory).getByRole('searchbox', { name: 'Search conversations' }), { target: { value: 'architecture' } });
+    const savedThread = await within(directory).findByRole('button', { name: 'Open Saved architecture decision in Stateful Architecture' });
+    fireEvent.click(savedThread);
+
+    // Opens full-height thread hiding directory list, with compact back button & project breadcrumb
+    await waitFor(() => expect(document.querySelector('.project-chat-workspace')).toBeInTheDocument());
+    expect(document.querySelector('.conversation-dir')).not.toBeInTheDocument();
+    expect(document.querySelector('.project-workspace-heading-v16')).not.toBeInTheDocument();
+    const backBtn = screen.getByRole('button', { name: 'Conversations' });
+    expect(backBtn).toBeInTheDocument();
+
+    // Back returns to Conversation Directory
+    fireEvent.click(backBtn);
+    expect(await screen.findByRole('tablist', { name: 'Filter conversations' })).toBeInTheDocument();
+    expect(document.querySelector('.project-chat-workspace')).not.toBeInTheDocument();
+  });
+
+  it('clicking a project conversation under PINNED PROJECTS opens ConversationView without Project Workspace banner', async () => {
+    const saved = {
+      id: 'session-sidebar-proj', title: 'Sidebar pinned chat', project_name: 'Stateful Architecture',
       created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
     };
     const otherFetch = vi.mocked(global.fetch).getMockImplementation()!;
     vi.mocked(global.fetch).mockImplementation((url, options) => {
       if (String(url).includes('/v1/sessions?')) return Promise.resolve(new Response(JSON.stringify([saved])));
-      if (String(url).endsWith('/v1/sessions/session-live-a')) return Promise.resolve(new Response(JSON.stringify({ ...saved, messages: [] })));
+      if (String(url).endsWith('/v1/sessions/session-sidebar-proj')) return Promise.resolve(new Response(JSON.stringify({ ...saved, messages: [{ id: 'm1', role: 'assistant', content: 'Loaded in dedicated view', created_at: '2026-12-01T00:00:00Z' }] })));
       return otherFetch(url, options);
     });
     window.localStorage.setItem('aura-v7-chats', JSON.stringify([{
-      id: 'live-thread-a', projectId: 'stateful', title: 'Saved architecture decision',
-      summary: 'A persisted project conversation', updated: 'just now', messages: [], source: 'live', sessionId: 'session-live-a',
+      id: 'live-sidebar-proj', projectId: 'stateful', title: 'Sidebar pinned chat',
+      summary: 'Pinned under project in sidebar', updated: 'just now', messages: [], source: 'live', sessionId: 'session-sidebar-proj',
     }]));
     await act(async () => { render(<App />); });
 
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Personal workspace navigation' })).getByTitle('Conversation'));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand conversation options' }));
-    const scope = screen.getByRole('combobox', { name: 'Conversation project scope' });
-    expect(scope).toHaveValue('');
-    const savedThread = await screen.findByRole('button', { name: 'Open Saved architecture decision in Stateful Architecture' });
-    fireEvent.click(savedThread);
+    const projectGroup = await screen.findByRole('group', { name: 'Stateful Architecture chats' });
+    fireEvent.click(await within(projectGroup).findByRole('button', { name: 'Open Sidebar pinned chat in Stateful Architecture' }));
 
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Conversation project scope' })).toHaveValue(''));
-    expect(document.querySelector('.project-chat-workspace')).toBeInTheDocument();
-    expect(document.querySelector('.project-chat-workspace--rail-hidden')).toBeInTheDocument();
-    expect(document.querySelector('.chat-thread-rail')).not.toBeInTheDocument();
-    expect(document.querySelector('.conversation-v16__all-projects')).not.toBeInTheDocument();
+    expect(await screen.findByText('Loaded in dedicated view')).toBeInTheDocument();
+    expect(document.querySelector('.conversation-v16__topbar')).toBeInTheDocument();
+    expect(document.querySelector('.project-workspace-heading-v16')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Conversations' })).toBeInTheDocument();
+    const topbar = document.querySelector<HTMLElement>('.conversation-v16__topbar')!;
+    expect(within(topbar).getByRole('button', { name: 'Stateful Architecture' })).toBeInTheDocument();
+    expect(within(projectGroup).getByRole('button', { name: 'Open Sidebar pinned chat in Stateful Architecture' })).toHaveAttribute('aria-current', 'page');
   });
 
   it('runs a real workspace search from the V16 search action and displays backend results', async () => {
@@ -190,8 +251,8 @@ describe('Navigation and Workspace Shell Invariants', () => {
     await act(async () => { fireEvent.submit(input.closest('form')!); });
     fireEvent.click(await screen.findByRole('button', { name: /Bridge match/ }));
 
-    const projectNavigation = await screen.findByRole('navigation', { name: 'Project navigation' });
-    expect(projectNavigation.querySelector('button.is-active')).toHaveTextContent('Board');
+    const viewTabs = await screen.findByRole('tablist', { name: 'Conversation views' });
+    expect(within(viewTabs).getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
     await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/v1/workspace/projects/Search%20Project/graph')));
     await waitFor(() => expect(document.querySelector('[data-id="search-match-1"]')).toHaveClass('selected'), { timeout: 5000 });
   });
@@ -216,8 +277,8 @@ describe('Navigation and Workspace Shell Invariants', () => {
     await act(async () => { fireEvent.submit(input.closest('form')!); });
     fireEvent.click(await screen.findByRole('button', { name: /Board note match/ }));
 
-    const projectNavigation = await screen.findByRole('navigation', { name: 'Project navigation' });
-    expect(projectNavigation.querySelector('button.is-active')).toHaveTextContent('Board');
+    const viewTabs = await screen.findByRole('tablist', { name: 'Conversation views' });
+    expect(within(viewTabs).getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
     await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/v1/workspace/projects/Note%20Project/graph')));
     await waitFor(() => expect(document.querySelector('[data-id="board-note-search-match"]')).toHaveClass('selected'));
   });
@@ -256,28 +317,39 @@ describe('Navigation and Workspace Shell Invariants', () => {
     expect(workspace.scrollTop).toBe(176);
   });
 
-  it('project navigation switches among overview, conversations, Board, Split, and Files', async () => {
+  it('project navigation exposes only Overview and Files, while Board/Split live in Conversation view', async () => {
     await act(async () => {
       render(<App />);
     });
 
     const projectButton = screen.getByTitle('Stateful Architecture');
     await act(async () => { fireEvent.click(projectButton); });
-    const clickProjectTab = async (label: string) => {
-      const currentNav = await screen.findByRole('navigation', { name: 'Project navigation' });
-      fireEvent.click(within(currentNav).getByRole('button', { name: label }));
-      await waitFor(() => expect(screen.getByRole('navigation', { name: 'Project navigation' }).querySelector('button.is-active')).toHaveTextContent(label));
-    };
 
-    await clickProjectTab('Conversations');
-    await clickProjectTab('Board');
+    const nav = await screen.findByRole('navigation', { name: 'Project navigation' });
+    expect(within(nav).getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
+    expect(within(nav).getByRole('button', { name: 'Files' })).toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: 'Conversations' })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: 'Board' })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: 'Split' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Open in Conversation/i })).not.toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole('button', { name: 'Files' }));
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Project navigation' }).querySelector('button.is-active')).toHaveTextContent('Files'));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Project navigation' })).getByRole('button', { name: 'Overview' }));
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Project navigation' }).querySelector('button.is-active')).toHaveTextContent('Overview'));
+
+    // Switching to Board / Split happens via ConversationView's compact top bar
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Board' }));
+    const viewTabs = await screen.findByRole('tablist', { name: 'Conversation views' });
+    expect(within(viewTabs).getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
+    expect(document.querySelector('.project-workspace-heading-v16')).not.toBeInTheDocument();
     expect(document.querySelector('.routing-trigger-wrap')).not.toBeInTheDocument();
     expect(document.querySelector('.inspector-toggle')).not.toBeInTheDocument();
-    await clickProjectTab('Split');
+
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Split' }));
+    expect(within(viewTabs).getByRole('tab', { name: 'Split' })).toHaveAttribute('aria-selected', 'true');
     expect(document.querySelector('.routing-trigger-wrap')).not.toBeInTheDocument();
     expect(document.querySelector('.inspector-toggle')).not.toBeInTheDocument();
-    await clickProjectTab('Files');
-    await clickProjectTab('Overview');
     expect(document.querySelector('.workspace-chrome')).not.toBeInTheDocument();
   });
 
@@ -414,12 +486,12 @@ describe('Navigation and Workspace Shell Invariants', () => {
       render(<App />);
     });
 
-    // Open a project, then its conversations, so project controls are available.
+    // Open a project, then open its conversations in ConversationView.
     const projectButton = screen.getAllByText(/Stateful Architecture/i)[0].closest('button')!;
     await act(async () => {
       fireEvent.click(projectButton);
     });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Conversations' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open project chats' })); });
 
     const composer = screen.getByPlaceholderText(/Ask Kuractus in this chat/i);
     fireEvent.focus(composer);
@@ -510,8 +582,9 @@ describe('Navigation and Workspace Shell Invariants', () => {
 
     await act(async () => { render(<App />); });
     await act(async () => { fireEvent.click(await screen.findByTitle('Split Project')); });
-    const nav = await screen.findByRole('navigation', { name: 'Project navigation' });
-    await act(async () => { fireEvent.click(within(nav).getByRole('button', { name: 'Split' })); });
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Open Board' })); });
+    const viewTabs = await screen.findByRole('tablist', { name: 'Conversation views' });
+    await act(async () => { fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Split' })); });
 
     const nodeCard = await screen.findByText('Thread B target node');
     const rfNode = nodeCard.closest('.react-flow__node')!;

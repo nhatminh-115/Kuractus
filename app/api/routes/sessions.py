@@ -353,6 +353,7 @@ async def get_session_details(
     step_count_by_run: dict[str, int] = {}
     manifest_by_run: dict[str, dict] = {}
     routing_by_run: dict[str, dict] = {}
+    plan_by_run: dict[str, dict] = {}
     if run_ids:
         status_result = await db.execute(
             select(RunModel.id, RunModel.status).where(RunModel.id.in_(run_ids))
@@ -376,12 +377,20 @@ async def get_session_details(
                     "model_selected",
                     "reasoning_effort_selected",
                     "model_response_received",
+                    "task_prepared",
+                    "task_step_recorded",
                 }),
             )
             .order_by(RunEventModel.created_at, RunEventModel.id)
         )
         for event in result.scalars():
             payload = event.payload if isinstance(event.payload, dict) else {}
+            if event.event_type in {"task_prepared", "task_step_recorded"}:
+                from app.observability.payloads import sanitize_trace_payload
+                safe_plan = sanitize_trace_payload(event.event_type, payload)
+                if safe_plan.get("steps"):
+                    plan_by_run[event.run_id] = safe_plan
+                continue
             if event.event_type == "model_selected":
                 routing = routing_by_run.setdefault(event.run_id, {})
                 for key in ("provider", "model", "agent_role"):
@@ -461,6 +470,7 @@ async def get_session_details(
                 execution_step_count=step_count_by_run.get(msg_run_id, 0) if m.role == "assistant" and msg_run_id else 0,
                 context_manifest=manifest_by_run.get(msg_run_id or ""),
                 routing_provenance=routing_by_run.get(msg_run_id or ""),
+                task_plan=plan_by_run.get(msg_run_id or "") if m.role == "assistant" else None,
                 rich_content=RichContent.from_metadata(m.metadata_json) if m.role == "assistant" else None,
             )
             for m in messages

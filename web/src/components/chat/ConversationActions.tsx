@@ -75,7 +75,7 @@ export function useConversationActions(
   }
 
   return {
-    openMenu, editingId, title, setTitle, busy, saveRename,
+    openMenu, beginRename, deleteThread, editingId, title, setTitle, busy, saveRename,
     cancelRename: () => setEditingId(null),
     feedback: <>
       {error ? <div className="chat-thread-action-error" role="alert">{error}</div> : null}

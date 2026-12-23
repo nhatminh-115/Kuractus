@@ -1,7 +1,7 @@
 import { Check, MessageSquarePlus, Pin, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { projectArtifacts, type ChatThreadRecord, type LibraryItem, type ProjectRecord, type WorkspaceNote } from '../../data/workspaceData';
-import type { AIContextItem, ApprovalDetail, ChatMessage, ExecutionConstraints, ModelCatalog, ReasoningSelection, WorkspaceObject } from '../../types';
+import type { AIContextItem, ApprovalDetail, ChatMessage, ExecutionConstraints, ModelCatalog, ReasoningSelection, TaskPlanState, WorkspaceObject } from '../../types';
 import { api } from '../../services/api';
 import { useConversationActions } from './ConversationActions';
 import { getLocalFile } from '../../lib/localFiles';
@@ -115,6 +115,7 @@ export interface ProjectChatWorkspaceProps {
   loadingOlderSessions?: boolean;
   sessionLoadError?: string | null;
   currentApproval?: ApprovalDetail | null;
+  livePlan?: TaskPlanState;
   runInProgress?: boolean;
   runCancellationRequested?: boolean;
   runConnection?: 'reconnecting' | 'disconnected' | null;
@@ -160,6 +161,7 @@ export function ProjectChatWorkspace({
   loadingOlderSessions = false,
   sessionLoadError,
   currentApproval,
+  livePlan,
   runInProgress = false,
   runCancellationRequested = false,
   runConnection,
@@ -415,6 +417,7 @@ export function ProjectChatWorkspace({
             onContextFileContentIdsChange={onContextFileContentIdsChange ? (ids) => onContextFileContentIdsChange(activeThread.id, ids) : undefined}
             onContextPanelOpenChange={setContextPanelOpen}
             currentApproval={currentApproval}
+            livePlan={livePlan}
             runInProgress={runInProgress}
             runCancellationRequested={runCancellationRequested}
             runConnection={runConnection}

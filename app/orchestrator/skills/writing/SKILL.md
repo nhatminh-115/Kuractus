@@ -1,6 +1,6 @@
 ---
 name: writing
-description: Draft or revise content for a specific audience and deliverable.
+description: Use for drafting, editing, translating, or polishing prose/docs; do not use for source code edits (use coding) or standalone HTML dashboards (use artifacts).
 capabilities:
   - workspace.files.read
   - workspace.files.write
@@ -10,14 +10,15 @@ enabled: true
 # Writing & Editorial Workflow
 
 ## When to use
-Use this skill when the user asks to draft, edit, restructure, translate, or polish documentation, proposals, summaries, or workspace text deliverables.
+Use this skill when drafting, editing, restructuring, translating, or polishing documentation, proposals, notes, summaries, or prose deliverables.
 
 ## Step-by-step process
-1. **Clarify audience & constraints**: Match the intended audience, tone, format, language, length, and purpose of the deliverable.
-2. **Ground revisions in source text**: When revising existing material, inspect the original text first (`read_workspace_file` if stored in the workspace) and preserve factual accuracy and authorial meaning.
-3. **Write & refine**: Organize clearly with direct structure, active phrasing, and clean formatting; avoid filler and unrequested rewrites outside scope.
-4. **Final review**: Check the finished text against every requirement (formatting, terminology consistency, language register, and completeness) before saving or responding.
+1. **Align on audience & constraints**: Match the target reader, tone, language register, structure, and length limits.
+2. **Read source text first**: For revisions of workspace files, inspect the original (`read_workspace_file`, using `start_line`/`end_line` for long files) to preserve factual accuracy and intent.
+3. **Draft & tighten**: Lead with clear structure, concrete phrasing, and consistent terminology; cut filler without losing nuance.
+4. **Final check**: Verify completeness, formatting, tone consistency, and factual alignment before saving or responding.
 
-## Guardrails
-- Use workspace file tools (`read_workspace_file`, `write_workspace_file`) only when working with files in the workspace or explicitly asked to save.
-- Keep ordinary text responses directly in chat rather than writing unneeded files.
+## Common Pitfalls
+- Never invent facts, dates, quotes, or citations to smooth over gaps in source material.
+- Avoid unrequested scope creep (do not rewrite unrelated sections or save files when the user only asked for an in-chat reply).
+- Do not use `writing` to patch application source code or build interactive HTML dashboards; switch to `coding` or `artifacts`.

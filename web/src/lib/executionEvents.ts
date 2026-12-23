@@ -1,4 +1,4 @@
-import type { ExecutionStep, RunEvent } from '../types';
+import type { ExecutionStep, RunEvent, TaskPlanState, TaskPlanStep, TaskPlanStepStatus } from '../types';
 import { friendlyModelName } from './modelName';
 
 type StepDetail = NonNullable<ExecutionStep['details']>[number];
@@ -315,6 +315,18 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       addDetail(details, 'Tool results', payload.tool_results_count);
       addDetail(details, 'Consecutive failures', payload.consecutive_failures);
       break;
+    case 'task_prepared':
+    case 'task_step_recorded': {
+      addDetail(details, 'Intent', payload.intent);
+      addHumanized('Complexity', payload.complexity);
+      addListDetail(details, 'Skills', payload.skills);
+      const rawSteps = Array.isArray(payload.steps) ? payload.steps : [];
+      if (rawSteps.length > 0) {
+        const verifiedCount = rawSteps.filter((step) => asRecord(step)?.status === 'verified').length;
+        addDetail(details, 'Progress', `${verifiedCount}/${rawSteps.length} verified`);
+      }
+      break;
+    }
     case 'memory_updated':
       addDetail(details, 'Memory items updated', payload.memory_count);
       addDetail(details, 'Project', payload.project_name);
@@ -446,6 +458,15 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
       return `${String(payload.specialist ?? 'Specialist')} work failed`;
     case 'step_completed':
       return typeof payload.step === 'number' ? `Completed execution step ${payload.step}` : 'Completed an execution step';
+    case 'task_prepared': {
+      const countSteps = Array.isArray(payload.steps) ? payload.steps.length : 0;
+      return countSteps > 0 ? `Prepared ${countSteps}-step plan` : 'Prepared task scope and skills';
+    }
+    case 'task_step_recorded': {
+      const rawSteps = Array.isArray(payload.steps) ? payload.steps : [];
+      const verifiedCount = rawSteps.filter((step) => asRecord(step)?.status === 'verified').length;
+      return rawSteps.length > 0 ? `Plan updated · ${verifiedCount}/${rawSteps.length} verified` : 'Updated task plan';
+    }
     case 'memory_updated':
       return typeof payload.memory_count === 'number' ? `Updated ${payload.memory_count} memory item${payload.memory_count === 1 ? '' : 's'}` : 'Updated conversation memory';
     case 'run_failed':
@@ -511,6 +532,8 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
       delegation_completed: 'Specialist completed',
       delegation_failed: 'Specialist failed',
       step_completed: 'Execution step completed',
+      task_prepared: 'Task plan prepared',
+      task_step_recorded: 'Plan step recorded',
       memory_updated: 'Memory updated',
       run_failed: 'Run failed',
       run_cancelled: 'Run cancelled',
@@ -525,4 +548,72 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
       details,
     };
   });
+}
+
+function normalizePlanStatus(value: unknown): TaskPlanStepStatus {
+  if (value === 'verified' || value === 'blocked' || value === 'in_progress' || value === 'pending') {
+    return value;
+  }
+  return 'pending';
+}
+
+export function planFromTaskPayload(
+  payload: Record<string, unknown> | undefined,
+  options?: { active?: boolean },
+): TaskPlanState | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const rawSteps = payload.steps;
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return undefined;
+
+  const steps: TaskPlanStep[] = [];
+  rawSteps.forEach((entry, idx) => {
+    const row = asRecord(entry);
+    if (!row) return;
+    const rawAction = typeof row.action === 'string' && row.action.trim()
+      ? row.action.trim()
+      : `Step ${idx + 1}`;
+    const step: TaskPlanStep = {
+      index: steps.length + 1,
+      action: rawAction,
+      status: normalizePlanStatus(row.status),
+    };
+    if (typeof row.check === 'string' && row.check.trim()) step.check = row.check.trim();
+    if (typeof row.tool_backed === 'boolean') step.tool_backed = row.tool_backed;
+    if (typeof row.finding === 'string' && row.finding.trim()) step.finding = row.finding.trim();
+    steps.push(step);
+  });
+
+  if (steps.length === 0) return undefined;
+
+  if (options?.active && !steps.some((step) => step.status === 'in_progress')) {
+    const firstPending = steps.find((step) => step.status === 'pending');
+    if (firstPending) {
+      firstPending.status = 'in_progress';
+    }
+  }
+
+  const intent = typeof payload.intent === 'string' && payload.intent.trim() ? payload.intent.trim() : undefined;
+  const skills = Array.isArray(payload.skills)
+    ? [...new Set(payload.skills.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map((s) => s.trim()))]
+    : undefined;
+
+  return {
+    ...(intent ? { intent } : {}),
+    ...(skills && skills.length > 0 ? { skills } : {}),
+    steps,
+  };
+}
+
+export function extractPlanFromRunEvents(
+  events: RunEvent[],
+  options?: { active?: boolean },
+): TaskPlanState | undefined {
+  if (!Array.isArray(events) || events.length === 0) return undefined;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i];
+    if (event.event_type !== 'task_prepared' && event.event_type !== 'task_step_recorded') continue;
+    const plan = planFromTaskPayload(event.payload, options);
+    if (plan) return plan;
+  }
+  return undefined;
 }

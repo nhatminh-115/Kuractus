@@ -365,11 +365,43 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
     if event_type == "step_completed":
         return pick(payload, ("step", "total_tool_calls", "consecutive_failures", "tool_results_count"))
     if event_type in {"task_prepared", "task_step_recorded"}:
-        return {
-            "complexity": payload.get("complexity"),
-            "skills": payload.get("skills", []),
-            "steps": [{"status": step["status"]} for step in payload.get("steps", [])],
-        }
+        valid_complexities = {"simple", "medium", "complex"}
+        valid_statuses = {"pending", "in_progress", "verified", "blocked"}
+        safe: dict[str, Any] = {}
+        intent = payload.get("intent")
+        if isinstance(intent, str) and intent.strip():
+            safe["intent"] = intent.strip()[:240]
+        complexity = payload.get("complexity")
+        if isinstance(complexity, str) and complexity in valid_complexities:
+            safe["complexity"] = complexity
+        raw_skills = payload.get("skills")
+        if isinstance(raw_skills, list):
+            safe["skills"] = list(dict.fromkeys(
+                item.strip()[:64]
+                for item in raw_skills
+                if isinstance(item, str) and item.strip()
+            ))[:12]
+        else:
+            safe["skills"] = []
+        raw_steps = payload.get("steps")
+        safe_steps: list[dict[str, Any]] = []
+        if isinstance(raw_steps, list):
+            for step in raw_steps[:16]:
+                if not isinstance(step, dict):
+                    continue
+                status = step.get("status")
+                safe_step: dict[str, Any] = {
+                    "status": status if isinstance(status, str) and status in valid_statuses else "pending",
+                }
+                for text_field in ("action", "check", "finding"):
+                    val = step.get(text_field)
+                    if isinstance(val, str) and val.strip():
+                        safe_step[text_field] = val.strip()[:240]
+                if isinstance(step.get("tool_backed"), bool):
+                    safe_step["tool_backed"] = step["tool_backed"]
+                safe_steps.append(safe_step)
+        safe["steps"] = safe_steps
+        return safe
     if event_type == "memory_updated":
         return pick(payload, ("memory_count", "project_name"))
     if event_type == "automation_triggered":

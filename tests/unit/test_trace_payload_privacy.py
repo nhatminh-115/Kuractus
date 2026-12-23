@@ -347,3 +347,50 @@ def test_mask_sensitive_data_preserves_usage_token_counts_while_masking_secret_t
     assert "api_key" not in sanitized_usage
     assert sanitized_usage["cached_prompt_tokens"] == 16376
     assert sanitized_usage["cache_creation_tokens"] == 1200
+
+
+def test_task_plan_events_preserve_safe_structured_steps_and_strip_private_fields():
+    long_action = "Inspect " + ("x" * 300)
+    sanitized = sanitize_trace_payload("task_step_recorded", {
+        "intent": "Upgrade Kuractus plan checklist",
+        "complexity": "complex",
+        "scope": "internal_project_secret",
+        "skills": ["coding", "coding", "writing", ""],
+        "steps": [
+            {
+                "action": long_action,
+                "check": "Tests pass cleanly",
+                "tool_backed": True,
+                "status": "verified",
+                "finding": "Verified 45 passing tests",
+                "observations": ["call-123-secret-id"],
+                "raw_dump": "must-be-stripped",
+            },
+            {
+                "action": "Update UI layout",
+                "check": "Editorial layout renders",
+                "tool_backed": False,
+                "status": "pending",
+            },
+            {
+                "action": "Bad status step",
+                "status": "arbitrary_untrusted",
+            },
+        ],
+    })
+
+    assert sanitized["intent"] == "Upgrade Kuractus plan checklist"
+    assert sanitized["complexity"] == "complex"
+    assert sanitized["skills"] == ["coding", "writing"]
+    assert "scope" not in sanitized
+    assert len(sanitized["steps"]) == 3
+    first = sanitized["steps"][0]
+    assert len(first["action"]) == 240
+    assert first["check"] == "Tests pass cleanly"
+    assert first["tool_backed"] is True
+    assert first["status"] == "verified"
+    assert first["finding"] == "Verified 45 passing tests"
+    assert "observations" not in first
+    assert "raw_dump" not in first
+    assert sanitized["steps"][1]["status"] == "pending"
+    assert sanitized["steps"][2]["status"] == "pending"

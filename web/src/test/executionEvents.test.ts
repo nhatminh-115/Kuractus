@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mapRunEventsToExecutionSteps } from '../lib/executionEvents';
+import { extractPlanFromRunEvents, mapRunEventsToExecutionSteps, planFromTaskPayload } from '../lib/executionEvents';
 import type { RunEvent } from '../types';
 
 const event = (event_type: string, payload: Record<string, unknown>): RunEvent => ({
@@ -247,5 +247,58 @@ describe('execution trace event projection', () => {
       { label: 'Cached input tokens', value: `${(16376).toLocaleString()} tokens (89%)` },
       { label: 'Cache write tokens', value: `${(1200).toLocaleString()} tokens` },
     ]));
+  });
+
+  it('extracts live and completed TaskPlanState from task_prepared and task_step_recorded events', () => {
+    const events: RunEvent[] = [
+      event('task_prepared', {
+        intent: 'Refactor cache',
+        complexity: 'complex',
+        skills: ['coding'],
+        steps: [
+          { action: 'Read cache module', check: 'Found callers', tool_backed: true, status: 'pending' },
+          { action: 'Apply edit', check: 'Patch clean', tool_backed: true, status: 'pending' },
+          { action: 'Run tests', check: 'Zero failures', tool_backed: true, status: 'pending' },
+        ],
+      }),
+      event('task_step_recorded', {
+        intent: 'Refactor cache',
+        complexity: 'complex',
+        skills: ['coding', 'writing'],
+        steps: [
+          { action: 'Read cache module', check: 'Found callers', tool_backed: true, status: 'verified', finding: 'Mapped 4 callers' },
+          { action: 'Apply edit', check: 'Patch clean', tool_backed: true, status: 'pending' },
+          { action: 'Run tests', check: 'Zero failures', tool_backed: true, status: 'blocked', finding: 'Sandbox unavailable' },
+        ],
+      }),
+    ];
+
+    const activePlan = extractPlanFromRunEvents(events, { active: true });
+    expect(activePlan?.intent).toBe('Refactor cache');
+    expect(activePlan?.skills).toEqual(['coding', 'writing']);
+    expect(activePlan?.steps.map((s) => s.status)).toEqual(['verified', 'in_progress', 'blocked']);
+    expect(activePlan?.steps[0].finding).toBe('Mapped 4 callers');
+    expect(activePlan?.steps[2].finding).toBe('Sandbox unavailable');
+
+    const finalPlan = extractPlanFromRunEvents(events, { active: false });
+    expect(finalPlan?.steps.map((s) => s.status)).toEqual(['verified', 'pending', 'blocked']);
+
+    const hydrated = planFromTaskPayload({
+      intent: 'Hydrated plan',
+      skills: ['research'],
+      steps: [{ action: 'Check papers', status: 'verified', finding: 'Found 2 DOIs' }],
+    });
+    expect(hydrated?.steps[0]).toEqual({
+      index: 1,
+      action: 'Check papers',
+      status: 'verified',
+      finding: 'Found 2 DOIs',
+    });
+
+    const [prepStep, recStep] = mapRunEventsToExecutionSteps(events);
+    expect(prepStep.label).toBe('Task plan prepared');
+    expect(prepStep.detail).toContain('3-step plan');
+    expect(recStep.label).toBe('Plan step recorded');
+    expect(recStep.detail).toContain('1/3 verified');
   });
 });

@@ -192,6 +192,7 @@ class MessageResponse(BaseModel):
     execution_step_count: int = 0
     context_manifest: Optional[Dict[str, Any]] = None
     routing_provenance: Optional[Dict[str, Any]] = None
+    task_plan: Optional[Dict[str, Any]] = None
     rich_content: RichContent | None = None
 
 

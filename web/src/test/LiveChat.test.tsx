@@ -21,7 +21,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
       });
     await act(async () => { render(<App />); });
     fireEvent.click(screen.getByTitle('Kuractus'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Conversations' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open project chats' }));
     await act(async () => { fireEvent.click(screen.getByTitle('New chat')); });
     fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Recover this message' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
@@ -66,7 +66,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     await act(async () => { render(<App />); });
     const projectButton = screen.getByTitle('Kuractus');
     await act(async () => { fireEvent.click(projectButton); });
-    const chatsButton = await screen.findByRole('button', { name: 'Conversations' });
+    const chatsButton = await screen.findByRole('button', { name: 'Open project chats' });
     await act(async () => { fireEvent.click(chatsButton); });
     await act(async () => { fireEvent.click(screen.getByTitle('New chat')); });
 
@@ -205,7 +205,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     });
 
     // Click Chats
-    const chatsBtn = await screen.findByRole('button', { name: 'Conversations' });
+    const chatsBtn = await screen.findByRole('button', { name: 'Open project chats' });
     await act(async () => {
       fireEvent.click(chatsBtn);
     });
@@ -273,14 +273,14 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Message context' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Show Restartability claim on Board' }));
-    expect(await screen.findByRole('button', { name: 'Board' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' }, { timeout: 5000 })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' }).closest('.react-flow__node')).toHaveClass('selected'), { timeout: 5000 });
 
     // Response provenance must also navigate to the persisted object without the message click stealing focus.
-    fireEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }));
     fireEvent.click(screen.getByRole('button', { name: /Research claim.*research-claim-1/i }));
-    expect(await screen.findByRole('button', { name: 'Board' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
     await waitFor(() => expect(screen.getByText('Restartability claim', { selector: '.react-flow__node .aura-node__title' }).closest('.react-flow__node')).toHaveClass('selected'));
     expect(consoleError.mock.calls.flat().join(' ')).not.toMatch(/Received NaN/);
     expect(consoleWarn.mock.calls.flat().join(' ')).not.toMatch(/Received NaN/);
@@ -375,7 +375,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     await act(async () => {
       fireEvent.click(projectButton);
     });
-    const chatsBtn = await screen.findByRole('button', { name: 'Conversations' });
+    const chatsBtn = await screen.findByRole('button', { name: 'Open project chats' });
     await act(async () => {
       fireEvent.click(chatsBtn);
     });
@@ -423,7 +423,7 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     });
     await act(async () => { render(<App />); });
     fireEvent.click(screen.getAllByText(/Stateful Architecture/i)[0]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Conversations' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open project chats' }));
     await act(async () => { fireEvent.click(screen.getByTitle('New chat')); });
     fireEvent.change(screen.getByPlaceholderText(/Ask Kuractus in this chat…/i), { target: { value: 'Keep this local' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send/i })); });
@@ -503,10 +503,10 @@ describe('Live Chat and Backend Integration in v9.1 Shell', () => {
     const { container } = render(<App />);
     const projectButton = screen.getAllByText(/Stateful Architecture/i)[0];
     await act(async () => { fireEvent.click(projectButton); });
-    const openChats = await screen.findByRole('button', { name: 'Conversations' });
+    const openChats = await screen.findByRole('button', { name: 'Open project chats' });
     await act(async () => { fireEvent.click(openChats); });
     await act(async () => { fireEvent.click(screen.getByTitle('New chat')); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Board' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'Board' })); });
 
     expect(await screen.findByText('Continue from the saved answer')).toBeInTheDocument();
     const continueInChat = [...container.querySelectorAll(`[data-id="${branchId}"] button`)]

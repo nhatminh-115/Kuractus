@@ -213,6 +213,23 @@ export interface RichContent {
   attachment_ids?: string[];
 }
 
+export type TaskPlanStepStatus = 'pending' | 'in_progress' | 'verified' | 'blocked';
+
+export interface TaskPlanStep {
+  index: number;
+  action: string;
+  check?: string;
+  tool_backed?: boolean;
+  status: TaskPlanStepStatus;
+  finding?: string;
+}
+
+export interface TaskPlanState {
+  intent?: string;
+  skills?: string[];
+  steps: TaskPlanStep[];
+}
+
 export interface ChatMessage {
   id?: string;
   runId?: string;
@@ -223,6 +240,7 @@ export interface ChatMessage {
   nodeId?: string;
   executionLabel?: string;
   execution?: ExecutionStep[];
+  plan?: TaskPlanState;
   timestamp?: string;
   created_at?: string;
   specialist?: string;
@@ -328,6 +346,7 @@ export interface SessionMessage extends ChatMessage {
   run_status?: string | null;
   execution_step_count?: number | null;
   context_manifest?: CompiledContextManifest;
+  task_plan?: Record<string, unknown> | null;
   routing_provenance?: {
     provider?: string;
     model?: string;
