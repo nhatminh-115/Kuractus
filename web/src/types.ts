@@ -976,3 +976,83 @@ export interface SkillUpdatePayload {
   enabled?: boolean;
   raw_markdown?: string;
 }
+
+export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'PreStop';
+export type HookKind = 'builtin' | 'pattern_block' | 'command';
+export type HookCustomKind = 'pattern_block' | 'command';
+
+export interface HookRecord {
+  id: string;
+  name: string;
+  description: string;
+  event: HookEvent;
+  kind: HookKind;
+  tool_matcher: string;
+  path_glob?: string | null;
+  argument_regex?: string | null;
+  block_message?: string | null;
+  command?: string | null;
+  timeout_seconds: number;
+  enabled: boolean;
+  source: 'builtin' | 'custom';
+  editable: boolean;
+  deletable: boolean;
+}
+
+export interface HooksListResponse {
+  hooks: HookRecord[];
+}
+
+export interface HookCreatePayload {
+  id?: string;
+  name: string;
+  description?: string;
+  event: HookEvent;
+  kind: HookCustomKind;
+  tool_matcher?: string;
+  path_glob?: string | null;
+  argument_regex?: string | null;
+  block_message?: string | null;
+  command?: string | null;
+  timeout_seconds?: number;
+  enabled?: boolean;
+}
+
+export interface HookUpdatePayload {
+  name?: string;
+  description?: string;
+  event?: HookEvent;
+  kind?: HookCustomKind;
+  tool_matcher?: string;
+  path_glob?: string | null;
+  argument_regex?: string | null;
+  block_message?: string | null;
+  command?: string | null;
+  timeout_seconds?: number;
+  enabled?: boolean;
+}
+
+export interface HookTestPayload {
+  tool_name?: string;
+  path?: string | null;
+  arguments?: Record<string, any>;
+  output?: string | null;
+  result_success?: boolean;
+  autonomous_task?: boolean;
+  task_assessment?: Record<string, any>;
+  step_number?: number;
+  max_steps?: number;
+  stop_hook_retries?: number;
+}
+
+export interface HookTestResult {
+  hook_id: string;
+  hook_name: string;
+  event: HookEvent;
+  matched: boolean;
+  decision: 'allow' | 'block';
+  action: string;
+  message: string;
+  modified_output?: string | null;
+  duration_ms: number;
+}

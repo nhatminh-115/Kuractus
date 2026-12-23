@@ -301,4 +301,37 @@ describe('execution trace event projection', () => {
     expect(recStep.label).toBe('Plan step recorded');
     expect(recStep.detail).toContain('1/3 verified');
   });
+
+  it('renders hook_triggered and hook_blocked governance events cleanly', () => {
+    const [triggeredStep, blockedStep] = mapRunEventsToExecutionSteps([
+      event('hook_triggered', {
+        hook_id: 'instant_syntax_verifier',
+        hook_name: 'Instant syntax verifier',
+        event: 'PostToolUse',
+        tool_name: 'write_workspace_file',
+        action: 'feedback',
+        reason: 'Syntax error in broken.py (line 1)',
+        duration_ms: 4,
+      }),
+      event('hook_blocked', {
+        hook_id: 'sensitive_file_and_command_guard',
+        hook_name: 'Sensitive file & command guard',
+        event: 'PreToolUse',
+        tool_name: 'read_workspace_file',
+        action: 'block',
+        reason: 'Access to sensitive file .env is blocked.',
+        duration_ms: 1,
+      }),
+    ]);
+
+    expect(triggeredStep.label).toBe('Governance hook triggered');
+    expect(triggeredStep.status).toBe('done');
+    expect(triggeredStep.detail).toContain('Instant syntax verifier');
+    expect(triggeredStep.detail).toContain('Syntax error in broken.py');
+
+    expect(blockedStep.label).toBe('Blocked by governance hook');
+    expect(blockedStep.status).toBe('failed');
+    expect(blockedStep.detail).toContain('Blocked by Sensitive file & command guard');
+    expect(blockedStep.detail).toContain('.env');
+  });
 });

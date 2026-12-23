@@ -315,6 +315,15 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       addDetail(details, 'Tool results', payload.tool_results_count);
       addDetail(details, 'Consecutive failures', payload.consecutive_failures);
       break;
+    case 'hook_triggered':
+    case 'hook_blocked':
+      addDetail(details, 'Hook', payload.hook_name ?? payload.hook_id);
+      addDetail(details, 'Lifecycle event', payload.event);
+      addDetail(details, 'Tool', payload.tool_name);
+      addHumanized('Action', payload.action);
+      addDetail(details, 'Reason', payload.reason);
+      addDetail(details, 'Duration', formatDuration(payload.duration_ms));
+      break;
     case 'task_prepared':
     case 'task_step_recorded': {
       addDetail(details, 'Intent', payload.intent);
@@ -458,6 +467,25 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
       return `${String(payload.specialist ?? 'Specialist')} work failed`;
     case 'step_completed':
       return typeof payload.step === 'number' ? `Completed execution step ${payload.step}` : 'Completed an execution step';
+    case 'hook_blocked': {
+      const hookLabel = typeof payload.hook_name === 'string' && payload.hook_name.trim()
+        ? payload.hook_name.trim()
+        : String(payload.hook_id ?? 'Hook');
+      const reason = typeof payload.reason === 'string' && payload.reason.trim()
+        ? ` · ${payload.reason.trim().slice(0, 120)}`
+        : '';
+      return `Blocked by ${hookLabel}${reason}`;
+    }
+    case 'hook_triggered': {
+      const hookLabel = typeof payload.hook_name === 'string' && payload.hook_name.trim()
+        ? payload.hook_name.trim()
+        : String(payload.hook_id ?? 'Hook');
+      const action = humanize(payload.action);
+      const reason = typeof payload.reason === 'string' && payload.reason.trim()
+        ? ` · ${payload.reason.trim().slice(0, 120)}`
+        : '';
+      return `${hookLabel}${action ? ` (${action})` : ''}${reason}`;
+    }
     case 'task_prepared': {
       const countSteps = Array.isArray(payload.steps) ? payload.steps.length : 0;
       return countSteps > 0 ? `Prepared ${countSteps}-step plan` : 'Prepared task scope and skills';
@@ -497,6 +525,7 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
     const details = buildStepDetails(event.event_type, payload);
     const status = event.event_type.endsWith('_failed')
       || event.event_type === 'run_failed'
+      || event.event_type === 'hook_blocked'
       || (event.event_type === 'model_invocation' && typeof payload.failure_kind === 'string')
       || (event.event_type === 'tool_executed' && (
         payload.status === 'failed' || asRecord(payload.result)?.success === false
@@ -532,6 +561,8 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
       delegation_completed: 'Specialist completed',
       delegation_failed: 'Specialist failed',
       step_completed: 'Execution step completed',
+      hook_triggered: 'Governance hook triggered',
+      hook_blocked: 'Blocked by governance hook',
       task_prepared: 'Task plan prepared',
       task_step_recorded: 'Plan step recorded',
       memory_updated: 'Memory updated',

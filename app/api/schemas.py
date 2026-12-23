@@ -838,3 +838,89 @@ class SkillEnabledUpdateRequest(BaseModel):
 class SkillDuplicateRequest(BaseModel):
     name: Optional[str] = None
 
+
+# --- Governance Hooks & Guardrails Schema ---
+HookEventLiteral = Literal["PreToolUse", "PostToolUse", "PreStop"]
+HookKindLiteral = Literal["builtin", "pattern_block", "command"]
+HookCustomKindLiteral = Literal["pattern_block", "command"]
+
+
+class HookResponse(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    event: HookEventLiteral
+    kind: HookKindLiteral
+    tool_matcher: str = "*"
+    path_glob: Optional[str] = None
+    argument_regex: Optional[str] = None
+    block_message: Optional[str] = None
+    command: Optional[str] = None
+    timeout_seconds: int = 15
+    enabled: bool = True
+    source: Literal["builtin", "custom"]
+    editable: bool
+    deletable: bool
+
+
+class HooksListResponse(BaseModel):
+    hooks: List[HookResponse] = Field(default_factory=list)
+
+
+class HookCreateRequest(BaseModel):
+    id: Optional[str] = None
+    name: str
+    description: str = ""
+    event: HookEventLiteral
+    kind: HookCustomKindLiteral
+    tool_matcher: str = "*"
+    path_glob: Optional[str] = None
+    argument_regex: Optional[str] = None
+    block_message: Optional[str] = None
+    command: Optional[str] = None
+    timeout_seconds: int = 15
+    enabled: bool = True
+
+
+class HookUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    event: Optional[HookEventLiteral] = None
+    kind: Optional[HookCustomKindLiteral] = None
+    tool_matcher: Optional[str] = None
+    path_glob: Optional[str] = None
+    argument_regex: Optional[str] = None
+    block_message: Optional[str] = None
+    command: Optional[str] = None
+    timeout_seconds: Optional[int] = None
+    enabled: Optional[bool] = None
+
+
+class HookEnabledUpdateRequest(BaseModel):
+    enabled: bool
+
+
+class HookTestRequest(BaseModel):
+    tool_name: str = ""
+    path: Optional[str] = None
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    output: Optional[str] = None
+    result_success: Optional[bool] = True
+    autonomous_task: bool = False
+    task_assessment: Dict[str, Any] = Field(default_factory=dict)
+    step_number: int = 1
+    max_steps: int = 25
+    stop_hook_retries: int = 0
+
+
+class HookTestResponse(BaseModel):
+    hook_id: str
+    hook_name: str
+    event: HookEventLiteral
+    matched: bool
+    decision: Literal["allow", "block"]
+    action: str
+    message: str = ""
+    modified_output: Optional[str] = None
+    duration_ms: int = 0
+

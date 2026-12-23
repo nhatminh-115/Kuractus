@@ -54,6 +54,7 @@ def build_orchestrator_graph() -> StateGraph:
         {
             "route_decision": "route_decision",
             "execute_tool": "execute_tool",
+            "reason": "reason",
             "direct_response": "update_memory",
         },
     )

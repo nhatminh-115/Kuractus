@@ -57,6 +57,7 @@ class AgentState(TypedDict, total=False):
     deepseek_tool_state: DeepSeekToolState | None
     deepseek_history: dict[str, str]
     deepseek_final_reasoning: str | None
+    stop_hook_retries: int
 
 
 DEFAULT_MAX_STEPS = 25
@@ -111,4 +112,5 @@ def create_initial_agent_state(
         "start_time": start_ts,
         "termination_reason": None,
         "delegation_context": meta.get("delegation_context"),
+        "stop_hook_retries": 0,
     }

@@ -15,6 +15,7 @@ from app.approvals.policy import PermissionDecision, permission_policy
 from app.approvals.service import ApprovalService
 from app.conversation_content import RichContent
 from app.core.errors import ContextSelectionError, ModelCapabilityMismatch, ProviderError, ToolError, WorkspaceEscapeError
+from app.governance.hooks import MAX_STOP_HOOK_RETRIES, HookContext, HookEngine, hook_engine
 from app.core.logging import logger
 from app.core.settings import settings
 from app.db.models import RoutingConfirmationModel, RunModel, RunStatus
@@ -1031,6 +1032,7 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     router: ModelRouter = services["model_router"]
     registry: ToolRegistry = services["tool_registry"]
     active_skills: SkillRegistry = services["skill_registry"]
+    active_hooks: HookEngine = services.get("hook_engine") or hook_engine
     trace_service: Optional[TraceService] = services["trace_service"]
 
     cancellation = await _cancellation_result(state, services)
@@ -2061,17 +2063,56 @@ async def reason_node(state: AgentState, config: Optional[RunnableConfig] = None
     return out
 
 
+async def _record_hook_outcomes(
+    trace_service: Optional[TraceService],
+    state: AgentState,
+    outcomes: list[Any],
+    *,
+    tool_name: str = "",
+) -> None:
+    if not trace_service:
+        return
+    for outcome in outcomes:
+        if outcome.decision == "block":
+            event_type = "hook_blocked"
+        elif outcome.action in {"feedback", "redact", "fail_open"}:
+            event_type = "hook_triggered"
+        else:
+            continue
+        await trace_service.record_event(
+            run_id=state["run_id"],
+            session_id=state["session_id"],
+            event_type=event_type,
+            payload={
+                "hook_id": outcome.hook_id,
+                "hook_name": outcome.hook_name,
+                "event": outcome.event,
+                "tool_name": tool_name,
+                "action": outcome.action,
+                "reason": outcome.message,
+                "duration_ms": outcome.duration_ms,
+            },
+        )
+
+
+def _blocks_code_execution(state: AgentState) -> bool:
+    constraints = _constraints(state)
+    return bool(constraints.no_code_changes or getattr(constraints, "block_code_changes_and_execution", False))
+
+
 async def route_decision_node(state: AgentState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """
     Check tool capabilities against permission policy on a strict per-tool basis.
     For each tool requiring approval, pause via LangGraph interrupt().
     Upon resume, record decision specifically for that tool_call_id.
     """
-    if state.get("execution_status") in {
-        RunStatus.CANCELLED.value,
-        RunStatus.COMPLETED.value,
-        RunStatus.FAILED.value,
-    }:
+    if state.get("execution_status") == RunStatus.CANCELLED.value:
+        return {}
+    is_incomplete_verification = (
+        state.get("execution_status") == RunStatus.FAILED.value
+        and state.get("termination_reason") == "incomplete_verification"
+    )
+    if state.get("execution_status") == RunStatus.FAILED.value and not is_incomplete_verification:
         return {}
 
     services = _get_services(config)
@@ -2081,9 +2122,45 @@ async def route_decision_node(state: AgentState, config: Optional[RunnableConfig
     registry: ToolRegistry = services["tool_registry"]
     approval_service: Optional[ApprovalService] = services["approval_service"]
     trace_service: Optional[TraceService] = services["trace_service"]
+    active_hooks: HookEngine = services.get("hook_engine") or hook_engine
 
     tool_requests = list(state.get("tool_requests", []))
     if not tool_requests:
+        if state.get("termination_reason") and not is_incomplete_verification:
+            return {"execution_status": RunStatus.COMPLETED.value}
+        step_num = int(state.get("step_number", 1) or 1)
+        max_steps = int(state.get("max_steps", DEFAULT_MAX_STEPS) or DEFAULT_MAX_STEPS)
+        stop_retries = int(state.get("stop_hook_retries", 0) or 0)
+        if step_num < max_steps and stop_retries < MAX_STOP_HOOK_RETRIES:
+            pre_stop_ctx = HookContext(
+                event="PreStop",
+                output=state.get("final_response"),
+                run_id=state.get("run_id", ""),
+                session_id=state.get("session_id", ""),
+                autonomous_task=bool(state.get("autonomous_task")),
+                task_assessment=dict(state.get("task_assessment") or {}),
+                step_number=step_num,
+                max_steps=max_steps,
+                stop_hook_retries=stop_retries,
+                block_code_changes_and_execution=_blocks_code_execution(state),
+            )
+            pre_stop_res = active_hooks.evaluate("PreStop", pre_stop_ctx)
+            await _record_hook_outcomes(trace_service, state, pre_stop_res.outcomes)
+            if pre_stop_res.blocked:
+                notice = f"[Governance PreStop Hook '{pre_stop_res.blocking_hook_id}']: {pre_stop_res.block_reason}"
+                return {
+                    "execution_status": RunStatus.RUNNING.value,
+                    "termination_reason": None,
+                    "final_response": None,
+                    "stop_hook_retries": stop_retries + 1,
+                    "step_number": step_num + 1,
+                    "messages": [
+                        *list(state.get("messages", [])),
+                        {"role": "user", "content": notice},
+                    ],
+                }
+        if is_incomplete_verification:
+            return {}
         return {"execution_status": RunStatus.COMPLETED.value}
 
     tool_approvals = dict(state.get("tool_approvals", {}))
@@ -2253,6 +2330,8 @@ def determine_next_route(state: AgentState) -> str:
 
     tool_requests = state.get("tool_requests", [])
     if not tool_requests:
+        if state.get("execution_status") == RunStatus.RUNNING.value and state.get("final_response") is None:
+            return "reason"
         return "direct_response"
 
     tool_approvals = state.get("tool_approvals", {})
@@ -2270,6 +2349,7 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
     services = _get_services(config)
     registry: ToolRegistry = services["tool_registry"]
     active_skills: SkillRegistry = services["skill_registry"]
+    active_hooks: HookEngine = services.get("hook_engine") or hook_engine
     trace_service: Optional[TraceService] = services["trace_service"]
 
     tool_requests = state.get("tool_requests", [])
@@ -2389,6 +2469,7 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                 if tool_name == "delegate_task":
                     # Delegation scope is authoritative runtime context, never a model argument.
                     tool_context["project_name"] = state.get("project_name")
+                hook_feedback_notes: list[str] = []
                 if control:
                     control_state = {
                         **current_state, "task_assessment": assessment, "successful_observations": successful_observations,
@@ -2413,16 +2494,58 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                         tool_input.get("specialist_name") not in assessment.get("skills", [])
                     ):
                         raise ToolError("Load the specialist's skill before delegating work to it.")
-                    # Connected tools and workspace reads can return unclassified data.
-                    # A later outbound call cannot declassify observations from this run.
-                    if tool_name not in WEB_TOOLS and tool_name != "create_artifact":
-                        public_web_tainted = True
-                    result = await tool.execute(tool_input, context=tool_context)
-                    if state.get("autonomous_task") and result.success:
-                        successful_observations.append(tool_call_id)
+                    pre_ctx = HookContext(
+                        event="PreToolUse",
+                        tool_name=tool_name,
+                        arguments=tool_input if isinstance(tool_input, dict) else {},
+                        run_id=state.get("run_id", ""),
+                        session_id=state.get("session_id", ""),
+                        autonomous_task=bool(state.get("autonomous_task")),
+                        task_assessment=assessment,
+                        step_number=int(state.get("step_number", 1) or 1),
+                        max_steps=int(state.get("max_steps", DEFAULT_MAX_STEPS) or DEFAULT_MAX_STEPS),
+                        stop_hook_retries=int(state.get("stop_hook_retries", 0) or 0),
+                        block_code_changes_and_execution=_blocks_code_execution(state),
+                    )
+                    pre_eval = active_hooks.evaluate("PreToolUse", pre_ctx)
+                    await _record_hook_outcomes(trace_service, state, pre_eval.outcomes, tool_name=tool_name)
+                    if pre_eval.blocked:
+                        result = ToolResult(
+                            success=False,
+                            output="",
+                            error=f"Blocked by hook '{pre_eval.blocking_hook_id}': {pre_eval.block_reason}",
+                            metadata={"blocked_by_hook": pre_eval.blocking_hook_id},
+                        )
+                    else:
+                        hook_feedback_notes.extend(pre_eval.feedback)
+                        # Connected tools and workspace reads can return unclassified data.
+                        # A later outbound call cannot declassify observations from this run.
+                        if tool_name not in WEB_TOOLS and tool_name != "create_artifact":
+                            public_web_tainted = True
+                        result = await tool.execute(tool_input, context=tool_context)
+                        post_ctx = pre_ctx.model_copy(update={
+                            "event": "PostToolUse",
+                            "output": result.output,
+                            "result_success": result.success,
+                        })
+                        post_eval = active_hooks.evaluate("PostToolUse", post_ctx)
+                        await _record_hook_outcomes(trace_service, state, post_eval.outcomes, tool_name=tool_name)
+                        if post_eval.modified_output is not None:
+                            result = result.model_copy(update={"output": post_eval.modified_output})
+                        hook_feedback_notes.extend(post_eval.feedback)
+                        if state.get("autonomous_task") and result.success:
+                            successful_observations.append(tool_call_id)
+                    if hook_feedback_notes:
+                        combined_notes = "\n".join(hook_feedback_notes)
+                        if result.success:
+                            updated_out = f"{result.output}\n\n{combined_notes}" if result.output else combined_notes
+                            result = result.model_copy(update={"output": updated_out})
+                        else:
+                            updated_err = f"{result.error}\n{combined_notes}" if result.error else combined_notes
+                            result = result.model_copy(update={"error": updated_err})
                 error_cat = None
                 if not result.success:
-                    if "ACCESS DENIED" in (result.error or ""):
+                    if "ACCESS DENIED" in (result.error or "") or (result.metadata or {}).get("blocked_by_hook"):
                         error_cat = "permission_failure"
                     else:
                         error_cat = "tool_failure"
@@ -2479,6 +2602,10 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                 constraints=_constraints(state),
             )
             tool_content = offload_res.content
+            if hook_feedback_notes:
+                combined_notes = "\n".join(hook_feedback_notes)
+                if combined_notes not in tool_content:
+                    tool_content = f"{tool_content}\n\n{combined_notes}"
         if state.get("autonomous_task") and tool and result_payload["success"]:
             tool_content = f"Observation ID: {tool_call_id}\n{tool_content}"
         messages.append({

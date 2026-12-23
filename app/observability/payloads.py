@@ -402,6 +402,19 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
                 safe_steps.append(safe_step)
         safe["steps"] = safe_steps
         return safe
+    if event_type in {"hook_triggered", "hook_blocked"}:
+        safe = {}
+        for key in ("hook_id", "hook_name", "event", "tool_name", "action"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                safe[key] = val.strip()[:120]
+        reason = payload.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            safe["reason"] = reason.strip()[:240]
+        duration_ms = payload.get("duration_ms")
+        if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
+            safe["duration_ms"] = duration_ms
+        return safe
     if event_type == "memory_updated":
         return pick(payload, ("memory_count", "project_name"))
     if event_type == "automation_triggered":

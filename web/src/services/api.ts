@@ -45,6 +45,12 @@ import {
   SkillRecord,
   SkillsListResponse,
   SkillUpdatePayload,
+  HookCreatePayload,
+  HookRecord,
+  HooksListResponse,
+  HookTestPayload,
+  HookTestResult,
+  HookUpdatePayload,
 } from '../types';
 import { isTauri } from '@tauri-apps/api/core';
 
@@ -1198,6 +1204,48 @@ export const api = {
   async deleteSkill(name: string): Promise<void> {
     await handleResponse(await apiFetch(`${BASE_URL}/v1/skills/${encodeURIComponent(name)}`, {
       method: 'DELETE',
+    }));
+  },
+
+  async fetchHooks(): Promise<HooksListResponse> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/hooks`));
+  },
+
+  async createHook(payload: HookCreatePayload): Promise<HookRecord> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/hooks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async updateHook(hookId: string, payload: HookUpdatePayload): Promise<HookRecord> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/hooks/${encodeURIComponent(hookId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async setHookEnabled(hookId: string, enabled: boolean): Promise<HookRecord> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/hooks/${encodeURIComponent(hookId)}/enabled`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }));
+  },
+
+  async deleteHook(hookId: string): Promise<void> {
+    await handleResponse(await apiFetch(`${BASE_URL}/v1/hooks/${encodeURIComponent(hookId)}`, {
+      method: 'DELETE',
+    }));
+  },
+
+  async testHook(hookId: string, payload: HookTestPayload): Promise<HookTestResult> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/hooks/${encodeURIComponent(hookId)}/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }));
   },
 };

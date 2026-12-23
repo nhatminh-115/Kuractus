@@ -262,6 +262,8 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
         return pick(payload, ("specialist", "child_run_id", "status", "steps"))
     if event_type == "step_completed":
         return pick(payload, ("step", "total_tool_calls", "consecutive_failures", "tool_results_count"))
+    if event_type in {"hook_triggered", "hook_blocked"}:
+        return sanitize_trace_payload(event_type, payload)
     if event_type == "memory_updated":
         return pick(payload, ("memory_count", "project_name"))
     if event_type == "run_failed":

@@ -64,8 +64,12 @@ class Settings(BaseSettings):
         default=None,
         description="Optional override directory for user-managed global Agent Skills (SKILL.md).",
     )
+    AURA_HOOKS_CONFIG_PATH: Path | None = Field(
+        default=None,
+        description="Optional override file path for user-managed Governance Hooks configuration (hooks.json).",
+    )
 
-    @field_validator("AURA_SKILLS_DIR", mode="before")
+    @field_validator("AURA_SKILLS_DIR", "AURA_HOOKS_CONFIG_PATH", mode="before")
     @classmethod
     def validate_skills_dir(cls, value):
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -178,6 +182,15 @@ def resolve_user_skills_dir() -> Path:
     if settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
         return Path(settings.AURA_DESKTOP_LOCAL_DATA_DIR).expanduser().resolve() / "skills"
     return Path(settings.AURA_WORKSPACE_ROOT).expanduser().resolve().parent / ".kuractus" / "skills"
+
+
+def resolve_hooks_config_path() -> Path:
+    """Resolve the persistent JSON config path for Governance Hooks."""
+    if settings.AURA_HOOKS_CONFIG_PATH is not None:
+        return Path(settings.AURA_HOOKS_CONFIG_PATH).expanduser().resolve()
+    if settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
+        return Path(settings.AURA_DESKTOP_LOCAL_DATA_DIR).expanduser().resolve() / "hooks.json"
+    return Path(settings.AURA_WORKSPACE_ROOT).expanduser().resolve().parent / ".kuractus" / "hooks.json"
 
 # Enforce LangGraph checkpoint security: restrict msgpack deserialization to SAFE_MSGPACK_TYPES
 import os
