@@ -42,6 +42,28 @@ interface DryRunState {
 
 const MATCHER_PRESETS = ['*', 'write_workspace_file', 'sandbox_shell_execute'];
 
+const HOOK_STAGES: ReadonlyArray<{
+  event: HookEvent;
+  title: string;
+  subtitle: string;
+}> = [
+  {
+    event: 'PreToolUse',
+    title: 'Before tool execution',
+    subtitle: 'Block sensitive files, destructive commands, or forbidden actions before a tool runs.',
+  },
+  {
+    event: 'PostToolUse',
+    title: 'After tool execution',
+    subtitle: 'Verify written syntax, redact leaked secrets, or append feedback right after a tool finishes.',
+  },
+  {
+    event: 'PreStop',
+    title: 'Before finishing turn',
+    subtitle: 'Check whether pending plan steps still need verification before the agent stops.',
+  },
+];
+
 const DEFAULT_FORM: HookFormState = {
   mode: 'create',
   name: '',
@@ -118,11 +140,15 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
     });
   };
 
-  const openCreateForm = () => {
+  const openCreateForm = (event: HookEvent = 'PreToolUse') => {
     setFormError('');
     setConfirmDeleteId(null);
     setDryRun(null);
-    setForm({ ...DEFAULT_FORM });
+    setForm({
+      ...DEFAULT_FORM,
+      event,
+      kind: event === 'PreToolUse' ? 'pattern_block' : 'command',
+    });
   };
 
   const openEditForm = (hook: HookRecord) => {
@@ -287,25 +313,92 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
     }
   };
 
-  const builtinHooks = hooks.filter((item) => item.source === 'builtin');
-  const customHooks = hooks.filter((item) => item.source === 'custom');
+  const renderHookRow = (hook: HookRecord) => (
+    <article
+      key={hook.id}
+      className={`hooks-v16__row ${hook.enabled ? '' : 'is-disabled'}`}
+      data-hook-id={hook.id}
+    >
+      <div className="hooks-v16__row-main">
+        <div className="skills-v16__card-title">
+          {hook.source === 'builtin' ? <ShieldCheck size={14} className="hooks-v16__shield-icon" /> : null}
+          <strong>{hook.name}</strong>
+          <span className={`skills-v16__source-badge ${hook.source === 'custom' ? 'is-custom' : ''}`}>
+            {kindBadgeLabel(hook.kind)}
+          </span>
+          <span className="skills-v16__cap-pill">tool: {hook.tool_matcher}</span>
+          {hook.path_glob ? <span className="skills-v16__cap-pill">path: {hook.path_glob}</span> : null}
+          {hook.argument_regex ? <span className="skills-v16__cap-pill">regex: {hook.argument_regex}</span> : null}
+          {hook.command ? <span className="skills-v16__cap-pill">cmd: {hook.command}</span> : null}
+        </div>
+        {hook.description ? <p>{hook.description}</p> : null}
+      </div>
+
+      <div className="hooks-v16__row-actions">
+        <button type="button" className="soft-pill" onClick={() => openDryRun(hook)}>
+          <FlaskConical size={13} /> Test
+        </button>
+        {hook.source === 'custom' ? (
+          <>
+            <button type="button" className="soft-pill" onClick={() => openEditForm(hook)}>
+              <Pencil size={13} /> Edit
+            </button>
+            {confirmDeleteId === hook.id ? (
+              <div className="skills-v16__confirm-delete">
+                <button
+                  type="button"
+                  className="soft-pill skills-v16__danger"
+                  disabled={busyHookId === hook.id}
+                  onClick={() => void handleDelete(hook)}
+                >
+                  Confirm delete
+                </button>
+                <button type="button" className="soft-pill" onClick={() => setConfirmDeleteId(null)}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="soft-pill"
+                onClick={() => setConfirmDeleteId(hook.id)}
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            )}
+          </>
+        ) : null}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={hook.enabled}
+          aria-label={`Toggle ${hook.name}`}
+          className={`skills-v16__switch ${hook.enabled ? 'is-on' : ''}`}
+          disabled={busyHookId === hook.id}
+          onClick={() => void handleToggleEnabled(hook)}
+        >
+          <span className="skills-v16__switch-thumb" />
+        </button>
+      </div>
+    </article>
+  );
 
   return (
-    <section className="skills-v16 hooks-v16" aria-labelledby="hooks-v16-title">
+    <section className="preferences-v16 skills-v16 hooks-v16" aria-labelledby="hooks-v16-title">
       <div className="skills-v16__topbar">
-        <button type="button" className="skills-v16__back" onClick={onBack}>
+        <button type="button" className="soft-pill" onClick={onBack}>
           <ArrowLeft size={14} /> Back to Preferences
         </button>
         {!form ? (
-          <div className="skills-v16__top-actions">
-            <button type="button" className="skills-v16__btn skills-v16__btn--primary" onClick={openCreateForm}>
+          <div className="skills-v16__header-actions">
+            <button type="button" className="soft-pill is-active" onClick={() => openCreateForm('PreToolUse')}>
               <Plus size={14} /> New custom hook
             </button>
           </div>
         ) : null}
       </div>
 
-      <header className="skills-v16__intro">
+      <header className="preferences-v16__intro">
         <span className="eyebrow">GOVERNANCE</span>
         <h1 id="hooks-v16-title">Hooks &amp; Guardrails</h1>
         <p>
@@ -317,13 +410,13 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
       {error ? (
         <div className="skills-v16__error" role="alert">
           <span>{error}</span>
-          <button type="button" className="skills-v16__btn" onClick={() => void loadHooks()}>Retry</button>
+          <button type="button" className="soft-pill" onClick={() => void loadHooks()}>Retry</button>
         </div>
       ) : null}
 
       {dryRun ? (
         <form className="skills-v16__form hooks-v16__dryrun" onSubmit={handleRunDryRun} aria-label={`Test hook ${dryRun.hook.name}`}>
-          <div className="skills-v16__editor-head">
+          <div className="hooks-v16__panel-head">
             <div className="hooks-v16__dryrun-title">
               <FlaskConical size={15} />
               <strong>Dry-run test: {dryRun.hook.name}</strong>
@@ -331,7 +424,7 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
                 {eventBadgeLabel(dryRun.hook.event)}
               </span>
             </div>
-            <button type="button" className="skills-v16__btn" onClick={() => setDryRun(null)} aria-label="Close test panel">
+            <button type="button" className="soft-pill" onClick={() => setDryRun(null)} aria-label="Close test panel">
               <X size={14} /> Close
             </button>
           </div>
@@ -403,8 +496,8 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
             </div>
           ) : null}
 
-          <div className="skills-v16__editor-actions">
-            <button type="submit" className="skills-v16__btn skills-v16__btn--primary" disabled={dryRun.running}>
+          <div className="skills-v16__form-actions">
+            <button type="submit" className="soft-pill is-active" disabled={dryRun.running}>
               {dryRun.running ? 'Running test…' : 'Run test'}
             </button>
           </div>
@@ -413,9 +506,9 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
 
       {form ? (
         <form className="skills-v16__form" onSubmit={handleSubmit} aria-label={form.mode === 'edit' ? 'Edit custom hook' : 'Create custom hook'}>
-          <div className="skills-v16__editor-head">
+          <div className="hooks-v16__panel-head">
             <strong>{form.mode === 'edit' ? 'Edit custom hook' : 'New custom hook'}</strong>
-            <button type="button" className="skills-v16__btn" onClick={() => setForm(null)}>
+            <button type="button" className="soft-pill" onClick={() => setForm(null)}>
               <X size={14} /> Cancel
             </button>
           </div>
@@ -594,9 +687,9 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
 
           {formError ? <div className="skills-v16__error" role="alert">{formError}</div> : null}
 
-          <div className="skills-v16__editor-actions">
-            <button type="button" className="skills-v16__btn" onClick={() => setForm(null)}>Cancel</button>
-            <button type="submit" className="skills-v16__btn skills-v16__btn--primary" disabled={saving}>
+          <div className="skills-v16__form-actions">
+            <button type="button" className="soft-pill" onClick={() => setForm(null)}>Cancel</button>
+            <button type="submit" className="soft-pill is-active" disabled={saving}>
               {saving ? 'Saving…' : form.mode === 'edit' ? 'Save changes' : 'Create hook'}
             </button>
           </div>
@@ -606,135 +699,51 @@ export function HooksManager({ onBack, onHooksUpdated }: HooksManagerProps) {
       {loading ? (
         <div className="skills-v16__empty">Loading governance hooks…</div>
       ) : (
-        <div className="skills-v16__sections">
-          <div className="skills-v16__section">
-            <h2>Custom Hooks ({customHooks.length})</h2>
-            {customHooks.length === 0 ? (
-              <div className="skills-v16__empty">
-                No custom hooks yet. Create a no-code pattern rule or a command hook to enforce workspace policies.
-              </div>
-            ) : (
-              <div className="skills-v16__list">
-                {customHooks.map((hook) => (
-                  <article
-                    key={hook.id}
-                    className={`skills-v16__card ${hook.enabled ? '' : 'is-disabled'}`}
-                    data-hook-id={hook.id}
+        <div className="hooks-v16__groups">
+          {HOOK_STAGES.map((stage) => {
+            const stageHooks = hooks
+              .filter((item) => item.event === stage.event)
+              .sort((a, b) => (a.source === b.source ? 0 : a.source === 'custom' ? -1 : 1));
+            const activeCount = stageHooks.filter((item) => item.enabled).length;
+            return (
+              <section
+                key={stage.event}
+                className="hooks-v16__group"
+                aria-labelledby={`hooks-stage-${stage.event}`}
+              >
+                <div className="hooks-v16__group-head">
+                  <div className="hooks-v16__group-meta">
+                    <div className="hooks-v16__group-title">
+                      <span className={`hooks-v16__stage-dot is-${stage.event.toLowerCase()}`} />
+                      <h2 id={`hooks-stage-${stage.event}`}>{stage.title}</h2>
+                      <span className="hooks-v16__stage-code">{stage.event}</span>
+                      <span className="hooks-v16__stage-count">
+                        · {activeCount}/{stageHooks.length} active
+                      </span>
+                    </div>
+                    <p>{stage.subtitle}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="soft-pill"
+                    onClick={() => openCreateForm(stage.event)}
                   >
-                    <div className="skills-v16__card-main">
-                      <div className="skills-v16__card-head">
-                        <div className="skills-v16__card-title">
-                          <strong>{hook.name}</strong>
-                          <span className={`hooks-v16__event-badge is-${hook.event.toLowerCase()}`}>
-                            {eventBadgeLabel(hook.event)}
-                          </span>
-                          <span className="skills-v16__source-badge is-custom">
-                            {kindBadgeLabel(hook.kind)}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={hook.enabled}
-                          aria-label={`Toggle ${hook.name}`}
-                          className={`skills-v16__switch ${hook.enabled ? 'is-on' : ''}`}
-                          disabled={busyHookId === hook.id}
-                          onClick={() => void handleToggleEnabled(hook)}
-                        >
-                          <span className="skills-v16__switch-thumb" />
-                        </button>
-                      </div>
-                      {hook.description ? <p>{hook.description}</p> : null}
-                      <div className="skills-v16__caps">
-                        <span className="skills-v16__cap-pill">tool: {hook.tool_matcher}</span>
-                        {hook.path_glob ? <span className="skills-v16__cap-pill">path: {hook.path_glob}</span> : null}
-                        {hook.argument_regex ? <span className="skills-v16__cap-pill">regex: {hook.argument_regex}</span> : null}
-                        {hook.command ? <span className="skills-v16__cap-pill">cmd: {hook.command}</span> : null}
-                      </div>
-                    </div>
+                    <Plus size={13} /> Add hook
+                  </button>
+                </div>
 
-                    <div className="skills-v16__card-actions">
-                      <button type="button" className="skills-v16__btn" onClick={() => openDryRun(hook)}>
-                        <FlaskConical size={13} /> Test
-                      </button>
-                      <button type="button" className="skills-v16__btn" onClick={() => openEditForm(hook)}>
-                        <Pencil size={13} /> Edit
-                      </button>
-                      {confirmDeleteId === hook.id ? (
-                        <>
-                          <button
-                            type="button"
-                            className="skills-v16__btn skills-v16__danger"
-                            disabled={busyHookId === hook.id}
-                            onClick={() => void handleDelete(hook)}
-                          >
-                            Confirm delete
-                          </button>
-                          <button type="button" className="skills-v16__btn" onClick={() => setConfirmDeleteId(null)}>
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="skills-v16__btn"
-                          onClick={() => setConfirmDeleteId(hook.id)}
-                        >
-                          <Trash2 size={13} /> Delete
-                        </button>
-                      )}
+                <div className="hooks-v16__group-list">
+                  {stageHooks.length === 0 ? (
+                    <div className="hooks-v16__group-empty">
+                      No hooks configured for {stage.title.toLowerCase()}.
                     </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="skills-v16__section">
-            <h2>Built-in Guardrails ({builtinHooks.length})</h2>
-            <div className="skills-v16__list">
-              {builtinHooks.map((hook) => (
-                <article
-                  key={hook.id}
-                  className={`skills-v16__card ${hook.enabled ? '' : 'is-disabled'}`}
-                  data-hook-id={hook.id}
-                >
-                  <div className="skills-v16__card-main">
-                    <div className="skills-v16__card-head">
-                      <div className="skills-v16__card-title">
-                        <ShieldCheck size={14} className="hooks-v16__shield-icon" />
-                        <strong>{hook.name}</strong>
-                        <span className={`hooks-v16__event-badge is-${hook.event.toLowerCase()}`}>
-                          {eventBadgeLabel(hook.event)}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={hook.enabled}
-                        aria-label={`Toggle ${hook.name}`}
-                        className={`skills-v16__switch ${hook.enabled ? 'is-on' : ''}`}
-                        disabled={busyHookId === hook.id}
-                        onClick={() => void handleToggleEnabled(hook)}
-                      >
-                        <span className="skills-v16__switch-thumb" />
-                      </button>
-                    </div>
-                    <p>{hook.description}</p>
-                    <div className="skills-v16__caps">
-                      <span className="skills-v16__cap-pill">tool: {hook.tool_matcher}</span>
-                      <span className="skills-v16__source-badge">Built-in</span>
-                    </div>
-                  </div>
-                  <div className="skills-v16__card-actions">
-                    <button type="button" className="skills-v16__btn" onClick={() => openDryRun(hook)}>
-                      <FlaskConical size={13} /> Test
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
+                  ) : (
+                    stageHooks.map(renderHookRow)
+                  )}
+                </div>
+              </section>
+            );
+          })}
         </div>
       )}
     </section>

@@ -51,6 +51,11 @@ import {
   HookTestPayload,
   HookTestResult,
   HookUpdatePayload,
+  UserMemoryListResponse,
+  UserMemoryType,
+  UserMemoryUpdatePayload,
+  UserMemoryWritePayload,
+  UserMemoryWriteResponse,
 } from '../types';
 import { isTauri } from '@tauri-apps/api/core';
 
@@ -1246,6 +1251,33 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }));
+  },
+
+  async fetchUserMemories(memoryType?: UserMemoryType): Promise<UserMemoryListResponse> {
+    const query = memoryType ? `?memory_type=${encodeURIComponent(memoryType)}` : '';
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/user-memory${query}`));
+  },
+
+  async upsertUserMemory(payload: UserMemoryWritePayload): Promise<UserMemoryWriteResponse> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/user-memory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async updateUserMemory(name: string, payload: UserMemoryUpdatePayload): Promise<UserMemoryWriteResponse> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/user-memory/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async deleteUserMemory(name: string): Promise<void> {
+    await handleResponse(await apiFetch(`${BASE_URL}/v1/user-memory/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
     }));
   },
 };

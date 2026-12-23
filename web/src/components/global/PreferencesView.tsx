@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, KeyRound, MonitorCog, ShieldCheck, Sparkles, Workflow } from 'lucide-react';
+import { ArrowRight, Brain, KeyRound, MonitorCog, ShieldCheck, Sparkles, Workflow } from 'lucide-react';
 import { api } from '../../services/api';
 import { HooksManager } from './HooksManager';
 import { SkillsManager } from './SkillsManager';
+import { UserMemoryManager } from './UserMemoryManager';
 
 interface PreferencesViewProps {
   apiTokenConfigured: boolean;
@@ -13,9 +14,10 @@ interface PreferencesViewProps {
 }
 
 export function PreferencesView({ apiTokenConfigured, desktop, onOpenApiAccess, onOpenAIProvider, onOpenDesktopSettings }: PreferencesViewProps) {
-  const [subView, setSubView] = useState<'overview' | 'skills' | 'hooks'>('overview');
+  const [subView, setSubView] = useState<'overview' | 'skills' | 'hooks' | 'user_memory'>('overview');
   const [activeSkillCount, setActiveSkillCount] = useState<number | null>(null);
   const [activeHookCount, setActiveHookCount] = useState<number | null>(null);
+  const [memoryCount, setMemoryCount] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -39,6 +41,16 @@ export function PreferencesView({ apiTokenConfigured, desktop, onOpenApiAccess, 
           // Silent background count failure; full error handling lives inside HooksManager.
         });
     }
+    if (typeof api.fetchUserMemories === 'function') {
+      api.fetchUserMemories()
+        .then((res) => {
+          if (!active || !Array.isArray(res?.memories)) return;
+          setMemoryCount(res.memories.length);
+        })
+        .catch(() => {
+          // Silent background count failure; full error handling lives inside UserMemoryManager.
+        });
+    }
     return () => { active = false; };
   }, []);
 
@@ -60,12 +72,21 @@ export function PreferencesView({ apiTokenConfigured, desktop, onOpenApiAccess, 
     );
   }
 
+  if (subView === 'user_memory') {
+    return (
+      <UserMemoryManager
+        onBack={() => setSubView('overview')}
+        onMemoriesUpdated={(items) => setMemoryCount(items.length)}
+      />
+    );
+  }
+
   return (
     <section className="preferences-v16" aria-labelledby="preferences-v16-title">
       <header className="preferences-v16__intro">
         <span className="eyebrow">YOUR WORKSPACE</span>
         <h1 id="preferences-v16-title">Preferences</h1>
-        <p>Manage AI providers, agent skills, governance hooks, desktop behavior, and general access for Kuractus.</p>
+        <p>Manage AI providers, agent skills, user memory, governance hooks, desktop behavior, and general access for Kuractus.</p>
       </header>
 
       <div className="preferences-v16__grid">
@@ -73,6 +94,21 @@ export function PreferencesView({ apiTokenConfigured, desktop, onOpenApiAccess, 
           <span className="preferences-card-v16__icon"><Sparkles size={17} /></span>
           <div><span className="eyebrow">AI PROVIDER</span><h2>Models and API keys</h2><p>Connect a supported provider, test access, and choose the models available to your conversations.</p></div>
           <button type="button" onClick={onOpenAIProvider}>{desktop ? 'Manage AI providers' : 'View provider status'} <ArrowRight size={14} /></button>
+        </section>
+
+        <section className="preferences-card-v16">
+          <span className="preferences-card-v16__icon"><Brain size={17} /></span>
+          <div>
+            <span className="eyebrow">MEMORY</span>
+            <div className="preferences-card-v16__heading-row">
+              <h2>User memory</h2>
+              {memoryCount !== null ? (
+                <span className="skills-v16__active-badge">{memoryCount} saved</span>
+              ) : null}
+            </div>
+            <p>Inspect, edit, or delete what Kuractus remembers about your environment, preferences, and learned rules.</p>
+          </div>
+          <button type="button" onClick={() => setSubView('user_memory')}>Manage memory <ArrowRight size={14} /></button>
         </section>
 
         <section className="preferences-card-v16">

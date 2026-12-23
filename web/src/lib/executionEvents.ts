@@ -497,6 +497,13 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
     }
     case 'memory_updated':
       return typeof payload.memory_count === 'number' ? `Updated ${payload.memory_count} memory item${payload.memory_count === 1 ? '' : 's'}` : 'Updated conversation memory';
+    case 'user_memory_updated': {
+      const action = payload.action;
+      const name = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : 'topic';
+      if (action === 'deleted') return `Memory removed · ${name}`;
+      if (action === 'created') return `Memory added · ${name}`;
+      return `Memory updated · ${name}`;
+    }
     case 'run_failed':
       return humanize(payload.error_category) ? `Stopped · ${humanize(payload.error_category)}` : 'Execution stopped with an error';
     case 'run_cancelled':
@@ -566,6 +573,7 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
       task_prepared: 'Task plan prepared',
       task_step_recorded: 'Plan step recorded',
       memory_updated: 'Memory updated',
+      user_memory_updated: 'User memory updated',
       run_failed: 'Run failed',
       run_cancelled: 'Run cancelled',
       run_completed: 'Run completed',

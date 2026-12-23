@@ -417,6 +417,21 @@ def sanitize_trace_payload(event_type: str, payload: object) -> dict[str, Any]:
         return safe
     if event_type == "memory_updated":
         return pick(payload, ("memory_count", "project_name"))
+    if event_type == "user_memory_updated":
+        safe = {}
+        action = payload.get("action")
+        if action in {"created", "updated", "deleted"}:
+            safe["action"] = action
+        name = payload.get("name")
+        if isinstance(name, str) and name.strip():
+            safe["name"] = name.strip()[:64]
+        memory_type = payload.get("memory_type")
+        if memory_type in {"user", "feedback", "reference"}:
+            safe["memory_type"] = memory_type
+        description = payload.get("description")
+        if isinstance(description, str) and description.strip():
+            safe["description"] = description.strip()[:140]
+        return safe
     if event_type == "automation_triggered":
         safe = pick(payload, ("trigger_event_id", "automation_id"))
         name = payload.get("automation_name")

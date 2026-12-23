@@ -4744,6 +4744,16 @@ input:focus-visible {
   color: #6ee7b7;
 }
 
+.response-provenance__summary > span.response-provenance__memory-badge {
+  background: rgba(129, 140, 248, 0.1);
+  color: #c7d2fe;
+}
+
+.response-provenance__summary > span.response-provenance__memory-badge.is-deleted {
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+}
+
 .response-provenance__items {
   display: flex;
   gap: 5px;

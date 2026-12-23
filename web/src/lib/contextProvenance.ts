@@ -1,4 +1,4 @@
-import type { AIProvenanceItem, RunEvent } from '../types';
+import type { AIProvenanceItem, RunEvent, UserMemoryType, UserMemoryUpdateEvent } from '../types';
 
 export interface RoutingProvenanceSummary {
   routeLabel?: string;
@@ -119,4 +119,33 @@ export function routingSummaryFromProvenance(provenance: Record<string, any> | u
     cacheCreationTokens,
     cacheHitPct,
   };
+}
+
+export function userMemoryUpdatesFromRunEvents(events: RunEvent[]): UserMemoryUpdateEvent[] {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const updates: UserMemoryUpdateEvent[] = [];
+  for (const event of events) {
+    if (event.event_type !== 'user_memory_updated') continue;
+    const payload = event.payload;
+    if (!payload || typeof payload !== 'object') continue;
+    const action = payload.action;
+    const name = payload.name;
+    if ((action !== 'created' && action !== 'updated' && action !== 'deleted') || typeof name !== 'string' || !name.trim()) {
+      continue;
+    }
+    const rawType = payload.memory_type;
+    const memory_type: UserMemoryType | undefined = rawType === 'user' || rawType === 'feedback' || rawType === 'reference'
+      ? rawType
+      : undefined;
+    const description = typeof payload.description === 'string' && payload.description.trim()
+      ? payload.description.trim()
+      : undefined;
+    updates.push({
+      action,
+      name: name.trim(),
+      ...(memory_type ? { memory_type } : {}),
+      ...(description ? { description } : {}),
+    });
+  }
+  return updates;
 }

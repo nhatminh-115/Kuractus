@@ -91,18 +91,24 @@ describe('Preferences Hooks & Guardrails Manager', () => {
     expect(await screen.findByRole('heading', { name: 'Hooks & Guardrails' })).toBeInTheDocument();
     expect(fetchHooksSpy).toHaveBeenCalled();
 
-    const customSection = screen.getByRole('heading', { name: 'Custom Hooks (1)' }).closest<HTMLElement>('div.skills-v16__section')!;
-    const builtinSection = screen.getByRole('heading', { name: 'Built-in Guardrails (1)' }).closest<HTMLElement>('div.skills-v16__section')!;
-    expect(within(customSection).getByText('No lockfile edits')).toBeInTheDocument();
-    expect(within(builtinSection).getByText('Sensitive file & command guard')).toBeInTheDocument();
-    expect(within(builtinSection).queryByRole('button', { name: /Delete/i })).not.toBeInTheDocument();
+    const preSection = screen.getByRole('heading', { name: 'Before tool execution' }).closest<HTMLElement>('section.hooks-v16__group')!;
+    const postSection = screen.getByRole('heading', { name: 'After tool execution' }).closest<HTMLElement>('section.hooks-v16__group')!;
+    const stopSection = screen.getByRole('heading', { name: 'Before finishing turn' }).closest<HTMLElement>('section.hooks-v16__group')!;
+
+    expect(within(preSection).getByText('No lockfile edits')).toBeInTheDocument();
+    expect(within(preSection).getByText('Sensitive file & command guard')).toBeInTheDocument();
+    expect(within(postSection).getByText(/No hooks configured/i)).toBeInTheDocument();
+    expect(within(stopSection).getByText(/No hooks configured/i)).toBeInTheDocument();
+
+    const builtinRow = within(preSection).getByText('Sensitive file & command guard').closest<HTMLElement>('article')!;
+    expect(within(builtinRow).queryByRole('button', { name: /Delete/i })).not.toBeInTheDocument();
 
     // Toggle built-in guardrail
     fireEvent.click(screen.getByRole('switch', { name: 'Toggle Sensitive file & command guard' }));
     await waitFor(() => expect(toggleSpy).toHaveBeenCalledWith('sensitive_file_and_command_guard', false));
 
     // Dry-run test on built-in guardrail
-    fireEvent.click(within(builtinSection).getByRole('button', { name: /Test/i }));
+    fireEvent.click(within(builtinRow).getByRole('button', { name: /Test/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
     await waitFor(() => expect(testSpy).toHaveBeenCalledWith('sensitive_file_and_command_guard', expect.objectContaining({
       path: '.env',
@@ -110,8 +116,8 @@ describe('Preferences Hooks & Guardrails Manager', () => {
     expect(await screen.findByText('Blocked')).toBeInTheDocument();
     expect(screen.getByText('Access to sensitive file .env is blocked.')).toBeInTheDocument();
 
-    // Create custom pattern block hook
-    fireEvent.click(screen.getByRole('button', { name: /New custom hook/i }));
+    // Create custom pattern block hook from PreToolUse section quick-add button
+    fireEvent.click(within(preSection).getByRole('button', { name: /Add hook/i }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Block DROP SQL' } });
     fireEvent.click(screen.getByRole('button', { name: 'sandbox_shell_execute' }));
     fireEvent.change(screen.getByLabelText('Argument / content regex'), { target: { value: 'DROP\\s+TABLE' } });

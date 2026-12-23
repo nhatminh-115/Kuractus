@@ -68,8 +68,12 @@ class Settings(BaseSettings):
         default=None,
         description="Optional override file path for user-managed Governance Hooks configuration (hooks.json).",
     )
+    AURA_USER_MEMORY_DIR: Path | None = Field(
+        default=None,
+        description="Optional override directory for file-backed Global User Memory (MEMORY.md and topic files).",
+    )
 
-    @field_validator("AURA_SKILLS_DIR", "AURA_HOOKS_CONFIG_PATH", mode="before")
+    @field_validator("AURA_SKILLS_DIR", "AURA_HOOKS_CONFIG_PATH", "AURA_USER_MEMORY_DIR", mode="before")
     @classmethod
     def validate_skills_dir(cls, value):
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -191,6 +195,15 @@ def resolve_hooks_config_path() -> Path:
     if settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
         return Path(settings.AURA_DESKTOP_LOCAL_DATA_DIR).expanduser().resolve() / "hooks.json"
     return Path(settings.AURA_WORKSPACE_ROOT).expanduser().resolve().parent / ".kuractus" / "hooks.json"
+
+
+def resolve_user_memory_dir() -> Path:
+    """Resolve the persistent directory for transparent file-backed Global User Memory."""
+    if settings.AURA_USER_MEMORY_DIR is not None:
+        return Path(settings.AURA_USER_MEMORY_DIR).expanduser().resolve()
+    if settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
+        return Path(settings.AURA_DESKTOP_LOCAL_DATA_DIR).expanduser().resolve() / "memory" / "user"
+    return Path(settings.AURA_WORKSPACE_ROOT).expanduser().resolve().parent / ".kuractus" / "memory" / "user"
 
 # Enforce LangGraph checkpoint security: restrict msgpack deserialization to SAFE_MSGPACK_TYPES
 import os

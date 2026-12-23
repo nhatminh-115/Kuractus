@@ -51,6 +51,7 @@ from app.memory.context_engineering import (
     render_context_item,
 )
 from app.memory.pipeline import MemoryCandidatePipeline
+from app.memory.user_memory import UserMemoryStore, user_memory_store
 from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole, RoutingContext, ToolCallRequest
 from app.models.router import ModelRouter, model_router
 from app.models.wire_capabilities import (
@@ -67,6 +68,7 @@ from app.research.models import ResearchState
 
 from app.tools.base import RiskLevel, Tool, ToolResult
 from app.tools.offload import offload_tool_output
+from app.tools.user_memory import USER_MEMORY_TOOL_NAMES
 from app.capabilities.registry import UnresolvedCapabilitiesError
 from app.tools.registry import ToolRegistry, tool_registry
 from app.web_search.sources import WEB_TOOLS, WebSource, merge_sources, run_sources
@@ -84,6 +86,7 @@ def _get_services(config: Optional[RunnableConfig]) -> Dict[str, Any]:
         "skill_registry": configurable.get("skill_registry", skill_registry),
         "model_router": configurable.get("model_router", model_router),
         "research_provider": configurable.get("research_provider"),
+        "user_memory_store": configurable.get("user_memory_store", user_memory_store),
     }
 
 
@@ -159,6 +162,21 @@ def _retrieved_context_message(retrieved_context: list[str]) -> Optional[str]:
     )
 
 
+def _user_memory_prompt_block(snapshot: str | None, *, blocked: bool) -> str:
+    """Format the frozen run-start MEMORY.md snapshot and concise tool guidance."""
+    if blocked or snapshot is None:
+        return ""
+    body = snapshot.strip() or "_No user memories saved yet._"
+    return (
+        "\n\nGlobal User Memory (`MEMORY.md` snapshot frozen at run start):\n"
+        f"{body}\n"
+        "Use `user_memory_read(name)` to inspect a topic before editing it. "
+        "Use `user_memory_upsert` to save durable user facts/preferences or learned rules "
+        "(for `feedback`, include Rule, Why, and When to apply) and merge into existing slugs rather than duplicating. "
+        "Use `user_memory_delete` to remove outdated/retracted memories; never store secrets or one-off requests."
+    )
+
+
 def _build_model_messages(
     state: AgentState,
     retrieved_context: list[str] | None = None,
@@ -166,8 +184,12 @@ def _build_model_messages(
     tail_instruction: str = "",
 ) -> List[ChatMessage]:
     """Build policy and conversation messages, keeping retrieved content and tail notices out of system role."""
+    memory_block = _user_memory_prompt_block(
+        state.get("user_memory_index_snapshot"),
+        blocked=_constraints(state).no_files,
+    )
     chat_messages = [
-        ChatMessage(role=ModelRole.SYSTEM, content=_root_system_instruction() + task_instruction)
+        ChatMessage(role=ModelRole.SYSTEM, content=_root_system_instruction() + memory_block + task_instruction)
     ]
     state_messages = list(state.get("messages", []))
     context_message = _retrieved_context_message(
@@ -521,6 +543,14 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
             },
         )
 
+    active_user_memory: UserMemoryStore = services.get("user_memory_store") or user_memory_store
+    user_memory_index_snapshot: Optional[str] = None
+    if not _constraints(state).no_files:
+        try:
+            user_memory_index_snapshot = active_user_memory.render_index()
+        except Exception:
+            user_memory_index_snapshot = ""
+
     return {
         "messages": messages,
         "deepseek_history": deepseek_history,
@@ -528,6 +558,7 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
         # actual context-window metadata is available.
         "retrieved_context": [],
         "context_candidates": [item.model_dump(mode="json") for item in context_candidates],
+        "user_memory_index_snapshot": user_memory_index_snapshot,
         "execution_status": RunStatus.RUNNING.value,
         "metadata": updated_metadata,
     }
@@ -674,6 +705,8 @@ def _authorized_tool(state: AgentState, registry: ToolRegistry, name: str) -> To
     tool = registry.get(name)
     if tool is None or _constraints(state).blocks(tool):
         return None
+    if name in USER_MEMORY_TOOL_NAMES:
+        return None if _constraints(state).no_files else tool
     if name in WEB_TOOLS and not _public_web_allowed(state):
         return None
     if state.get("autonomous_task"):
@@ -2535,6 +2568,19 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                         hook_feedback_notes.extend(post_eval.feedback)
                         if state.get("autonomous_task") and result.success:
                             successful_observations.append(tool_call_id)
+                        if tool_name in {"user_memory_upsert", "user_memory_delete"} and result.success and trace_service:
+                            um_meta = result.metadata or {}
+                            await trace_service.record_event(
+                                run_id=state["run_id"],
+                                session_id=state["session_id"],
+                                event_type="user_memory_updated",
+                                payload={
+                                    "action": um_meta.get("action"),
+                                    "name": um_meta.get("name"),
+                                    "memory_type": um_meta.get("memory_type"),
+                                    "description": um_meta.get("description"),
+                                },
+                            )
                     if hook_feedback_notes:
                         combined_notes = "\n".join(hook_feedback_notes)
                         if result.success:

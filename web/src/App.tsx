@@ -50,6 +50,7 @@ import {
   contextProvenanceFromRunEvents,
   routingSummaryFromProvenance,
   routingSummaryFromRunEvents,
+  userMemoryUpdatesFromRunEvents,
 } from './lib/contextProvenance';
 import {
   canOpenConnectedFileInWindows,
@@ -2292,6 +2293,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               provenance: contextProvenanceFromRunEvents(events),
               contextTokens: compiledContextTokenCount(events),
               contextObjectIds: objectIds,
+              memoryUpdates: userMemoryUpdatesFromRunEvents(events),
               ...routingSummaryFromRunEvents(events),
             };
             updateThreadMessages(threadId, (messages) => messages.some((item) => item.id === message.id) ? messages : [...messages, message]);
@@ -2336,6 +2338,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                       plan: item.plan ?? extractPlanFromRunEvents(events, { active: false }),
                       provenance: item.provenance?.length ? item.provenance : contextProvenanceFromRunEvents(events),
                       contextTokens: item.contextTokens ?? compiledContextTokenCount(events),
+                      memoryUpdates: item.memoryUpdates?.length ? item.memoryUpdates : userMemoryUpdatesFromRunEvents(events),
                       ...routingSummaryFromRunEvents(events),
                     }
                   : item
@@ -3233,6 +3236,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
             let plan = undefined as ReturnType<typeof extractPlanFromRunEvents>;
             let provenance = [] as ReturnType<typeof contextProvenanceFromRunEvents>;
             let contextTokens: number | undefined;
+            let memoryUpdates = [] as ReturnType<typeof userMemoryUpdatesFromRunEvents>;
             let routingSummary = {} as ReturnType<typeof routingSummaryFromRunEvents>;
             if (decisionResp.run_id) {
               try {
@@ -3242,6 +3246,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                 plan = extractPlanFromRunEvents(rDetail.events, { active: false });
                 provenance = contextProvenanceFromRunEvents(rDetail.events);
                 contextTokens = compiledContextTokenCount(rDetail.events);
+                memoryUpdates = userMemoryUpdatesFromRunEvents(rDetail.events);
                 routingSummary = routingSummaryFromRunEvents(rDetail.events);
               } catch (e) {
                 console.warn('Failed to fetch run details after approval', e);
@@ -3265,6 +3270,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               plan,
               provenance,
               contextTokens,
+              memoryUpdates,
               ...routingSummary,
             };
             // Append to ORIGINATING thread, not the currently active one
@@ -3343,6 +3349,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
           plan: extractPlanFromRunEvents(events, { active: false }),
           provenance: contextProvenanceFromRunEvents(events),
           contextTokens: compiledContextTokenCount(events),
+          memoryUpdates: userMemoryUpdatesFromRunEvents(events),
           ...routingSummaryFromRunEvents(events),
         };
         updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);

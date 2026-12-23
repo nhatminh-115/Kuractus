@@ -549,6 +549,7 @@ export function ChatPane({
                   contextTokens={message.contextTokens}
                   cachedPromptTokens={message.cachedPromptTokens}
                   cacheHitPct={message.cacheHitPct}
+                  memoryUpdates={message.memoryUpdates}
                   items={message.provenance}
                   onFocusObject={onContextObjectFocus}
                 />

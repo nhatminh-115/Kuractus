@@ -266,6 +266,8 @@ def _safe_event_payload(event_type: str, payload: object) -> dict:
         return sanitize_trace_payload(event_type, payload)
     if event_type == "memory_updated":
         return pick(payload, ("memory_count", "project_name"))
+    if event_type == "user_memory_updated":
+        return sanitize_trace_payload(event_type, payload)
     if event_type == "run_failed":
         return pick(payload, ("error_category",))
     if event_type in {"run_completed", "run_cancelled"}:

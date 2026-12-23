@@ -334,4 +334,24 @@ describe('execution trace event projection', () => {
     expect(blockedStep.detail).toContain('Blocked by Sensitive file & command guard');
     expect(blockedStep.detail).toContain('.env');
   });
+
+  it('renders user_memory_updated events cleanly', () => {
+    const [addedStep, removedStep] = mapRunEventsToExecutionSteps([
+      event('user_memory_updated', {
+        action: 'created',
+        name: 'user_env',
+        memory_type: 'user',
+        description: 'Windows 11 machine.',
+      }),
+      event('user_memory_updated', {
+        action: 'deleted',
+        name: 'old_rule',
+        memory_type: 'feedback',
+      }),
+    ]);
+
+    expect(addedStep.label).toBe('User memory updated');
+    expect(addedStep.detail).toBe('Memory added · user_env');
+    expect(removedStep.detail).toBe('Memory removed · old_rule');
+  });
 });

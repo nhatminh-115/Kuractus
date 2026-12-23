@@ -251,6 +251,7 @@ export interface ChatMessage {
   cachedPromptTokens?: number;
   cacheCreationTokens?: number;
   cacheHitPct?: number;
+  memoryUpdates?: UserMemoryUpdateEvent[];
   contextObjectIds?: string[];
   provenance?: AIProvenanceItem[];
   tool_calls?: any[];
@@ -1055,4 +1056,45 @@ export interface HookTestResult {
   message: string;
   modified_output?: string | null;
   duration_ms: number;
+}
+
+export type UserMemoryType = 'user' | 'feedback' | 'reference';
+
+export interface UserMemoryRecord {
+  name: string;
+  memory_type: UserMemoryType;
+  description: string;
+  content: string;
+  updated_at: string;
+  raw_markdown?: string;
+}
+
+export interface UserMemoryListResponse {
+  memories: UserMemoryRecord[];
+  index_markdown: string;
+  max_files: number;
+}
+
+export interface UserMemoryWritePayload {
+  name: string;
+  memory_type: UserMemoryType;
+  description: string;
+  content: string;
+}
+
+export interface UserMemoryUpdatePayload {
+  memory_type?: UserMemoryType;
+  description?: string;
+  content?: string;
+}
+
+export interface UserMemoryWriteResponse extends UserMemoryRecord {
+  action: 'created' | 'updated';
+}
+
+export interface UserMemoryUpdateEvent {
+  action: 'created' | 'updated' | 'deleted';
+  name: string;
+  memory_type?: UserMemoryType;
+  description?: string;
 }

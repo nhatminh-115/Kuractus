@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ResponseProvenance } from '../components/chat/ResponseProvenance';
-import { routingSummaryFromRunEvents } from '../lib/contextProvenance';
+import { routingSummaryFromRunEvents, userMemoryUpdatesFromRunEvents } from '../lib/contextProvenance';
 import type { RunEvent } from '../types';
 
 describe('ResponseProvenance cache hit display', () => {
@@ -67,5 +67,30 @@ describe('ResponseProvenance cache hit display', () => {
     expect(summary.routeLabel).toBe('deepseek:deepseek-chat');
     expect(summary.cachedPromptTokens).toBe(16800);
     expect(summary.cacheHitPct).toBe(84);
+  });
+
+  it('extracts and renders subtle user memory update pills', () => {
+    const events: RunEvent[] = [
+      {
+        id: 'ev-um1',
+        event_type: 'user_memory_updated',
+        payload: { action: 'updated', name: 'user_env', memory_type: 'user', description: 'Windows 11.' },
+        created_at: '2026-12-23T00:00:00Z',
+      },
+      {
+        id: 'ev-um2',
+        event_type: 'user_memory_updated',
+        payload: { action: 'deleted', name: 'old_rule', memory_type: 'feedback' },
+        created_at: '2026-12-23T00:00:01Z',
+      },
+    ];
+    const updates = userMemoryUpdatesFromRunEvents(events);
+    expect(updates).toHaveLength(2);
+
+    render(<ResponseProvenance memoryUpdates={updates} />);
+    const updatedPill = screen.getByText('Memory updated · user_env');
+    const removedPill = screen.getByText('Memory removed · old_rule');
+    expect(updatedPill).toHaveClass('response-provenance__memory-badge');
+    expect(removedPill).toHaveClass('response-provenance__memory-badge', 'is-deleted');
   });
 });

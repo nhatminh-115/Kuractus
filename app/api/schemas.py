@@ -924,3 +924,39 @@ class HookTestResponse(BaseModel):
     modified_output: Optional[str] = None
     duration_ms: int = 0
 
+
+# --- Global User Memory Schema ---
+UserMemoryTypeLiteral = Literal["user", "feedback", "reference"]
+
+
+class UserMemoryResponse(BaseModel):
+    name: str
+    memory_type: UserMemoryTypeLiteral
+    description: str
+    content: str
+    updated_at: str
+    raw_markdown: str = ""
+
+
+class UserMemoryListResponse(BaseModel):
+    memories: List[UserMemoryResponse] = Field(default_factory=list)
+    index_markdown: str = ""
+    max_files: int = 50
+
+
+class UserMemoryCreateRequest(BaseModel):
+    name: str
+    memory_type: UserMemoryTypeLiteral
+    description: str
+    content: str
+
+
+class UserMemoryUpdateRequest(BaseModel):
+    memory_type: Optional[UserMemoryTypeLiteral] = None
+    description: Optional[str] = None
+    content: Optional[str] = None
+
+
+class UserMemoryWriteResponse(UserMemoryResponse):
+    action: Literal["created", "updated"]
+
