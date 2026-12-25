@@ -1943,6 +1943,46 @@ html, body, #root { background: var(--obs-canvas, #07080B); }
   background: rgba(52, 211, 153, 0.08);
   color: #6EE7B7;
 }
+.memory-v16__type-badge.is-architecture {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.08);
+  color: #7DD3FC;
+}
+.memory-v16__type-badge.is-decision {
+  border-color: rgba(167, 139, 250, 0.35);
+  background: rgba(167, 139, 250, 0.1);
+  color: #C4B5FD;
+}
+.memory-v16__type-badge.is-convention {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.08);
+  color: #6EE7B7;
+}
+.memory-v16__type-badge.is-status {
+  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(251, 191, 36, 0.09);
+  color: #FCD34D;
+}
+.project-memory-v16 {
+  padding-top: 8px;
+}
+.project-memory-v16__meta {
+  min-width: 0;
+  flex: 1;
+}
+.project-memory-v16__meta h2 {
+  margin: 4px 0 4px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--obs-text-primary, #F4F4F5);
+}
+.project-memory-v16__meta p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--obs-text-secondary, #A1A1AA);
+}
 .memory-v16__updated {
   color: var(--obs-text-muted, #71717A);
   font-size: 10px;

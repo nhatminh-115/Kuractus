@@ -48,6 +48,7 @@ import {
   compiledContextTokenCountFromManifest,
   contextProvenanceFromManifest,
   contextProvenanceFromRunEvents,
+  projectMemoryUpdatesFromRunEvents,
   routingSummaryFromProvenance,
   routingSummaryFromRunEvents,
   userMemoryUpdatesFromRunEvents,
@@ -108,6 +109,7 @@ const StudyView = lazy(() => import('./components/global/StudyView').then((modul
 const WorkspaceSearchView = lazy(() => import('./components/global/WorkspaceSearchView').then((module) => ({ default: module.WorkspaceSearchView })));
 const ProjectFilesView = lazy(() => import('./components/home/ProjectFilesView').then((module) => ({ default: module.ProjectFilesView })));
 const ProjectHome = lazy(() => import('./components/home/ProjectHome').then((module) => ({ default: module.ProjectHome })));
+const ProjectMemoryManager = lazy(() => import('./components/global/ProjectMemoryManager').then((module) => ({ default: module.ProjectMemoryManager })));
 const ProjectNavigation = lazy(() => import('./components/home/ProjectNavigation').then((module) => ({ default: module.ProjectNavigation })));
 const InspectorPanel = lazy(() => import('./components/layout/InspectorPanel').then((module) => ({ default: module.InspectorPanel })));
 
@@ -123,6 +125,7 @@ type WorkspaceSurface =
   | 'projects'
   | 'project-overview'
   | 'project-files'
+  | 'project-memory'
   | 'folder-viewer'
   | 'file-viewer'
   | 'workspace';
@@ -1165,6 +1168,12 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
     if (!activeProjectId || !activeProject) return;
     setInspectorOpen(false);
     openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Files', kind: 'project', surface: 'project-files', projectId: activeProjectId });
+  }, [activeProject, activeProjectId, openOrActivateTab]);
+
+  const openProjectMemory = useCallback(() => {
+    if (!activeProjectId || !activeProject) return;
+    setInspectorOpen(false);
+    openOrActivateTab({ id: `project-${activeProjectId}`, title: activeProject.name, subtitle: 'Memory', kind: 'project', surface: 'project-memory', projectId: activeProjectId });
   }, [activeProject, activeProjectId, openOrActivateTab]);
 
   const openProjectOverview = useCallback(() => {
@@ -2294,6 +2303,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               contextTokens: compiledContextTokenCount(events),
               contextObjectIds: objectIds,
               memoryUpdates: userMemoryUpdatesFromRunEvents(events),
+              projectMemoryUpdates: projectMemoryUpdatesFromRunEvents(events),
               ...routingSummaryFromRunEvents(events),
             };
             updateThreadMessages(threadId, (messages) => messages.some((item) => item.id === message.id) ? messages : [...messages, message]);
@@ -2339,6 +2349,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                       provenance: item.provenance?.length ? item.provenance : contextProvenanceFromRunEvents(events),
                       contextTokens: item.contextTokens ?? compiledContextTokenCount(events),
                       memoryUpdates: item.memoryUpdates?.length ? item.memoryUpdates : userMemoryUpdatesFromRunEvents(events),
+                      projectMemoryUpdates: item.projectMemoryUpdates?.length ? item.projectMemoryUpdates : projectMemoryUpdatesFromRunEvents(events),
                       ...routingSummaryFromRunEvents(events),
                     }
                   : item
@@ -3237,6 +3248,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
             let provenance = [] as ReturnType<typeof contextProvenanceFromRunEvents>;
             let contextTokens: number | undefined;
             let memoryUpdates = [] as ReturnType<typeof userMemoryUpdatesFromRunEvents>;
+            let projectMemoryUpdates = [] as ReturnType<typeof projectMemoryUpdatesFromRunEvents>;
             let routingSummary = {} as ReturnType<typeof routingSummaryFromRunEvents>;
             if (decisionResp.run_id) {
               try {
@@ -3247,6 +3259,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
                 provenance = contextProvenanceFromRunEvents(rDetail.events);
                 contextTokens = compiledContextTokenCount(rDetail.events);
                 memoryUpdates = userMemoryUpdatesFromRunEvents(rDetail.events);
+                projectMemoryUpdates = projectMemoryUpdatesFromRunEvents(rDetail.events);
                 routingSummary = routingSummaryFromRunEvents(rDetail.events);
               } catch (e) {
                 console.warn('Failed to fetch run details after approval', e);
@@ -3271,6 +3284,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               provenance,
               contextTokens,
               memoryUpdates,
+              projectMemoryUpdates,
               ...routingSummary,
             };
             // Append to ORIGINATING thread, not the currently active one
@@ -3350,6 +3364,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
           provenance: contextProvenanceFromRunEvents(events),
           contextTokens: compiledContextTokenCount(events),
           memoryUpdates: userMemoryUpdatesFromRunEvents(events),
+          projectMemoryUpdates: projectMemoryUpdatesFromRunEvents(events),
           ...routingSummaryFromRunEvents(events),
         };
         updateThreadMessages(originatingThreadId, (prev) => [...prev, assistantMsg]);
@@ -3659,6 +3674,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
     : surface === 'projects' ? 'Projects'
     : surface === 'project-overview' ? 'Overview'
     : surface === 'project-files' ? 'Files'
+    : surface === 'project-memory' ? 'Memory'
     : surface === 'workspace' ? mode === 'chat' ? 'Conversations' : mode === 'board' ? 'Board' : 'Split'
     : surface === 'folder-viewer' ? activeConnection?.name ?? 'Connected folder'
     : surface === 'file-viewer' ? activeFilePreview?.name ?? 'File'
@@ -3823,7 +3839,8 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
     ? (hasActiveProjectSummary ? workspaceSummary.project_note_count : 0) + notes.filter((note) => note.source === 'demo' && note.projectIds.includes(activeProjectId)).length
     : 0;
   const projectWorkspaceActive = surface === 'workspace' || (surface === 'conversation' && !conversationDirectoryOpen);
-  const projectNavigationActive: 'overview' | 'files' = surface === 'project-files' ? 'files' : 'overview';
+  const projectNavigationActive: 'overview' | 'files' | 'memory' =
+    surface === 'project-files' ? 'files' : surface === 'project-memory' ? 'memory' : 'overview';
 
   return (
     <div className={`app-shell ${inspectorOpen && projectWorkspaceActive ? 'with-inspector' : ''} ${sidebarCollapsed ? 'sidebar-is-collapsed' : ''}`}>
@@ -4094,13 +4111,14 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
           />
         ) : null}
 
-        {activeProject && surface === 'project-files' ? (
+        {activeProject && (surface === 'project-files' || surface === 'project-memory') ? (
           <ProjectNavigation
             project={activeProject}
             showProjectHeading
             active={projectNavigationActive}
             onOverview={openProjectOverview}
             onFiles={openProjectFiles}
+            onMemory={openProjectMemory}
             onNewConversation={newThread}
           />
         ) : null}
@@ -4178,6 +4196,7 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
               active={projectNavigationActive}
               onOverview={openProjectOverview}
               onFiles={openProjectFiles}
+              onMemory={openProjectMemory}
               onNewConversation={newThread}
             />}
           />
@@ -4208,6 +4227,10 @@ export default function App({ initialRuntimePhase = null, initialDesktopSettings
             onImportFiles={(files, projectId) => void importFiles(files, projectId)}
             onToggleProjectLink={toggleProjectLink}
           />
+        ) : null}
+
+        {surface === 'project-memory' && activeProject ? (
+          <ProjectMemoryManager projectName={activeProject.name} />
         ) : null}
 
         {surface === 'search-results' ? (

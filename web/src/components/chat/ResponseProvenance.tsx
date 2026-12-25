@@ -1,5 +1,5 @@
 import { BookmarkCheck, Braces, FileText, Layers3, Network, Route, Sparkles, Trash2 } from 'lucide-react';
-import type { AIProvenanceItem, UserMemoryUpdateEvent } from '../../types';
+import type { AIProvenanceItem, ProjectMemoryUpdateEvent, UserMemoryUpdateEvent } from '../../types';
 
 interface ResponseProvenanceProps {
   route?: string;
@@ -8,6 +8,7 @@ interface ResponseProvenanceProps {
   cachedPromptTokens?: number;
   cacheHitPct?: number;
   memoryUpdates?: UserMemoryUpdateEvent[];
+  projectMemoryUpdates?: ProjectMemoryUpdateEvent[];
   items?: AIProvenanceItem[];
   onFocusObject?: (nodeId: string) => void;
 }
@@ -19,11 +20,19 @@ export function ResponseProvenance({
   cachedPromptTokens,
   cacheHitPct,
   memoryUpdates = [],
+  projectMemoryUpdates = [],
   items = [],
   onFocusObject,
 }: ResponseProvenanceProps) {
   const hasCacheHits = typeof cachedPromptTokens === 'number' && cachedPromptTokens > 0;
-  if (!route && !contextTokens && !hasCacheHits && memoryUpdates.length === 0 && items.length === 0) return null;
+  if (
+    !route
+    && !contextTokens
+    && !hasCacheHits
+    && memoryUpdates.length === 0
+    && projectMemoryUpdates.length === 0
+    && items.length === 0
+  ) return null;
   const cacheLabel = hasCacheHits
     ? (cacheHitPct !== undefined ? `Cache ${cacheHitPct}%` : `${cachedPromptTokens.toLocaleString()} cached`)
     : null;
@@ -54,6 +63,26 @@ export function ResponseProvenance({
           return (
             <span
               key={`${update.action}-${update.name}-${idx}`}
+              className={`response-provenance__memory-badge ${isDeleted ? 'is-deleted' : ''}`}
+              title={title}
+            >
+              {isDeleted ? <Trash2 size={11} /> : <BookmarkCheck size={11} />} {label}
+            </span>
+          );
+        })}
+        {projectMemoryUpdates.map((update, idx) => {
+          const isDeleted = update.action === 'deleted';
+          const label = isDeleted
+            ? `Project memory removed · ${update.name}`
+            : `Project memory updated · ${update.name}`;
+          const title = [
+            update.project_name ? `Project: ${update.project_name}` : null,
+            update.memory_type ? `Type: ${update.memory_type}` : null,
+            update.description || null,
+          ].filter(Boolean).join(' — ') || label;
+          return (
+            <span
+              key={`proj-${update.action}-${update.name}-${idx}`}
               className={`response-provenance__memory-badge ${isDeleted ? 'is-deleted' : ''}`}
               title={title}
             >

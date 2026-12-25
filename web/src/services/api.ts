@@ -56,6 +56,11 @@ import {
   UserMemoryUpdatePayload,
   UserMemoryWritePayload,
   UserMemoryWriteResponse,
+  ProjectMemoryListResponse,
+  ProjectMemoryType,
+  ProjectMemoryUpdatePayload,
+  ProjectMemoryWritePayload,
+  ProjectMemoryWriteResponse,
 } from '../types';
 import { isTauri } from '@tauri-apps/api/core';
 
@@ -1277,6 +1282,33 @@ export const api = {
 
   async deleteUserMemory(name: string): Promise<void> {
     await handleResponse(await apiFetch(`${BASE_URL}/v1/user-memory/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }));
+  },
+
+  async fetchProjectMemories(projectName: string, memoryType?: ProjectMemoryType): Promise<ProjectMemoryListResponse> {
+    const query = memoryType ? `?memory_type=${encodeURIComponent(memoryType)}` : '';
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/projects/${encodeURIComponent(projectName)}/memory${query}`));
+  },
+
+  async upsertProjectMemory(projectName: string, payload: ProjectMemoryWritePayload): Promise<ProjectMemoryWriteResponse> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/projects/${encodeURIComponent(projectName)}/memory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async updateProjectMemory(projectName: string, name: string, payload: ProjectMemoryUpdatePayload): Promise<ProjectMemoryWriteResponse> {
+    return handleResponse(await apiFetch(`${BASE_URL}/v1/projects/${encodeURIComponent(projectName)}/memory/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+  },
+
+  async deleteProjectMemory(projectName: string, name: string): Promise<void> {
+    await handleResponse(await apiFetch(`${BASE_URL}/v1/projects/${encodeURIComponent(projectName)}/memory/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     }));
   },

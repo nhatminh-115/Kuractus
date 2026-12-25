@@ -354,4 +354,38 @@ describe('execution trace event projection', () => {
     expect(addedStep.detail).toBe('Memory added · user_env');
     expect(removedStep.detail).toBe('Memory removed · old_rule');
   });
+
+  it('renders project_memory_updated events cleanly', () => {
+    const [addedStep, updatedStep, removedStep] = mapRunEventsToExecutionSteps([
+      event('project_memory_updated', {
+        action: 'created',
+        project_name: 'Kuractus',
+        name: 'architecture_stack',
+        memory_type: 'architecture',
+        description: 'FastAPI + React + Tauri.',
+      }),
+      event('project_memory_updated', {
+        action: 'updated',
+        project_name: 'Kuractus',
+        name: 'adr_cache',
+        memory_type: 'decision',
+      }),
+      event('project_memory_updated', {
+        action: 'deleted',
+        project_name: 'Kuractus',
+        name: 'old_status',
+        memory_type: 'status',
+      }),
+    ]);
+
+    expect(addedStep.label).toBe('Project memory updated');
+    expect(addedStep.detail).toBe('Project memory added · architecture_stack');
+    expect(addedStep.details).toEqual(expect.arrayContaining([
+      { label: 'Project', value: 'Kuractus' },
+      { label: 'Topic', value: 'architecture_stack' },
+      { label: 'Type', value: 'architecture' },
+    ]));
+    expect(updatedStep.detail).toBe('Project memory updated · adr_cache');
+    expect(removedStep.detail).toBe('Project memory removed · old_status');
+  });
 });

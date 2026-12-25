@@ -960,3 +960,41 @@ class UserMemoryUpdateRequest(BaseModel):
 class UserMemoryWriteResponse(UserMemoryResponse):
     action: Literal["created", "updated"]
 
+
+# --- Project Memory Schema ---
+ProjectMemoryTypeLiteral = Literal["architecture", "decision", "convention", "status"]
+
+
+class ProjectMemoryResponse(BaseModel):
+    name: str
+    memory_type: ProjectMemoryTypeLiteral
+    description: str
+    content: str
+    updated_at: str
+    raw_markdown: str = ""
+
+
+class ProjectMemoryListResponse(BaseModel):
+    project_name: str
+    memories: List[ProjectMemoryResponse] = Field(default_factory=list)
+    index_markdown: str = ""
+    max_files: int = 50
+
+
+class ProjectMemoryCreateRequest(BaseModel):
+    name: str
+    memory_type: ProjectMemoryTypeLiteral
+    description: str
+    content: str
+
+
+class ProjectMemoryUpdateRequest(BaseModel):
+    memory_type: Optional[ProjectMemoryTypeLiteral] = None
+    description: Optional[str] = None
+    content: Optional[str] = None
+
+
+class ProjectMemoryWriteResponse(ProjectMemoryResponse):
+    action: Literal["created", "updated"]
+
+

@@ -340,6 +340,12 @@ function buildStepDetails(eventType: string, payload: Payload): StepDetail[] {
       addDetail(details, 'Memory items updated', payload.memory_count);
       addDetail(details, 'Project', payload.project_name);
       break;
+    case 'project_memory_updated':
+      addHumanized('Action', payload.action);
+      addDetail(details, 'Project', payload.project_name);
+      addDetail(details, 'Topic', payload.name);
+      addHumanized('Type', payload.memory_type);
+      break;
     case 'run_failed':
       addHumanized('Error category', payload.error_category);
       break;
@@ -504,6 +510,13 @@ function buildStepSummary(eventType: string, payload: Payload, details: StepDeta
       if (action === 'created') return `Memory added · ${name}`;
       return `Memory updated · ${name}`;
     }
+    case 'project_memory_updated': {
+      const action = payload.action;
+      const name = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : 'topic';
+      if (action === 'deleted') return `Project memory removed · ${name}`;
+      if (action === 'created') return `Project memory added · ${name}`;
+      return `Project memory updated · ${name}`;
+    }
     case 'run_failed':
       return humanize(payload.error_category) ? `Stopped · ${humanize(payload.error_category)}` : 'Execution stopped with an error';
     case 'run_cancelled':
@@ -574,6 +587,7 @@ export function mapRunEventsToExecutionSteps(events: RunEvent[]): ExecutionStep[
       task_step_recorded: 'Plan step recorded',
       memory_updated: 'Memory updated',
       user_memory_updated: 'User memory updated',
+      project_memory_updated: 'Project memory updated',
       run_failed: 'Run failed',
       run_cancelled: 'Run cancelled',
       run_completed: 'Run completed',

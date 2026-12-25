@@ -252,6 +252,7 @@ export interface ChatMessage {
   cacheCreationTokens?: number;
   cacheHitPct?: number;
   memoryUpdates?: UserMemoryUpdateEvent[];
+  projectMemoryUpdates?: ProjectMemoryUpdateEvent[];
   contextObjectIds?: string[];
   provenance?: AIProvenanceItem[];
   tool_calls?: any[];
@@ -1096,5 +1097,48 @@ export interface UserMemoryUpdateEvent {
   action: 'created' | 'updated' | 'deleted';
   name: string;
   memory_type?: UserMemoryType;
+  description?: string;
+}
+
+export type ProjectMemoryType = 'architecture' | 'decision' | 'convention' | 'status';
+
+export interface ProjectMemoryRecord {
+  name: string;
+  memory_type: ProjectMemoryType;
+  description: string;
+  content: string;
+  updated_at: string;
+  raw_markdown?: string;
+}
+
+export interface ProjectMemoryListResponse {
+  project_name: string;
+  memories: ProjectMemoryRecord[];
+  index_markdown: string;
+  max_files: number;
+}
+
+export interface ProjectMemoryWritePayload {
+  name: string;
+  memory_type: ProjectMemoryType;
+  description: string;
+  content: string;
+}
+
+export interface ProjectMemoryUpdatePayload {
+  memory_type?: ProjectMemoryType;
+  description?: string;
+  content?: string;
+}
+
+export interface ProjectMemoryWriteResponse extends ProjectMemoryRecord {
+  action: 'created' | 'updated';
+}
+
+export interface ProjectMemoryUpdateEvent {
+  action: 'created' | 'updated' | 'deleted';
+  project_name?: string;
+  name: string;
+  memory_type?: ProjectMemoryType;
   description?: string;
 }

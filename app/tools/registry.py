@@ -14,6 +14,11 @@ from app.capabilities.registry import (
 from app.models.base import ToolDefinition
 from app.tools.base import Tool
 from app.tools.artifacts import CreateArtifactTool, ReadArtifactTool
+from app.tools.project_memory import (
+    ProjectMemoryDeleteTool,
+    ProjectMemoryReadTool,
+    ProjectMemoryUpsertTool,
+)
 from app.tools.user_memory import (
     UserMemoryDeleteTool,
     UserMemoryReadTool,
@@ -54,6 +59,9 @@ class ToolRegistry:
         self.register(UserMemoryReadTool())
         self.register(UserMemoryUpsertTool())
         self.register(UserMemoryDeleteTool())
+        self.register(ProjectMemoryReadTool())
+        self.register(ProjectMemoryUpsertTool())
+        self.register(ProjectMemoryDeleteTool())
         self.register(WebSearchTool())
         self.register(WebFetchTool())
         # Register research tools

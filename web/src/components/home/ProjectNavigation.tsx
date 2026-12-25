@@ -1,18 +1,20 @@
-import { Files, LayoutDashboard, Plus } from 'lucide-react';
+import { Brain, Files, LayoutDashboard, Plus } from 'lucide-react';
 import type { ProjectRecord } from '../../data/workspaceData';
 
 interface ProjectNavigationProps {
   project?: ProjectRecord;
   showProjectHeading?: boolean;
-  active: 'overview' | 'files';
+  active: 'overview' | 'files' | 'memory';
   onOverview: () => void;
   onFiles: () => void;
+  onMemory: () => void;
   onNewConversation?: () => void;
 }
 
 const items = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'files', label: 'Files', icon: Files },
+  { id: 'memory', label: 'Memory', icon: Brain },
 ] as const;
 
 export function ProjectNavigation({
@@ -21,11 +23,13 @@ export function ProjectNavigation({
   active,
   onOverview,
   onFiles,
+  onMemory,
   onNewConversation,
 }: ProjectNavigationProps) {
   const actions: Record<(typeof items)[number]['id'], () => void> = {
     overview: onOverview,
     files: onFiles,
+    memory: onMemory,
   };
 
   return (

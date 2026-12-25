@@ -550,6 +550,7 @@ export function ChatPane({
                   cachedPromptTokens={message.cachedPromptTokens}
                   cacheHitPct={message.cacheHitPct}
                   memoryUpdates={message.memoryUpdates}
+                  projectMemoryUpdates={message.projectMemoryUpdates}
                   items={message.provenance}
                   onFocusObject={onContextObjectFocus}
                 />

@@ -317,7 +317,7 @@ describe('Navigation and Workspace Shell Invariants', () => {
     expect(workspace.scrollTop).toBe(176);
   });
 
-  it('project navigation exposes only Overview and Files, while Board/Split live in Conversation view', async () => {
+  it('project navigation exposes only Overview, Files, and Memory, while Board/Split live in Conversation view', async () => {
     await act(async () => {
       render(<App />);
     });
@@ -328,12 +328,16 @@ describe('Navigation and Workspace Shell Invariants', () => {
     const nav = await screen.findByRole('navigation', { name: 'Project navigation' });
     expect(within(nav).getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
     expect(within(nav).getByRole('button', { name: 'Files' })).toBeInTheDocument();
+    expect(within(nav).getByRole('button', { name: 'Memory' })).toBeInTheDocument();
     expect(within(nav).queryByRole('button', { name: 'Conversations' })).not.toBeInTheDocument();
     expect(within(nav).queryByRole('button', { name: 'Board' })).not.toBeInTheDocument();
     expect(within(nav).queryByRole('button', { name: 'Split' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Open in Conversation/i })).not.toBeInTheDocument();
 
-    fireEvent.click(within(nav).getByRole('button', { name: 'Files' }));
+    fireEvent.click(within(nav).getByRole('button', { name: 'Memory' }));
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Project navigation' }).querySelector('button.is-active')).toHaveTextContent('Memory'));
+    expect(await screen.findByRole('heading', { name: 'Project Memory' })).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Project navigation' })).getByRole('button', { name: 'Files' }));
     await waitFor(() => expect(screen.getByRole('navigation', { name: 'Project navigation' }).querySelector('button.is-active')).toHaveTextContent('Files'));
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Project navigation' })).getByRole('button', { name: 'Overview' }));
     await waitFor(() => expect(screen.getByRole('navigation', { name: 'Project navigation' }).querySelector('button.is-active')).toHaveTextContent('Overview'));

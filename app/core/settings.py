@@ -72,8 +72,12 @@ class Settings(BaseSettings):
         default=None,
         description="Optional override directory for file-backed Global User Memory (MEMORY.md and topic files).",
     )
+    AURA_PROJECT_MEMORY_DIR: Path | None = Field(
+        default=None,
+        description="Optional override root directory for file-backed per-project memory (PROJECT_MEMORY.md and topic files).",
+    )
 
-    @field_validator("AURA_SKILLS_DIR", "AURA_HOOKS_CONFIG_PATH", "AURA_USER_MEMORY_DIR", mode="before")
+    @field_validator("AURA_SKILLS_DIR", "AURA_HOOKS_CONFIG_PATH", "AURA_USER_MEMORY_DIR", "AURA_PROJECT_MEMORY_DIR", mode="before")
     @classmethod
     def validate_skills_dir(cls, value):
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -204,6 +208,15 @@ def resolve_user_memory_dir() -> Path:
     if settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
         return Path(settings.AURA_DESKTOP_LOCAL_DATA_DIR).expanduser().resolve() / "memory" / "user"
     return Path(settings.AURA_WORKSPACE_ROOT).expanduser().resolve().parent / ".kuractus" / "memory" / "user"
+
+
+def resolve_project_memory_root() -> Path:
+    """Resolve the persistent root directory for isolated per-project file-backed memory."""
+    if settings.AURA_PROJECT_MEMORY_DIR is not None:
+        return Path(settings.AURA_PROJECT_MEMORY_DIR).expanduser().resolve()
+    if settings.AURA_DESKTOP_LOCAL_DATA_DIR is not None:
+        return Path(settings.AURA_DESKTOP_LOCAL_DATA_DIR).expanduser().resolve() / "memory" / "projects"
+    return Path(settings.AURA_WORKSPACE_ROOT).expanduser().resolve().parent / ".kuractus" / "memory" / "projects"
 
 # Enforce LangGraph checkpoint security: restrict msgpack deserialization to SAFE_MSGPACK_TYPES
 import os

@@ -1,7 +1,11 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ResponseProvenance } from '../components/chat/ResponseProvenance';
-import { routingSummaryFromRunEvents, userMemoryUpdatesFromRunEvents } from '../lib/contextProvenance';
+import {
+  projectMemoryUpdatesFromRunEvents,
+  routingSummaryFromRunEvents,
+  userMemoryUpdatesFromRunEvents,
+} from '../lib/contextProvenance';
 import type { RunEvent } from '../types';
 
 describe('ResponseProvenance cache hit display', () => {
@@ -90,6 +94,37 @@ describe('ResponseProvenance cache hit display', () => {
     render(<ResponseProvenance memoryUpdates={updates} />);
     const updatedPill = screen.getByText('Memory updated · user_env');
     const removedPill = screen.getByText('Memory removed · old_rule');
+    expect(updatedPill).toHaveClass('response-provenance__memory-badge');
+    expect(removedPill).toHaveClass('response-provenance__memory-badge', 'is-deleted');
+  });
+
+  it('extracts and renders subtle project memory update pills', () => {
+    const events: RunEvent[] = [
+      {
+        id: 'ev-pm1',
+        event_type: 'project_memory_updated',
+        payload: {
+          action: 'updated',
+          project_name: 'Kuractus',
+          name: 'architecture_stack',
+          memory_type: 'architecture',
+          description: 'FastAPI + React + Tauri.',
+        },
+        created_at: '2026-12-25T00:00:00Z',
+      },
+      {
+        id: 'ev-pm2',
+        event_type: 'project_memory_updated',
+        payload: { action: 'deleted', project_name: 'Kuractus', name: 'old_status', memory_type: 'status' },
+        created_at: '2026-12-25T00:00:01Z',
+      },
+    ];
+    const updates = projectMemoryUpdatesFromRunEvents(events);
+    expect(updates).toHaveLength(2);
+
+    render(<ResponseProvenance projectMemoryUpdates={updates} />);
+    const updatedPill = screen.getByText('Project memory updated · architecture_stack');
+    const removedPill = screen.getByText('Project memory removed · old_status');
     expect(updatedPill).toHaveClass('response-provenance__memory-badge');
     expect(removedPill).toHaveClass('response-provenance__memory-badge', 'is-deleted');
   });

@@ -1,4 +1,11 @@
-import type { AIProvenanceItem, RunEvent, UserMemoryType, UserMemoryUpdateEvent } from '../types';
+import type {
+  AIProvenanceItem,
+  ProjectMemoryType,
+  ProjectMemoryUpdateEvent,
+  RunEvent,
+  UserMemoryType,
+  UserMemoryUpdateEvent,
+} from '../types';
 
 export interface RoutingProvenanceSummary {
   routeLabel?: string;
@@ -143,6 +150,40 @@ export function userMemoryUpdatesFromRunEvents(events: RunEvent[]): UserMemoryUp
     updates.push({
       action,
       name: name.trim(),
+      ...(memory_type ? { memory_type } : {}),
+      ...(description ? { description } : {}),
+    });
+  }
+  return updates;
+}
+
+export function projectMemoryUpdatesFromRunEvents(events: RunEvent[]): ProjectMemoryUpdateEvent[] {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const updates: ProjectMemoryUpdateEvent[] = [];
+  for (const event of events) {
+    if (event.event_type !== 'project_memory_updated') continue;
+    const payload = event.payload;
+    if (!payload || typeof payload !== 'object') continue;
+    const action = payload.action;
+    const name = payload.name;
+    if ((action !== 'created' && action !== 'updated' && action !== 'deleted') || typeof name !== 'string' || !name.trim()) {
+      continue;
+    }
+    const rawType = payload.memory_type;
+    const memory_type: ProjectMemoryType | undefined =
+      rawType === 'architecture' || rawType === 'decision' || rawType === 'convention' || rawType === 'status'
+        ? rawType
+        : undefined;
+    const project_name = typeof payload.project_name === 'string' && payload.project_name.trim()
+      ? payload.project_name.trim()
+      : undefined;
+    const description = typeof payload.description === 'string' && payload.description.trim()
+      ? payload.description.trim()
+      : undefined;
+    updates.push({
+      action,
+      name: name.trim(),
+      ...(project_name ? { project_name } : {}),
       ...(memory_type ? { memory_type } : {}),
       ...(description ? { description } : {}),
     });

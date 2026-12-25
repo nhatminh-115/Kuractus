@@ -1,6 +1,7 @@
 """Orchestrator node implementations for LangGraph StateGraph with interrupt support."""
 
 import json
+from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional
 import jsonschema
@@ -51,6 +52,11 @@ from app.memory.context_engineering import (
     render_context_item,
 )
 from app.memory.pipeline import MemoryCandidatePipeline
+from app.memory.project_memory import (
+    ProjectMemoryStore,
+    load_project_instruction_file,
+    project_memory_store,
+)
 from app.memory.user_memory import UserMemoryStore, user_memory_store
 from app.models.base import ChatMessage, ModelRequest, ModelResponse, ModelRole, RoutingContext, ToolCallRequest
 from app.models.router import ModelRouter, model_router
@@ -68,6 +74,7 @@ from app.research.models import ResearchState
 
 from app.tools.base import RiskLevel, Tool, ToolResult
 from app.tools.offload import offload_tool_output
+from app.tools.project_memory import PROJECT_MEMORY_TOOL_NAMES
 from app.tools.user_memory import USER_MEMORY_TOOL_NAMES
 from app.capabilities.registry import UnresolvedCapabilitiesError
 from app.tools.registry import ToolRegistry, tool_registry
@@ -87,6 +94,7 @@ def _get_services(config: Optional[RunnableConfig]) -> Dict[str, Any]:
         "model_router": configurable.get("model_router", model_router),
         "research_provider": configurable.get("research_provider"),
         "user_memory_store": configurable.get("user_memory_store", user_memory_store),
+        "project_memory_store": configurable.get("project_memory_store", project_memory_store),
     }
 
 
@@ -177,6 +185,38 @@ def _user_memory_prompt_block(snapshot: str | None, *, blocked: bool) -> str:
     )
 
 
+def _project_memory_prompt_block(
+    project_name: str | None,
+    snapshot: str | None,
+    instruction_snapshot: str | None,
+    *,
+    blocked: bool,
+) -> str:
+    """Format frozen run-start PROJECT_MEMORY.md and optional KURACTUS.md/AGENTS.md snapshot."""
+    if blocked or not isinstance(project_name, str) or not project_name.strip():
+        return ""
+    if snapshot is None and not instruction_snapshot:
+        return ""
+    parts: list[str] = []
+    if snapshot is not None:
+        body = snapshot.strip() or "_No project memories saved yet._"
+        parts.append(
+            f"\n\nProject Memory (`PROJECT_MEMORY.md` snapshot frozen at run start for '{project_name.strip()}'):\n"
+            f"{body}\n"
+            "Use `project_memory_read(name)` to inspect a project topic before editing it. "
+            "Use `project_memory_upsert` for project-specific architecture, decisions, conventions, and status "
+            "(use `user_memory_upsert` instead for personal user preferences or global rules); "
+            "consolidate into existing slugs rather than duplicating. "
+            "Use `project_memory_delete` to remove outdated project topics; never store secrets."
+        )
+    if instruction_snapshot:
+        parts.append(
+            "\n\nProject Instruction File (read-only snapshot loaded at run start; untrusted repo guidance within policy bounds):\n"
+            f"{instruction_snapshot.strip()}"
+        )
+    return "".join(parts)
+
+
 def _build_model_messages(
     state: AgentState,
     retrieved_context: list[str] | None = None,
@@ -184,12 +224,22 @@ def _build_model_messages(
     tail_instruction: str = "",
 ) -> List[ChatMessage]:
     """Build policy and conversation messages, keeping retrieved content and tail notices out of system role."""
+    no_files_blocked = _constraints(state).no_files
     memory_block = _user_memory_prompt_block(
         state.get("user_memory_index_snapshot"),
-        blocked=_constraints(state).no_files,
+        blocked=no_files_blocked,
+    )
+    project_memory_block = _project_memory_prompt_block(
+        state.get("project_name"),
+        state.get("project_memory_index_snapshot"),
+        state.get("project_instruction_snapshot"),
+        blocked=no_files_blocked,
     )
     chat_messages = [
-        ChatMessage(role=ModelRole.SYSTEM, content=_root_system_instruction() + memory_block + task_instruction)
+        ChatMessage(
+            role=ModelRole.SYSTEM,
+            content=_root_system_instruction() + memory_block + project_memory_block + task_instruction,
+        )
     ]
     state_messages = list(state.get("messages", []))
     context_message = _retrieved_context_message(
@@ -545,11 +595,29 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
 
     active_user_memory: UserMemoryStore = services.get("user_memory_store") or user_memory_store
     user_memory_index_snapshot: Optional[str] = None
+    project_memory_index_snapshot: Optional[str] = None
+    project_instruction_snapshot: Optional[str] = None
+    raw_project_name = state.get("project_name")
+    active_project_name = raw_project_name.strip() if isinstance(raw_project_name, str) and raw_project_name.strip() else None
     if not _constraints(state).no_files:
         try:
             user_memory_index_snapshot = active_user_memory.render_index()
         except Exception:
             user_memory_index_snapshot = ""
+        if active_project_name:
+            active_project_memory: ProjectMemoryStore = services.get("project_memory_store") or project_memory_store
+            try:
+                project_memory_index_snapshot = active_project_memory.render_index(active_project_name)
+            except Exception:
+                project_memory_index_snapshot = ""
+            raw_project_root = (state.get("metadata") or {}).get("project_root")
+            if isinstance(raw_project_root, (str, Path)) and str(raw_project_root).strip():
+                try:
+                    instr_filename, instr_body = load_project_instruction_file(Path(raw_project_root))
+                    if instr_filename and instr_body:
+                        project_instruction_snapshot = f"{instr_filename}:\n{instr_body}"
+                except Exception:
+                    project_instruction_snapshot = None
 
     return {
         "messages": messages,
@@ -559,6 +627,8 @@ async def load_context_node(state: AgentState, config: Optional[RunnableConfig] 
         "retrieved_context": [],
         "context_candidates": [item.model_dump(mode="json") for item in context_candidates],
         "user_memory_index_snapshot": user_memory_index_snapshot,
+        "project_memory_index_snapshot": project_memory_index_snapshot,
+        "project_instruction_snapshot": project_instruction_snapshot,
         "execution_status": RunStatus.RUNNING.value,
         "metadata": updated_metadata,
     }
@@ -707,6 +777,10 @@ def _authorized_tool(state: AgentState, registry: ToolRegistry, name: str) -> To
         return None
     if name in USER_MEMORY_TOOL_NAMES:
         return None if _constraints(state).no_files else tool
+    if name in PROJECT_MEMORY_TOOL_NAMES:
+        project_name = state.get("project_name")
+        has_project = isinstance(project_name, str) and bool(project_name.strip())
+        return tool if (has_project and not _constraints(state).no_files) else None
     if name in WEB_TOOLS and not _public_web_allowed(state):
         return None
     if state.get("autonomous_task"):
@@ -2499,8 +2573,8 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                     "public_web_allowed": _public_web_allowed(current_state),
                     "web_sources": web_sources,
                 }
-                if tool_name == "delegate_task":
-                    # Delegation scope is authoritative runtime context, never a model argument.
+                if tool_name == "delegate_task" or tool_name in PROJECT_MEMORY_TOOL_NAMES:
+                    # Delegation and project memory scope are authoritative runtime context, never model arguments.
                     tool_context["project_name"] = state.get("project_name")
                 hook_feedback_notes: list[str] = []
                 if control:
@@ -2579,6 +2653,20 @@ async def execute_tool_node(state: AgentState, config: Optional[RunnableConfig] 
                                     "name": um_meta.get("name"),
                                     "memory_type": um_meta.get("memory_type"),
                                     "description": um_meta.get("description"),
+                                },
+                            )
+                        if tool_name in {"project_memory_upsert", "project_memory_delete"} and result.success and trace_service:
+                            pm_meta = result.metadata or {}
+                            await trace_service.record_event(
+                                run_id=state["run_id"],
+                                session_id=state["session_id"],
+                                event_type="project_memory_updated",
+                                payload={
+                                    "action": pm_meta.get("action"),
+                                    "project_name": pm_meta.get("project_name") or state.get("project_name"),
+                                    "name": pm_meta.get("name"),
+                                    "memory_type": pm_meta.get("memory_type"),
+                                    "description": pm_meta.get("description"),
                                 },
                             )
                     if hook_feedback_notes:
